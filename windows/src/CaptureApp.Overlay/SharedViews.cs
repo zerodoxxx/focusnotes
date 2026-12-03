@@ -103,20 +103,20 @@ public sealed class KeycapView : StackPanel
 }
 internal sealed class ChoiceRowView : Button
 {
+    private readonly Action<bool>? updateSearchSelection;
+
     internal ChoiceRowView(SearchRow model, bool selected)
     {
         SetResourceReference(StyleProperty, "Overlay.Row");
         var canvas = new Canvas(); var background = new Border { CornerRadius = new CornerRadius(Tokens.SelectedRadius) };
-        if (selected) background.SetResourceReference(Border.BackgroundProperty, "SelectedFill");
         var grid = new Grid(); grid.Children.Add(background); grid.Children.Add(canvas); Content = grid;
-        var foreground = selected ? "SelectedText" : "TextPrimary";
-        var secondary = selected ? "SelectedSecondary" : "Secondary";
-        var title = Ui.Text(model.Title, "Title", foreground);
+        var title = Ui.Text(model.Title, "Title");
         // Clear Text before adding runs (TextBlock.Text is otherwise retained as an implicit run).
-        if (model.TitleMatches?.Count > 0) { title.Text = ""; Ui.Matches(title, model.Title, model.TitleMatches, foreground); }
-        var snippet = Ui.Text(model.Snippet, "Snippet", secondary);
-        if (model.SnippetMatches?.Count > 0) { snippet.Text = ""; Ui.Matches(snippet, model.Snippet, model.SnippetMatches, selected ? "SelectedSecondary" : "TextPrimary"); }
-        var meta = Ui.Text(model.Meta, "Meta", selected ? "SelectedSecondary" : "Tertiary");
+        if (model.TitleMatches?.Count > 0) { title.Text = ""; Ui.Matches(title, model.Title, model.TitleMatches, "TextPrimary"); }
+        var snippet = Ui.Text(model.Snippet, "Snippet", "Secondary");
+        if (model.SnippetMatches?.Count > 0) { snippet.Text = ""; Ui.Matches(snippet, model.Snippet, model.SnippetMatches, "TextPrimary"); }
+        var meta = Ui.Text(model.Meta, "Meta", "Tertiary");
+        TextBlock? glyph = null;
         FrameworkElement icon;
         if (model.Kind == SearchRowKind.Image)
         {
@@ -124,7 +124,23 @@ internal sealed class ChoiceRowView : Button
             icon = new Border { CornerRadius = new CornerRadius(Tokens.ThumbnailRadius), Child = Thumbnail, Clip = new RectangleGeometry(new Rect(Tokens.Zero, Tokens.Zero, Tokens.ThumbnailSize, Tokens.ThumbnailSize), Tokens.ThumbnailRadius, Tokens.ThumbnailRadius) };
             icon.SetResourceReference(Border.BackgroundProperty, "HintFill");
         }
-        else icon = Ui.Icon(model.Kind == SearchRowKind.Note ? Icons.Default : "text.alignleft", selected ? "SelectedText" : "Secondary");
+        else icon = glyph = Ui.Icon(model.Kind == SearchRowKind.Note ? Icons.Default : "text.alignleft");
+
+        updateSearchSelection = isSelected =>
+        {
+            if (isSelected) background.SetResourceReference(Border.BackgroundProperty, "SelectedFill");
+            else background.ClearValue(Border.BackgroundProperty);
+
+            var foreground = isSelected ? "SelectedText" : "TextPrimary";
+            var secondary = isSelected ? "SelectedSecondary" : "Secondary";
+            title.SetResourceReference(TextBlock.ForegroundProperty, foreground);
+            snippet.SetResourceReference(TextBlock.ForegroundProperty, secondary);
+            meta.SetResourceReference(TextBlock.ForegroundProperty, isSelected ? secondary : "Tertiary");
+            glyph?.SetResourceReference(TextBlock.ForegroundProperty, isSelected ? foreground : "Secondary");
+            if (model.TitleMatches?.Count > 0) SetMatchForeground(title, foreground);
+            if (model.SnippetMatches?.Count > 0) SetMatchForeground(snippet, isSelected ? secondary : foreground);
+            AutomationProperties.SetItemStatus(this, isSelected ? "Selected" : "");
+        };
         SizeChanged += (_, _) =>
         {
             canvas.Children.Clear();
@@ -139,8 +155,20 @@ internal sealed class ChoiceRowView : Button
             if (metaHeight > 0) Ui.Place(canvas, meta, x, y + Tokens.TitleLineHeight + snippetHeight, width, metaHeight);
         };
         AutomationProperties.SetName(this, string.Join(", ", new[] { model.Title, model.Snippet }.Where(s => s.Length > 0)));
-        AutomationProperties.SetItemStatus(this, selected ? "Selected" : "");
+        if (selected) SetSearchSelected(true);
     }
+
+    internal void SetSearchSelected(bool selected) => updateSearchSelection?.Invoke(selected);
+
+    private static void SetMatchForeground(TextBlock text, string color)
+    {
+        foreach (var inline in text.Inlines)
+        {
+            if (inline.ReadLocalValue(TextElement.ForegroundProperty) != DependencyProperty.UnsetValue)
+                inline.SetResourceReference(TextElement.ForegroundProperty, color);
+        }
+    }
+
     internal Image? Thumbnail { get; }
     internal ChoiceRowView(Suggestion model, bool selected)
     {
