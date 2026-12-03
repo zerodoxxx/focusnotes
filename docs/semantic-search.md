@@ -140,8 +140,11 @@ during a job schedules another reconciliation. Captures and the main actor never
 wait for embeddings. `vectors.sqlite` is separate from the keyword cache, in the
 current notes folder's state directory (models are shared across folders). Its keys are `<vault-relative note path>#<capture UUID>`
 (lowercase UUID), or `<path>#loose-<zero-based parser ordinal>` for loose blocks.
-Each run compares the current blocks with compatible vector keys, embeds missing
-keys and prunes deleted ones. Existing keys are reused; edits to an existing
+Each run reads compatible keys and their nullable fingerprints in one metadata
+query (vector blobs are not decoded, so a corrupt vector is detected when search
+loads the cache, not during reconciliation), embeds missing keys and prunes
+deleted ones. Each embedding batch is written in one transaction with a prepared
+statement; a failed batch rolls back and is retried on the next run. Existing keys are reused; edits to an existing
 capture body or a loose paragraph at the same ordinal require rebuilding the
 disposable vector cache to refresh that vector.
 

@@ -203,6 +203,52 @@ func runRegressionChecks(_ checks: inout Checks, root: URL) async throws {
     checks.require(try migrated.keys().isEmpty, "legacy vectors without model identity are cleared")
     checks.require(try migrated.fingerprints().isEmpty, "legacy fingerprint migration remains safe")
 
+    let metadataURL = root.appendingPathComponent("metadata.sqlite")
+    let metadataStore = try VectorStore(url: metadataURL)
+    try metadataStore.upsert(key: "legacy", vector: basis)
+    try metadataStore.upsert(key: "current", vector: basis, fingerprint: "current-input")
+    var metadataConnection: OpaquePointer?
+    guard sqlite3_open(metadataURL.path, &metadataConnection) == SQLITE_OK, let metadataDB = metadataConnection else {
+        throw EmbeddingError.database("Metadata fixture open")
+    }
+    let corruptCode = sqlite3_exec(metadataDB, "UPDATE embeddings SET vector=zeroblob(\(basis.count * 2)) WHERE key='legacy'", nil, nil, nil)
+    sqlite3_close(metadataDB)
+    guard corruptCode == SQLITE_OK else { throw EmbeddingError.database("Metadata fixture corruption") }
+    let metadata = try metadataStore.metadataSnapshot()
+    checks.require(Set(metadata.keys) == Set(["legacy", "current"]) && (metadata["legacy"] ?? nil) == nil && (metadata["current"] ?? nil) == "current-input",
+                   "metadata snapshot includes null fingerprints without decoding vectors")
+    checks.require((try? metadataStore.keys()) == nil && (try? metadataStore.nearest(to: basis, limit: 1)) == nil,
+                   "keys and nearest still validate corrupt vectors")
+
+    let batchURL = root.appendingPathComponent("batch.sqlite")
+    let writer = try VectorStore(url: batchURL)
+    let reader = try VectorStore(url: batchURL)
+    try writer.upsert(key: "original", vector: basis, fingerprint: "old")
+    var batchConnection: OpaquePointer?
+    guard sqlite3_open(batchURL.path, &batchConnection) == SQLITE_OK, let batchDB = batchConnection else {
+        throw EmbeddingError.database("Batch fixture open")
+    }
+    defer { sqlite3_close(batchDB) }
+    guard sqlite3_exec(batchDB, "CREATE TRIGGER reject_batch BEFORE INSERT ON embeddings WHEN NEW.key='z' BEGIN SELECT RAISE(ABORT, 'reject batch'); END", nil, nil, nil) == SQLITE_OK else {
+        throw EmbeddingError.database("Batch fixture trigger")
+    }
+    _ = try writer.nearest(to: basis, limit: 10)
+    _ = try reader.nearest(to: basis, limit: 10)
+    let entries: [(key: String, vector: [Float], fingerprint: String?)] = [("a", basis, "a-input"), ("z", basis, nil)]
+    var batchFailed = false
+    do { try writer.upsertBatch(entries) } catch { batchFailed = true }
+    let persisted = try writer.metadataSnapshot()
+    checks.require(try batchFailed && persisted == ["original": "old"] &&
+                   writer.keys() == ["original"] && reader.keys() == ["original"],
+                   "failed batch rolls back all rows")
+    guard sqlite3_exec(batchDB, "DROP TRIGGER reject_batch", nil, nil, nil) == SQLITE_OK else {
+        throw EmbeddingError.database("Batch fixture remove trigger")
+    }
+    try writer.upsertBatch(entries)
+    checks.require(try writer.nearest(to: basis, limit: 10).map(\.key) == ["a", "original", "z"] &&
+                   reader.nearest(to: basis, limit: 10).map(\.key) == ["a", "original", "z"],
+                   "batch retry refreshes local and cross-connection caches with stable ties")
+
     let (executable, directory) = try makeFixture(in: root, mode: "healthy")
     let client = try EmbedClient(helperExecutable: executable, modelsDirectory: directory)
     let editedStore = try VectorStore(url: root.appendingPathComponent("edit.sqlite"))

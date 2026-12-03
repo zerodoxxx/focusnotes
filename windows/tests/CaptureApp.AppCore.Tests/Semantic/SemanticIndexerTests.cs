@@ -2,6 +2,7 @@
 using CaptureApp.AppCore.Semantic;
 using CaptureApp.Core.Index;
 using CaptureApp.Embed;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace CaptureApp.AppCore.Tests.Semantic;
@@ -82,6 +83,34 @@ public sealed class SemanticIndexerTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedBatchRollsBackAndCanBeRetried()
+    {
+        source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
+        source.Blocks.Add(FakeSource.Text("a.md#2", "A", "beta"));
+        using var inspect = Inspect();
+        using var writer = Inspect();
+        using var connection = new SqliteConnection($"Data Source={Path.Combine(temp.Path, VectorsFile)}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TRIGGER reject_second BEFORE INSERT ON embeddings WHEN NEW.key = 'a.md#2' BEGIN SELECT RAISE(ABORT, 'test failure'); END";
+        command.ExecuteNonQuery();
+        Assert.Empty(writer.Keys());
+        Assert.Empty(inspect.Keys());
+
+        var indexer = new SemanticIndexer(source, () => embedder, () => writer, true, () => gate, time);
+        await indexer.FlushAsync();
+        Assert.Empty(writer.Keys());
+        Assert.Empty(inspect.Keys());
+
+        command.CommandText = "DROP TRIGGER reject_second";
+        command.ExecuteNonQuery();
+        await indexer.FlushAsync();
+        Assert.Equal(new[] { "a.md#1", "a.md#2" }, writer.Keys());
+        Assert.Equal(new[] { "a.md#1", "a.md#2" }, inspect.Keys());
+        Assert.Equal(new[] { ("A", 2), ("A", 2) }, embedder.DocumentBatches);
+    }
+
+    [Fact]
     public async Task UnchangedBlocksAreSkippedChangedOnesReembeddedAndRemovedOnesPurged()
     {
         source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
@@ -99,6 +128,25 @@ public sealed class SemanticIndexerTests : IDisposable
         Assert.Equal(new[] { ("A", 2), ("A", 1) }, embedder.DocumentBatches);
         using var store = Inspect();
         Assert.Equal(new[] { "a.md#1" }, store.Keys());
+    }
+
+    [Fact]
+    public async Task LegacyMissingFingerprintsAreReembeddedOrRemoved()
+    {
+        source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
+        using (var store = Inspect())
+        {
+            var vector = new float[256];
+            vector[0] = 1;
+            store.Upsert("a.md#1", vector);
+            store.Upsert("stale", vector);
+        }
+
+        await Create().FlushAsync();
+        using var after = Inspect();
+        Assert.Equal(new[] { "a.md#1" }, after.Keys());
+        Assert.Single(after.Fingerprints());
+        Assert.Equal(new[] { ("A", 1) }, embedder.DocumentBatches);
     }
 
     [Fact]
