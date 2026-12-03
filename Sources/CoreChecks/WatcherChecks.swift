@@ -183,6 +183,34 @@ func checkVaultWatcherEventClassification() throws {
         vault: vault
     )
     try require(outside.needsFullSync, "a file event outside the vault should request a full sync")
+
+    let linkBase = try checkMakeDirectory("vault-watcher-symlink-root")
+    defer { checkRemoveDirectory(linkBase) }
+    let realRoot = linkBase.appendingPathComponent("Real", isDirectory: true)
+    let linkedRoot = linkBase.appendingPathComponent("Linked", isDirectory: true)
+    try FileManager.default.createDirectory(at: realRoot, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: realRoot)
+    let linkedVault = Vault(root: linkedRoot)
+    try linkedVault.prepare()
+    let realPath = realRoot.resolvingSymlinksInPath().path
+    // FSEvents reports the /private spelling of a /var temp root, which is the form that stops resolving once the leaf is gone.
+    let fsEventsRealPath = realPath.hasPrefix("/var/") ? "/private" + realPath : realPath
+
+    let deletedNote = VaultWatcher.changeForChecks(
+        events: [watcherCheckEvent(fsEventsRealPath + "/Deleted.md",
+                                   kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)],
+        vault: linkedVault
+    )
+    try require(deletedNote.notesChanged == ["Deleted.md"] && !deletedNote.needsFullSync,
+                "a deleted note reported under the resolved vault path should map to its vault-relative path, got \(deletedNote)")
+
+    let deletedJournal = VaultWatcher.changeForChecks(
+        events: [watcherCheckEvent(fsEventsRealPath + "/State/index.sqlite-journal",
+                                   kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)],
+        vault: linkedVault
+    )
+    try require(deletedJournal.notesChanged.isEmpty && deletedJournal.assetsChanged.isEmpty && !deletedJournal.needsFullSync,
+                "a removed ignored file under a missing subdirectory of the resolved vault path should not request a full sync, got \(deletedJournal)")
 }
 
 func checkVaultWatcherRestartRequestsFullSync() throws {

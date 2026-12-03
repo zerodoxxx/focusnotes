@@ -1212,7 +1212,7 @@ public final class VaultWatcher: @unchecked Sendable {
             }
 
             let eventURL = URL(fileURLWithPath: event.path).standardizedFileURL
-            guard let relativePath = vault.relativePath(of: eventURL) else {
+            guard let relativePath = mappedRelativePath(of: eventURL, vault: vault) else {
                 // A path this watcher cannot place must not be dropped silently. The root itself
                 // also maps to nil and keeps its existing handling.
                 if eventURL.resolvingSymlinksInPath().pathComponents
@@ -1243,6 +1243,25 @@ public final class VaultWatcher: @unchecked Sendable {
             assetsChanged: assetsChanged,
             needsFullSync: needsFullSync
         )
+    }
+
+    /// `resolvingSymlinksInPath` keeps the /private spelling of a path whose leaf is gone, so a
+    /// removed file is resolved through its nearest existing ancestor and the missing tail is re-added.
+    private static func mappedRelativePath(of eventURL: URL, vault: Vault) -> String? {
+        if let relativePath = vault.relativePath(of: eventURL) {
+            return relativePath
+        }
+        var existing = eventURL.standardizedFileURL
+        var missingComponents: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.path != "/" {
+            missingComponents.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        var resolved = existing.resolvingSymlinksInPath()
+        for component in missingComponents {
+            resolved = resolved.appendingPathComponent(component)
+        }
+        return vault.relativePath(of: resolved)
     }
 
     /// Editor and OS scratch names are dropped here; owner lock files are already ignored by `Vault.classify`.
