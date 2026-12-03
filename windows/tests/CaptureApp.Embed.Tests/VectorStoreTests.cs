@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace CaptureApp.Embed.Tests;
@@ -65,6 +66,45 @@ public sealed class VectorStoreTests
         Assert.Equal("fp-2", store.Fingerprints()["with"]);
         Assert.Throws<EmbeddingException>(() => store.Upsert("", Basis(0)));
         Assert.Throws<EmbeddingException>(() => store.Upsert("k", Basis(0, 128)));
+    }
+
+    [Fact]
+    public void MetadataSnapshotIncludesNullFingerprintsWithoutDecodingVectors()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "vectors.sqlite");
+        using var store = new VectorStore(path);
+        store.Upsert("legacy", Basis(0));
+        store.Upsert("known", Basis(1), "fp");
+        using var connection = new SqliteConnection($"Data Source={path}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE embeddings SET vector = zeroblob(dims * 2) WHERE key = 'legacy'";
+        command.ExecuteNonQuery();
+
+        var snapshot = ((IVectorStore)store).MetadataSnapshot(CancellationToken.None);
+        Assert.Equal(new[] { "known", "legacy" }, snapshot.Keys);
+        Assert.Equal("fp", snapshot["known"]);
+        Assert.Null(snapshot["legacy"]);
+        Assert.Throws<EmbeddingException>(() => store.Keys());
+        Assert.Throws<EmbeddingException>(() => store.Nearest(Basis(0), 2));
+    }
+
+    [Fact]
+    public void BatchWritesRefreshBothConnectionsAndPreserveTieOrder()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "vectors.sqlite");
+        using var first = new VectorStore(path);
+        using var second = new VectorStore(path);
+        first.Upsert("old", Basis(1));
+        Assert.Single(first.Nearest(Basis(0), 10));
+        Assert.Single(second.Nearest(Basis(0), 10));
+
+        ((IVectorStore)first).UpsertBatch([("b", Basis(0), "fp-b"), ("a", Basis(0), null)]);
+        Assert.Equal(new[] { "a", "b", "old" }, first.Nearest(Basis(0), 10).Select(hit => hit.Key));
+        Assert.Equal(new[] { "a", "b", "old" }, second.Nearest(Basis(0), 10).Select(hit => hit.Key));
+        Assert.Equal("fp-b", second.Fingerprints()["b"]);
     }
 
     [Fact]

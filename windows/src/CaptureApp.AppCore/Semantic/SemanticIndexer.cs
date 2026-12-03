@@ -427,15 +427,14 @@ public sealed class SemanticIndexer
             return;
         }
 
-        var existing = store.Keys().ToHashSet(StringComparer.Ordinal);
-        var fingerprints = store.Fingerprints();
+        var fingerprints = store.MetadataSnapshot(cancellationToken);
         var expected = new HashSet<string>(blocks.Select(block => block.Key), StringComparer.Ordinal);
         foreach (var block in blocks.Where(block => block.Kind == BlockKind.Image && block.OcrText.Trim().Length > 0))
         {
             expected.Add(OcrKey(block.Key));
         }
 
-        store.Remove([.. existing.Except(expected)]);
+        store.Remove([.. fingerprints.Keys.Where(key => !expected.Contains(key))]);
 
         // Each request has one title, so batch within a note (at most 16).
         var batch = new List<PendingEmbedding>();
@@ -532,7 +531,7 @@ public sealed class SemanticIndexer
         }
     }
 
-    private static bool IsCurrent(IReadOnlyDictionary<string, string> fingerprints, string key, string fingerprint) =>
+    private static bool IsCurrent(IReadOnlyDictionary<string, string?> fingerprints, string key, string fingerprint) =>
         fingerprints.TryGetValue(key, out var stored) && stored == fingerprint;
 
     internal static string OcrKey(string blockKey) => blockKey + OcrKeySuffix;
@@ -550,10 +549,7 @@ public sealed class SemanticIndexer
         cancellationToken.ThrowIfCancellationRequested();
         var vectors = await client.EmbedDocumentsAsync([.. batch.Select(item => item.Body)], batch[0].Title, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        for (var i = 0; i < batch.Count; i++)
-        {
-            store.Upsert(batch[i].Key, vectors[i], batch[i].Fingerprint);
-        }
+        store.UpsertBatch([.. batch.Select((item, i) => (item.Key, vectors[i], (string?)item.Fingerprint))]);
     }
 
     private async Task<SemanticHits> SearchWorkAsync(string query, CancellationToken cancellationToken)
