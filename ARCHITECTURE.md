@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-11-09 (previous commit: `2cd0d36`)
+Last Updated: 2026-12-03 (previous commit: `4faa41c`)
 
 ## Runtime and package boundaries
 
@@ -98,7 +98,7 @@ In normal app operation, semantic search is enabled when every `ModelManifest.re
 
 The menu asks before downloading or removing models; downloads use HTTPS, resume partial files, verify pinned hashes, and stage the completed installation before committing it. ([Sources/App/SemanticModelsMenu.swift](Sources/App/SemanticModelsMenu.swift#L75-L87), [Sources/App/SemanticModelsMenu.swift](Sources/App/SemanticModelsMenu.swift#L145-L161), [Sources/ModelInstall/ModelTransport.swift](Sources/ModelInstall/ModelTransport.swift#L16-L55), [Sources/ModelInstall/ModelInstaller.swift](Sources/ModelInstall/ModelInstaller.swift#L237-L278), [Sources/ModelInstall/ModelInstaller.swift](Sources/ModelInstall/ModelInstaller.swift#L220-L231))
 
-`SemanticIndexer` reconciles disposable vectors against indexed note blocks and stores them separately in `vectors.sqlite`; text and OCR embeddings use content fingerprints, while image embeddings use asset path, size, and modification time. ([Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L43-L58), [Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L196-L262), [Sources/EmbedKit/EmbeddingFingerprint.swift](Sources/EmbedKit/EmbeddingFingerprint.swift#L4-L25))
+`SemanticIndexer` reconciles disposable vectors against indexed note blocks and stores them separately in `vectors.sqlite`; text and OCR embeddings use content fingerprints, while image embeddings use asset path, size, and modification time. Reconciliation reads keys and nullable fingerprints in one metadata query without decoding vectors (rows with no fingerprint are re-embedded; corrupt vector blobs surface when search loads the cache), and each model batch is written in one transaction that invalidates the cache once. ([Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L43-L58), [Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L196-L262), [Sources/EmbedKit/EmbeddingFingerprint.swift](Sources/EmbedKit/EmbeddingFingerprint.swift#L4-L25))
 
 The app launches `EmbedHelper` as a child process and exchanges one JSON request/response per line through standard pipes; the helper loads the local ONNX models, and `ONNXRuntime` verifies the runtime library digest before `dlopen`. ([Sources/EmbedKit/EmbedClient.swift](Sources/EmbedKit/EmbedClient.swift#L5-L22), [Sources/EmbedKit/EmbedClient.swift](Sources/EmbedKit/EmbedClient.swift#L208-L232), [Sources/EmbedKit/EmbedProtocol.swift](Sources/EmbedKit/EmbedProtocol.swift#L13-L45), [Sources/EmbedHelper/main.swift](Sources/EmbedHelper/main.swift#L41-L79), [Sources/EmbedKit/ONNXRuntime.swift](Sources/EmbedKit/ONNXRuntime.swift#L12-L29))
 
