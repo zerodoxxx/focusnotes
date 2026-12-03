@@ -17,6 +17,9 @@ func checkAppReliability() async throws {
     try await checkChangesDuringInitialScan()
     try checkMixedCaseAssetChangesSkipFullValidation()
     try checkMixedCaseAssetChangesRecheckCanonicalPaths()
+    try checkVaultRefreshQueueScopesNotes()
+    try checkVaultRefreshQueueRetriesPendingNotes()
+    try checkAssetValidationScope()
     try await checkDraftTerminationVeto()
     try await checkSessionRenameIdentity()
     try await checkSessionRenameSingleDestination()
@@ -949,10 +952,16 @@ private actor InitialScanRecorder {
     private var noteOnlyAssetRefresh = false
     private var scanFailure: String?
 
-    func scan(_ request: VaultRefreshRequest, index: SearchIndex) async {
-        guard request.notes else { return }
-        do { _ = try await index.sync() }
-        catch { scanFailure = String(describing: error) }
+    func scan(_ request: VaultRefreshRequest, index: SearchIndex) async -> Set<String> {
+        guard request.notes else { return [] }
+        var pending = Set<String>()
+        do {
+            if let notePaths = request.notePaths {
+                pending = try await index.sync(noteIDs: notePaths).pendingNoteIDs
+            } else {
+                _ = try await index.sync()
+            }
+        } catch { scanFailure = String(describing: error) }
         if request.assets, request.recheckingAssetPaths?.isEmpty == true {
             noteOnlyAssetRefresh = true
         }
@@ -960,6 +969,7 @@ private actor InitialScanRecorder {
         if passes == 1, !released {
             await withCheckedContinuation { firstPass = $0 }
         }
+        return pending
     }
     func count() -> Int { passes }
     func sawNoteOnlyAssetRefresh() -> Bool { noteOnlyAssetRefresh }
@@ -1034,6 +1044,88 @@ private func checkMixedCaseAssetChangesRecheckCanonicalPaths() throws {
     let change = VaultChange(notesChanged: [], assetsChanged: ["Assets/x.png", "ASSETS/sub/Y.jpg", "assets/z.png"], needsFullSync: false)
     guard VaultMonitor.recheckAssetPaths(for: change) == ["assets/x.png", "assets/sub/Y.jpg", "assets/z.png"] else {
         throw SelfTestFailure("Mixed-case asset changes were not rechecked under their canonical lowercase paths")
+    }
+}
+
+/// A changed note stays a targeted pass; a full-sync change widens the pass even when targeted paths arrive with it.
+private func checkVaultRefreshQueueScopesNotes() throws {
+    var queue = VaultRefreshQueue()
+    queue.add(VaultChange(notesChanged: ["A.md"], assetsChanged: [], needsFullSync: false))
+    let targeted = queue.take()
+    guard targeted.notes, targeted.notePaths == ["A.md"] else {
+        throw SelfTestFailure("A changed note was not queued as a targeted note pass")
+    }
+    queue.add(VaultChange(notesChanged: ["B.md"], assetsChanged: [], needsFullSync: true))
+    queue.add(VaultChange(notesChanged: ["C.md"], assetsChanged: [], needsFullSync: false))
+    let full = queue.take()
+    guard full.notes, full.notePaths == nil else {
+        throw SelfTestFailure("A full note sync request was narrowed to changed paths")
+    }
+    var recovered = VaultRefreshQueue()
+    recovered.add(VaultChange(notesChanged: [], assetsChanged: [], needsFullSync: false, externalRegistryRecovered: true))
+    let recoveredPass = recovered.take()
+    guard recoveredPass.notes, recoveredPass.notePaths == nil else {
+        throw SelfTestFailure("A recovered external registry was not queued as a full note sync")
+    }
+    var recoveredAfterTargeted = VaultRefreshQueue()
+    recoveredAfterTargeted.add(VaultChange(notesChanged: ["A.md"], assetsChanged: [], needsFullSync: false))
+    recoveredAfterTargeted.add(VaultChange(notesChanged: [], assetsChanged: [], needsFullSync: false, externalRegistryRecovered: true))
+    guard recoveredAfterTargeted.take().notePaths == nil else {
+        throw SelfTestFailure("A recovered external registry was narrowed to changed paths")
+    }
+}
+
+/// A mid-write note is re-requested as a targeted pass until the cap, then escalated to a full note sync.
+/// A clean pass resets the count, so the cap only applies to consecutive failures.
+private func checkVaultRefreshQueueRetriesPendingNotes() throws {
+    var queue = VaultRefreshQueue()
+    queue.add(VaultChange(notesChanged: ["A.md"], assetsChanged: [], needsFullSync: false))
+    var request = queue.take()
+    func failAgain(_ attempt: Int) throws {
+        let retry = queue.finish(request, pendingNotePaths: ["A.md"])
+        guard retry == ["A.md"] else {
+            throw SelfTestFailure("Mid-write note was not retried on attempt \(attempt)")
+        }
+        queue.add(notes: true, fullNotes: false, notePaths: retry, assets: false, fullAssetValidation: false, changedAssetPaths: [])
+        request = queue.take()
+        guard request.notePaths == ["A.md"] else {
+            throw SelfTestFailure("Retry \(attempt) was not a targeted note pass")
+        }
+    }
+    for attempt in 1...3 { try failAgain(attempt) }
+    _ = queue.finish(request, pendingNotePaths: [])
+    queue.add(notes: true, fullNotes: false, notePaths: ["A.md"], assets: false, fullAssetValidation: false, changedAssetPaths: [])
+    request = queue.take()
+    for attempt in 1...VaultRefreshQueue.maxNoteRetries { try failAgain(attempt) }
+    guard queue.finish(request, pendingNotePaths: ["A.md"]).isEmpty else {
+        throw SelfTestFailure("A note still mid-write past the retry cap was requested again")
+    }
+    let escalated = queue.take()
+    guard escalated.notes, escalated.notePaths == nil else {
+        throw SelfTestFailure("Exhausted note retries did not escalate to a full note sync")
+    }
+}
+
+/// Targeted note passes widen asset validation to the images they touch; a full note sync keeps only the explicit recheck set.
+private func checkAssetValidationScope() throws {
+    let recheck: Set<String> = ["assets/a.png"]
+    let targeted = NoteAssetChanges(referenced: ["assets/b.png", "assets/c.png"], newlyReferenced: ["assets/c.png"])
+    let fullAssetValidation = VaultMonitor.assetValidationScope(recheckingAssetPaths: nil, notesRan: true, targetedNoteAssets: targeted)
+    guard fullAssetValidation.recheck == nil, fullAssetValidation.candidates == nil else {
+        throw SelfTestFailure("A full asset validation was narrowed by a note pass")
+    }
+    let assetOnly = VaultMonitor.assetValidationScope(recheckingAssetPaths: recheck, notesRan: false, targetedNoteAssets: targeted)
+    guard assetOnly.recheck == recheck, assetOnly.candidates == recheck else {
+        throw SelfTestFailure("Asset-only changes widened beyond their recheck paths")
+    }
+    let fullNotes = VaultMonitor.assetValidationScope(recheckingAssetPaths: recheck, notesRan: true, targetedNoteAssets: nil)
+    guard fullNotes.recheck == recheck, fullNotes.candidates == nil else {
+        throw SelfTestFailure("A full note sync did not fall back to the explicit recheck set")
+    }
+    let targetedScope = VaultMonitor.assetValidationScope(recheckingAssetPaths: recheck, notesRan: true, targetedNoteAssets: targeted)
+    guard targetedScope.recheck == ["assets/a.png", "assets/c.png"],
+          targetedScope.candidates == ["assets/a.png", "assets/b.png", "assets/c.png"] else {
+        throw SelfTestFailure("Targeted note assets were not added to the asset validation scope")
     }
 }
 

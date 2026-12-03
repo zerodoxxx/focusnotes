@@ -83,10 +83,18 @@ do {
     try await checkFolderRoutes()
     try await checkSearchIndex()
     try await checkZeroWidthSpaceSearch()
+    try await checkTargetedSyncUpdatesOnlyChangedNote()
+    try await checkTargetedSyncRenameBothSides()
+    try await checkTargetedSyncMidWriteKeepsRowAndReportsPending()
+    try await checkTargetedSyncIndexesNewlyLinkedImage()
+    try await checkTargetedSyncExternalNote()
+    try await checkTargetedSyncFallsBackWhenAmbiguous()
     if !CommandLine.arguments.contains("--skip-performance") {
         try await checkSearchIndexPerformance()
     }
     try checkVaultWatcher()
+    try checkVaultWatcherEventClassification()
+    try checkVaultWatcherRestartRequestsFullSync()
     try await checkExternalNoteRegistry()
     try await checkConformance(writeExpected: false)
 } catch {
