@@ -9,6 +9,18 @@ public struct SyncStats: Sendable, Equatable {
     public let skipped: Int
 }
 
+public struct NoteSyncResult: Sendable, Equatable {
+    public let stats: SyncStats
+    /// True when the targeted pass could not be trusted and ran the full `sync()` instead.
+    public let fullScan: Bool
+    /// Note ids still mid-write after immediate retries; their previous rows are kept.
+    public let pendingNoteIDs: Set<String>
+    /// Image asset paths (as stored in blocks.asset_path) referenced by the changed notes after this pass. Empty when fullScan.
+    public let referencedAssetPaths: Set<String>
+    /// Subset of referencedAssetPaths that those same notes did not reference before this pass. Empty when fullScan.
+    public let newlyReferencedAssetPaths: Set<String>
+}
+
 public struct SearchHit: Sendable {
     public let embeddingKey: String
     public let blockID: Int64
@@ -48,6 +60,7 @@ public actor SearchIndex {
     private let vault: Vault
     private let calendar: Calendar
     private let database: SQLiteDatabase
+    private var noteReaderForChecks: (@Sendable (String) throws -> VaultFileSnapshot?)?
 
     public nonisolated static func probeFullTextSearch() throws {
         try SQLiteDatabase.probeFTS5()
@@ -108,12 +121,154 @@ public actor SearchIndex {
             }
         }
         for path in previous.keys {
-            try database.transaction {
-                try database.execute("DELETE FROM blocks_fts WHERE rowid IN (SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?)", [.text(path)])
-                try database.execute("DELETE FROM notes WHERE path = ?", [.text(path)])
-            }
+            try deleteNote(path: path)
         }
         return SyncStats(added: added, updated: updated, removed: previous.count, unchanged: unchanged, skipped: skipped)
+    }
+
+    /// Re-reads only the named notes. Falls back to a full `sync()` whenever a path
+    /// cannot be trusted (ambiguous spelling, unreadable note), so callers never see stale rows.
+    public func sync(noteIDs: Set<String>) throws -> NoteSyncResult {
+        do {
+            return try targetedSync(noteIDs: noteIDs)
+        } catch is TargetedSyncFallback {
+            let stats = try sync()
+            return NoteSyncResult(stats: stats, fullScan: true, pendingNoteIDs: [], referencedAssetPaths: [], newlyReferencedAssetPaths: [])
+        }
+    }
+
+    private func targetedSync(noteIDs: Set<String>) throws -> NoteSyncResult {
+        if noteIDs.isEmpty {
+            return NoteSyncResult(stats: SyncStats(added: 0, updated: 0, removed: 0, unchanged: 0, skipped: 0), fullScan: false, pendingNoteIDs: [], referencedAssetPaths: [], newlyReferencedAssetPaths: [])
+        }
+        try rejectAmbiguousNoteIDs(noteIDs)
+        var added = 0
+        var updated = 0
+        var removed = 0
+        var unchanged = 0
+        var skipped = 0
+        var pending: Set<String> = []
+        var referenced: Set<String> = []
+        var newlyReferenced: Set<String> = []
+        for path in noteIDs.sorted() {
+            let previousAssets = try imageAssetPaths(notePath: path)
+            let old = try storedFingerprint(notePath: path)
+            var read: VaultFileSnapshot?
+            var changing = true
+            for _ in 0..<3 {
+                do {
+                    read = try readNoteForTargetedSync(path)
+                    changing = false
+                    break
+                } catch let error as POSIXError where error.code == .EAGAIN {
+                    continue
+                } catch {
+                    throw TargetedSyncFallback()
+                }
+            }
+            if changing {
+                // Same policy as sync(): keep the old row and let the next pass pick the note up.
+                pending.insert(path)
+                skipped += 1
+            } else if let snapshot = read {
+                guard let contents = snapshot.contents else { throw TargetedSyncFallback() }
+                let fingerprint = Self.fingerprint(snapshot)
+                if old == fingerprint {
+                    unchanged += 1
+                } else {
+                    try index(contents: contents, path: path, kind: targetedKind(for: path),
+                              titleFallback: targetedTitleFallback(for: path),
+                              fingerprint: fingerprint)
+                    if old == nil { added += 1 } else { updated += 1 }
+                }
+            } else if old != nil {
+                try deleteNote(path: path)
+                removed += 1
+            }
+            let currentAssets = try imageAssetPaths(notePath: path)
+            referenced.formUnion(currentAssets)
+            newlyReferenced.formUnion(currentAssets.subtracting(previousAssets))
+        }
+        let stats = SyncStats(added: added, updated: updated, removed: removed, unchanged: unchanged, skipped: skipped)
+        return NoteSyncResult(stats: stats, fullScan: false, pendingNoteIDs: pending,
+                              referencedAssetPaths: referenced, newlyReferencedAssetPaths: newlyReferenced)
+    }
+
+    /// Ids that differ only by case or Unicode normalization name one file on
+    /// case-insensitive volumes, so a targeted pass could leave a stale twin row behind.
+    private func rejectAmbiguousNoteIDs(_ noteIDs: Set<String>) throws {
+        var keys: [String: String] = [:]
+        for id in noteIDs {
+            let key = Self.comparisonKey(id)
+            if let other = keys[key], other != id { throw TargetedSyncFallback() }
+            keys[key] = id
+        }
+        var storedPaths: [String]?
+        for id in noteIDs {
+            if try storedFingerprint(notePath: id) != nil { continue }
+            if storedPaths == nil { storedPaths = try allStoredPaths() }
+            let key = Self.comparisonKey(id)
+            if storedPaths?.contains(where: { $0 != id && Self.comparisonKey($0) == key }) == true {
+                throw TargetedSyncFallback()
+            }
+        }
+    }
+
+    private static func comparisonKey(_ id: String) -> String {
+        id.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    private func allStoredPaths() throws -> [String] {
+        let rows = try database.prepare("SELECT path FROM notes")
+        var paths: [String] = []
+        while try rows.step() {
+            if let path = rows.text(0) { paths.append(path) }
+        }
+        return paths
+    }
+
+    private func storedFingerprint(notePath path: String) throws -> Fingerprint? {
+        let rows = try database.prepare("SELECT mtime, size FROM notes WHERE path = ?")
+        try rows.bind([.text(path)])
+        guard try rows.step() else { return nil }
+        return Fingerprint(mtime: rows.double(0), size: rows.int(1))
+    }
+
+    private func imageAssetPaths(notePath path: String) throws -> Set<String> {
+        let rows = try database.prepare("SELECT DISTINCT b.asset_path FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ? AND b.kind = 'image' AND b.asset_path IS NOT NULL")
+        try rows.bind([.text(path)])
+        var paths: Set<String> = []
+        while try rows.step() {
+            if let assetPath = rows.text(0) { paths.insert(assetPath) }
+        }
+        return paths
+    }
+
+    private func readNoteForTargetedSync(_ id: String) throws -> VaultFileSnapshot? {
+        if let noteReaderForChecks { return try noteReaderForChecks(id) }
+        return try vault.fileSnapshot(noteID: id)
+    }
+
+    private func targetedKind(for id: String) -> NoteKind {
+        // Registered HOME notes are always plain notes; vault paths follow the folder rules.
+        id.hasPrefix("file://") ? .note : Vault.noteKind(for: id)
+    }
+
+    private func targetedTitleFallback(for id: String) -> String {
+        let url = id.hasPrefix("file://") ? URL(string: id) : vault.root.appendingPathComponent(id)
+        return url?.deletingPathExtension().lastPathComponent ?? ""
+    }
+
+    private func deleteNote(path: String) throws {
+        try database.transaction {
+            try database.execute("DELETE FROM blocks_fts WHERE rowid IN (SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?)", [.text(path)])
+            try database.execute("DELETE FROM notes WHERE path = ?", [.text(path)])
+        }
+    }
+
+    @_spi(Checks)
+    public func setNoteReaderForChecks(_ reader: (@Sendable (String) throws -> VaultFileSnapshot?)?) {
+        noteReaderForChecks = reader
     }
 
     public func reindex(note: URL) throws {
@@ -161,8 +316,10 @@ public actor SearchIndex {
     /// Returns assets that need OCR. Pass `[]` after a note-only edit to avoid
     /// hashing unchanged files; pass changed watcher paths to validate those
     /// assets even when size and modification time did not change. `nil` checks
-    /// every content digest and is used for startup/full recovery scans.
-    public func assetsMissingText(recheckingAssetPaths: Set<String>? = nil) throws -> [String] {
+    /// every content digest and is used for startup/full recovery scans. When
+    /// `candidates` is also given, only assets in either set are inspected on disk;
+    /// assets without OCR text are still reported without a filesystem call.
+    public func assetsMissingText(recheckingAssetPaths: Set<String>? = nil, limitingTo candidates: Set<String>? = nil) throws -> [String] {
         let rows = try database.prepare("""
             SELECT DISTINCT b.asset_path, i.mtime, i.size, i.fingerprint FROM blocks b
             LEFT JOIN image_text i ON i.asset_path = b.asset_path
@@ -170,6 +327,10 @@ public actor SearchIndex {
             """)
         // Watcher spellings can differ in case from the spelling used in note links.
         let recheckKeys = recheckingAssetPaths.map { Set($0.map { $0.lowercased() }) }
+        var scopeKeys: Set<String>?
+        if let recheckingAssetPaths, let candidates {
+            scopeKeys = Set(recheckingAssetPaths.union(candidates).map { $0.lowercased() })
+        }
         var missing: [String] = []
         while try rows.step() {
             guard let path = rows.text(0) else { continue }
@@ -177,6 +338,7 @@ public actor SearchIndex {
                 missing.append(path)
                 continue
             }
+            if let scopeKeys, !scopeKeys.contains(path.lowercased()) { continue }
             let shouldRecheckDigest = recheckKeys.map { $0.contains(path.lowercased()) } ?? true
             let current = try? vault.fileSnapshot(relativePath: path, includingContents: shouldRecheckDigest)
             let currentFingerprint = current.map(Self.fingerprint)
@@ -320,6 +482,9 @@ public actor SearchIndex {
     private enum IndexError: Error {
         case invalidNote, invalidAsset, invalidCache
     }
+
+    /// Signals that the targeted pass cannot be trusted; `sync(noteIDs:)` answers with a full scan.
+    private struct TargetedSyncFallback: Error {}
 
     private static func fingerprint(_ snapshot: VaultFileSnapshot) -> Fingerprint {
         Fingerprint(mtime: snapshot.modifiedAt.timeIntervalSince1970, size: snapshot.size)
