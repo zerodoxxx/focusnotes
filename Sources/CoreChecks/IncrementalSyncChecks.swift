@@ -1,0 +1,173 @@
+@_spi(Checks) import Core
+import Foundation
+
+func checkTargetedSyncUpdatesOnlyChangedNote() async throws {
+    let base = try checkMakeDirectory("targeted-sync-update")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    try checkWrite("# A\n\nalphaword\n", to: vault.root.appendingPathComponent("A.md"))
+    try checkWrite("# B\n\nbravoword\n", to: vault.root.appendingPathComponent("B.md"))
+    try checkWrite("# C\n\ncharlieword\n", to: vault.root.appendingPathComponent("C.md"))
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: checkCalendar())
+    _ = try await index.sync()
+
+    try checkWrite("# A\n\nkiwiword\n", to: vault.root.appendingPathComponent("A.md"))
+    try checkWrite("# B\n\nmangoword\n", to: vault.root.appendingPathComponent("B.md"))
+    let result = try await index.sync(noteIDs: ["A.md"])
+    try require(!result.fullScan && result.stats.updated == 1, "one changed note should refresh without a full scan")
+    let kiwi = try await index.search("kiwiword")
+    try require(kiwi.map(\.notePath) == ["A.md"], "targeted refresh should index the edited note")
+    let mango = try await index.search("mangoword")
+    try require(mango.isEmpty, "notes outside the targeted set must not be re-read")
+}
+
+func checkTargetedSyncRenameBothSides() async throws {
+    let base = try checkMakeDirectory("targeted-sync-rename")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let original = vault.root.appendingPathComponent("A.md")
+    try checkWrite("# A\n\nrenameword\n", to: original)
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: checkCalendar())
+    _ = try await index.sync()
+
+    try FileManager.default.moveItem(at: original, to: vault.root.appendingPathComponent("D.md"))
+    let result = try await index.sync(noteIDs: ["A.md", "D.md"])
+    try require(!result.fullScan && result.stats.removed == 1 && result.stats.added == 1,
+                "a rename should remove the old row and add the new one without a full scan")
+    let hits = try await index.search("renameword")
+    try require(hits.map(\.notePath) == ["D.md"], "the renamed note should be findable only under its new path")
+}
+
+func checkTargetedSyncMidWriteKeepsRowAndReportsPending() async throws {
+    let base = try checkMakeDirectory("targeted-sync-pending")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let note = vault.root.appendingPathComponent("M.md")
+    try checkWrite("# M\n\noldmidword\n", to: note)
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: checkCalendar())
+    _ = try await index.sync()
+
+    try checkWrite("# M\n\nnewmidwordplus\n", to: note)
+    await index.setNoteReaderForChecks({ _ in throw POSIXError(.EAGAIN) })
+    let pending = try await index.sync(noteIDs: ["M.md"])
+    try require(!pending.fullScan && pending.pendingNoteIDs == ["M.md"],
+                "a note still mid-write should be reported as pending without a full scan")
+    let old = try await index.search("oldmidword")
+    try require(old.map(\.notePath) == ["M.md"], "a pending note should keep its previous row")
+    let early = try await index.search("newmidwordplus")
+    try require(early.isEmpty, "a pending note should not be indexed from a failed read")
+
+    await index.setNoteReaderForChecks(nil)
+    let retry = try await index.sync(noteIDs: ["M.md"])
+    try require(retry.pendingNoteIDs.isEmpty && retry.stats.updated == 1, "the next pass should pick up the settled note")
+    let fresh = try await index.search("newmidwordplus")
+    try require(fresh.map(\.notePath) == ["M.md"], "the settled note should be indexed under its new text")
+}
+
+func checkTargetedSyncIndexesNewlyLinkedImage() async throws {
+    let base = try checkMakeDirectory("targeted-sync-image")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let calendar = checkCalendar()
+    let early = checkDate(2026, 10, 13, 10, 0)
+    let writer = NoteWriter(vault: vault, calendar: calendar)
+    let textNote = vault.root.appendingPathComponent("N.md")
+    let imageNote = vault.root.appendingPathComponent("O.md")
+    try checkWrite("# Text\n\ntextword\n", to: textNote)
+    try FileManager.default.createDirectory(at: vault.assetsURL, withIntermediateDirectories: true)
+    try Data([1, 2]).write(to: vault.root.appendingPathComponent("assets/old.png"))
+    try Data([3, 4]).write(to: vault.root.appendingPathComponent("assets/new.png"))
+    try await writer.append(Capture(id: UUID(), createdAt: early, content: .image(assetPath: "assets/old.png"), source: CaptureSource()), to: imageNote, title: "Old")
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: calendar)
+    _ = try await index.sync()
+    guard let oldSnapshot = try vault.fileSnapshot(relativePath: "assets/old.png"), let oldData = oldSnapshot.contents else {
+        throw CheckFailure.failed("targeted image fixture could not snapshot old.png")
+    }
+    try await index.setImageText(assetPath: "assets/old.png", text: "oldocr", fingerprint: SearchIndex.imageFingerprint(oldData))
+
+    try await writer.append(Capture(id: UUID(), createdAt: early, content: .image(assetPath: "assets/new.png"), source: CaptureSource()), to: textNote, title: "Text")
+    try Data([5, 6, 7]).write(to: vault.root.appendingPathComponent("assets/old.png"))
+    let result = try await index.sync(noteIDs: ["N.md"])
+    try require(!result.fullScan && result.newlyReferencedAssetPaths == ["assets/new.png"],
+                "a note that newly links an image should report that asset")
+
+    let scoped = try await index.assetsMissingText(recheckingAssetPaths: result.newlyReferencedAssetPaths, limitingTo: result.referencedAssetPaths)
+    try require(scoped.contains("assets/new.png") && !scoped.contains("assets/old.png"),
+                "scoped validation should inspect the newly linked asset and skip untouched ones")
+    let unscoped = try await index.assetsMissingText(recheckingAssetPaths: [])
+    try require(unscoped.contains("assets/old.png"), "unscoped validation should still find the changed asset")
+
+    guard let newSnapshot = try vault.fileSnapshot(relativePath: "assets/new.png"), let newData = newSnapshot.contents else {
+        throw CheckFailure.failed("targeted image fixture could not snapshot new.png")
+    }
+    let stored = try await index.setImageText(assetPath: "assets/new.png", text: "zebraocr", fingerprint: SearchIndex.imageFingerprint(newData))
+    try require(stored, "OCR text for the newly linked asset should be accepted")
+    let hits = try await index.search("zebraocr")
+    try require(hits.map(\.notePath) == ["N.md"], "OCR text should be searchable from the note that links the image")
+}
+
+func checkTargetedSyncExternalNote() async throws {
+    let base = try checkMakeDirectory("targeted-sync-external")
+    defer { checkRemoveDirectory(base) }
+    let home = base.appendingPathComponent("Home", isDirectory: true)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    let registryURL = base.appendingPathComponent("State/external-notes.json")
+    let vault = Vault(root: home.appendingPathComponent("ProjectVault", isDirectory: true), externalNoteRegistryURL: registryURL, homeDirectoryURL: home)
+    try vault.prepare()
+    let desktop = home.appendingPathComponent("Desktop", isDirectory: true)
+    try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+    let now = checkDate(2026, 10, 13, 10, 0)
+    let calendar = checkCalendar()
+    let service = targetedSyncCaptureService(vault: vault, stateDirectory: base.appendingPathComponent("CaptureState", isDirectory: true), now: now, calendar: calendar)
+    let capture = targetedSyncNoteCapture("/Desktop/Research/Registered", body: "externalbeforeword", now: now)
+    let prepared = try await service.prepareNote(capture, calendar: calendar)
+    _ = try await service.save(prepared)
+    let registered = try vault.resolveNoteName("/Desktop/Research/Registered")
+    try require(registered.id.hasPrefix("file://"), "registered HOME notes should be keyed by their file URL")
+
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: calendar)
+    _ = try await index.sync()
+    try checkWrite("# Registered\n\nexternalafterwordplus\n", to: registered.url)
+    let result = try await index.sync(noteIDs: [registered.id])
+    try require(!result.fullScan && result.stats.updated == 1, "a registered HOME note should refresh without a full scan")
+    let hits = try await index.search("externalafterwordplus")
+    try require(hits.map(\.notePath) == [registered.id], "the refreshed HOME note should be findable by its registered id")
+}
+
+func checkTargetedSyncFallsBackWhenAmbiguous() async throws {
+    let base = try checkMakeDirectory("targeted-sync-fallback")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let original = vault.root.appendingPathComponent("Case.md")
+    try checkWrite("# Case\n\ncaseword\n", to: original)
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: checkCalendar())
+    _ = try await index.sync()
+
+    // Two steps keep the rename a real change on both case-sensitive and case-insensitive volumes.
+    let temporary = vault.root.appendingPathComponent("case-temp.md")
+    try FileManager.default.moveItem(at: original, to: temporary)
+    try FileManager.default.moveItem(at: temporary, to: vault.root.appendingPathComponent("case.md"))
+    let renamed = try await index.sync(noteIDs: ["case.md"])
+    try require(renamed.fullScan, "a case-only spelling of an indexed note must force a full scan")
+    let hits = try await index.search("caseword")
+    try require(hits.map(\.notePath) == ["case.md"], "after the fallback only the current spelling should remain indexed")
+
+    let unregistered = try await index.sync(noteIDs: ["file:///nonexistent/unregistered.md"])
+    try require(unregistered.fullScan, "an unreadable note id must fall back to a full scan instead of throwing")
+}
+
+private func targetedSyncCaptureService(vault: Vault, stateDirectory: URL, now: Date, calendar: Calendar) -> CaptureService {
+    let clock: @Sendable () -> Date = { now }
+    let sessions = SessionStore(stateDirectory: stateDirectory, vault: vault, calendar: calendar, now: clock)
+    let writer = NoteWriter(vault: vault, calendar: calendar)
+    return CaptureService(vault: vault, sessions: sessions, writer: writer, now: clock)
+}
+
+private func targetedSyncNoteCapture(_ name: String, body: String, now: Date) -> Capture {
+    Capture(id: UUID(), createdAt: now, content: .note("# \(name)\n\n\(body)"), source: CaptureSource())
+}
