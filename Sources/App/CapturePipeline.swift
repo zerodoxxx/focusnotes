@@ -87,11 +87,22 @@ struct CapturePipeline: Sendable {
                                        modelsDirectory: modelsDirectory ?? stateDirectory.appendingPathComponent("models", isDirectory: true))
         let logger = Logger(subsystem: AppInfo.bundleIdentifier, category: "pipeline")
         let monitor = VaultMonitor(vault: vault) { request in
-            if request.notes { await Self.syncIndex(index: index, semantic: semantic, logger: logger) }
-            if request.assets, !Task.isCancelled {
-                await Self.backfillAssets(vault: vault, index: index, semantic: semantic,
-                                          recheckingAssetPaths: request.recheckingAssetPaths, logger: logger)
+            var pending = Set<String>()
+            var targetedAssets: NoteAssetChanges?
+            if request.notes {
+                let synced = await Self.syncIndex(index: index, semantic: semantic,
+                                                  notePaths: request.notePaths, logger: logger)
+                pending = synced.pending
+                targetedAssets = synced.targetedAssets
             }
+            if request.assets, !Task.isCancelled {
+                let scope = VaultMonitor.assetValidationScope(recheckingAssetPaths: request.recheckingAssetPaths,
+                                                              notesRan: request.notes, targetedNoteAssets: targetedAssets)
+                await Self.backfillAssets(vault: vault, index: index, semantic: semantic,
+                                          recheckingAssetPaths: scope.recheck, candidatePaths: scope.candidates,
+                                          logger: logger)
+            }
+            return pending
         }
         let sessions = SessionStore(stateDirectory: stateDirectory, vault: vault, calendar: calendar, now: Date.init)
         let writer = NoteWriter(vault: vault, calendar: calendar)
@@ -277,23 +288,39 @@ struct CapturePipeline: Sendable {
 
     func sync() async { await monitor.sync() }
 
-    private static func syncIndex(index: SearchIndex, semantic: SemanticIndexer, logger: Logger) async {
-        guard !Task.isCancelled else { return }
+    private static func syncIndex(
+        index: SearchIndex, semantic: SemanticIndexer, notePaths: Set<String>?, logger: Logger
+    ) async -> (pending: Set<String>, targetedAssets: NoteAssetChanges?) {
+        guard !Task.isCancelled else { return (notePaths ?? [], nil) }
         do {
-            let stats = try await index.sync()
-            logger.notice("Index sync: added=\(stats.added) updated=\(stats.updated) removed=\(stats.removed) unchanged=\(stats.unchanged) skipped=\(stats.skipped)")
+            guard let notePaths else {
+                let stats = try await index.sync()
+                logger.notice("Index sync: scope=full added=\(stats.added) updated=\(stats.updated) removed=\(stats.removed) unchanged=\(stats.unchanged) skipped=\(stats.skipped)")
+                await semantic.schedule()
+                return ([], nil)
+            }
+            let result = try await index.sync(noteIDs: notePaths)
+            let stats = result.stats
+            let scope = result.fullScan ? "full-fallback" : "targeted"
+            logger.notice("Index sync: scope=\(scope, privacy: .public) added=\(stats.added) updated=\(stats.updated) removed=\(stats.removed) unchanged=\(stats.unchanged) skipped=\(stats.skipped) pending=\(result.pendingNoteIDs.count)")
             await semantic.schedule()
+            let targetedAssets = result.fullScan ? nil : NoteAssetChanges(
+                referenced: result.referencedAssetPaths, newlyReferenced: result.newlyReferencedAssetPaths)
+            return (result.pendingNoteIDs, targetedAssets)
         } catch {
             logger.error("Index sync failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+            return (notePaths ?? [], nil)
         }
     }
 
     func backfill() async { await monitor.backfill() }
 
     private static func backfillAssets(vault: Vault, index: SearchIndex, semantic: SemanticIndexer,
-                                      recheckingAssetPaths: Set<String>?, logger: Logger) async {
+                                      recheckingAssetPaths: Set<String>?, candidatePaths: Set<String>?,
+                                      logger: Logger) async {
         do {
-            for path in try await index.assetsMissingText(recheckingAssetPaths: recheckingAssetPaths) {
+            for path in try await index.assetsMissingText(recheckingAssetPaths: recheckingAssetPaths,
+                                                          limitingTo: candidatePaths) {
                 guard !Task.isCancelled else { return }
                 do {
                     let data = try assetData(path, vault: vault)
