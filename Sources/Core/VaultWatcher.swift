@@ -275,6 +275,11 @@ public final class VaultWatcher: @unchecked Sendable {
         startFallbackTimerOnQueue()
         _ = installRegistryWatchIfNeeded()
         refreshRegistrySnapshotOnQueue(reconcileOnChange: false, forceReload: true)
+        // The first start is covered by the app's launch sync. Later starts use
+        // kFSEventStreamEventIdSinceNow, so edits made while no stream ran are lost.
+        if streamGeneration > 1 {
+            onChange(VaultChange(notesChanged: [], assetsChanged: [], needsFullSync: true))
+        }
     }
 
     private func createStartedVaultStream() -> FSEventStreamRef? {
@@ -1177,6 +1182,22 @@ public final class VaultWatcher: @unchecked Sendable {
     fileprivate func handle(_ events: [(path: String, flags: FSEventStreamEventFlags)]) {
         guard stream != nil else { return }
 
+        let vaultChange = Self.change(for: events, vault: vault)
+        guard vaultChange.needsFullSync || !vaultChange.notesChanged.isEmpty || !vaultChange.assetsChanged.isEmpty else {
+            return
+        }
+        onChange(vaultChange)
+    }
+
+    @_spi(Checks)
+    public static func changeForChecks(
+        events: [(path: String, flags: FSEventStreamEventFlags)],
+        vault: Vault
+    ) -> VaultChange {
+        change(for: events, vault: vault)
+    }
+
+    static func change(for events: [(path: String, flags: FSEventStreamEventFlags)], vault: Vault) -> VaultChange {
         var notesChanged = Set<String>()
         var assetsChanged = Set<String>()
         var needsFullSync = false
@@ -1185,12 +1206,21 @@ public final class VaultWatcher: @unchecked Sendable {
             if hasFlag(flags, kFSEventStreamEventFlagMustScanSubDirs)
                 || hasFlag(flags, kFSEventStreamEventFlagRootChanged)
                 || hasFlag(flags, kFSEventStreamEventFlagUserDropped)
-                || hasFlag(flags, kFSEventStreamEventFlagKernelDropped) {
+                || hasFlag(flags, kFSEventStreamEventFlagKernelDropped)
+                || hasFlag(flags, kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount) {
                 needsFullSync = true
             }
 
             let eventURL = URL(fileURLWithPath: event.path).standardizedFileURL
-            guard let relativePath = vault.relativePath(of: eventURL) else { continue }
+            guard let relativePath = vault.relativePath(of: eventURL) else {
+                // A path this watcher cannot place must not be dropped silently. The root itself
+                // also maps to nil and keeps its existing handling.
+                if eventURL.resolvingSymlinksInPath().pathComponents
+                    != vault.root.standardizedFileURL.resolvingSymlinksInPath().pathComponents {
+                    needsFullSync = true
+                }
+                continue
+            }
             let components = relativePath.split(separator: "/").map(String.init)
             guard let name = components.last else { continue }
 
@@ -1208,27 +1238,26 @@ public final class VaultWatcher: @unchecked Sendable {
             }
         }
 
-        guard needsFullSync || !notesChanged.isEmpty || !assetsChanged.isEmpty else { return }
-        onChange(VaultChange(
+        return VaultChange(
             notesChanged: notesChanged,
             assetsChanged: assetsChanged,
             needsFullSync: needsFullSync
-        ))
+        )
     }
 
     /// Editor and OS scratch names are dropped here; owner lock files are already ignored by `Vault.classify`.
-    private func isEditorTemporaryName(_ name: String) -> Bool {
+    private static func isEditorTemporaryName(_ name: String) -> Bool {
         name.hasPrefix(".~")
             || name == ".DS_Store"
             || name.lowercased().hasSuffix(".swp")
             || name.lowercased().hasSuffix(".icloud")
     }
 
-    private func isDirectory(_ flags: FSEventStreamEventFlags) -> Bool {
+    private static func isDirectory(_ flags: FSEventStreamEventFlags) -> Bool {
         hasFlag(flags, kFSEventStreamEventFlagItemIsDir)
     }
 
-    private func hasFlag(_ flags: FSEventStreamEventFlags, _ flag: Int) -> Bool {
+    private static func hasFlag(_ flags: FSEventStreamEventFlags, _ flag: Int) -> Bool {
         flags & FSEventStreamEventFlags(flag) != 0
     }
 }
