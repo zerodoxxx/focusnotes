@@ -93,6 +93,8 @@ do {
         try await checkSearchIndexPerformance()
     }
     try checkVaultWatcher()
+    try checkVaultWatcherEventClassification()
+    try checkVaultWatcherRestartRequestsFullSync()
     try await checkExternalNoteRegistry()
     try await checkConformance(writeExpected: false)
 } catch {

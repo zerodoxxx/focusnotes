@@ -1,4 +1,5 @@
 @_spi(Checks) import Core
+import CoreServices
 import Foundation
 
 func checkVaultWatcher() throws {
@@ -131,6 +132,83 @@ private func checkVaultWatcherIgnoresOwnerLockFiles() throws {
     try require(recorder.changes().allSatisfy { change in
         !change.notesChanged.union(change.assetsChanged).contains { $0.split(separator: "/").last?.hasPrefix("~$") == true }
     }, "an Office or editor owner lock file must never be reported as a change")
+}
+
+func checkVaultWatcherEventClassification() throws {
+    let root = try checkMakeDirectory("vault-watcher-classification")
+    defer { checkRemoveDirectory(root) }
+    let vault = Vault(root: root)
+    try vault.prepare()
+
+    let modified = VaultWatcher.changeForChecks(
+        events: [watcherCheckEvent(root.appendingPathComponent("A.md").path,
+                                   kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)],
+        vault: vault
+    )
+    try require(modified.notesChanged == ["A.md"] && !modified.needsFullSync,
+                "a modified file should be classified as a note path without a full sync")
+
+    let renamed = VaultWatcher.changeForChecks(
+        events: [
+            watcherCheckEvent(root.appendingPathComponent("A.md").path,
+                              kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile),
+            watcherCheckEvent(root.appendingPathComponent("B.md").path,
+                              kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)
+        ],
+        vault: vault
+    )
+    try require(renamed.notesChanged == ["A.md", "B.md"] && !renamed.needsFullSync,
+                "a rename pair should report both paths without a full sync")
+
+    let asset = VaultWatcher.changeForChecks(
+        events: [watcherCheckEvent(root.appendingPathComponent("assets/x.png").path,
+                                   kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)],
+        vault: vault
+    )
+    try require(asset.assetsChanged.contains("assets/x.png") && asset.notesChanged.isEmpty,
+                "an image under assets/ should be classified as an asset path")
+
+    for flag in [kFSEventStreamEventFlagMustScanSubDirs, kFSEventStreamEventFlagKernelDropped,
+                 kFSEventStreamEventFlagMount] {
+        let change = VaultWatcher.changeForChecks(
+            events: [watcherCheckEvent(root.path, flag)],
+            vault: vault
+        )
+        try require(change.needsFullSync, "flag \(flag) should request a full sync")
+    }
+
+    let outside = VaultWatcher.changeForChecks(
+        events: [watcherCheckEvent("/private/tmp/elsewhere-\(UUID().uuidString)/x.md",
+                                   kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)],
+        vault: vault
+    )
+    try require(outside.needsFullSync, "a file event outside the vault should request a full sync")
+}
+
+func checkVaultWatcherRestartRequestsFullSync() throws {
+    let root = try checkMakeDirectory("vault-watcher-restart")
+    defer { checkRemoveDirectory(root) }
+    let vault = Vault(root: root)
+    try vault.prepare()
+    let recorder = CheckChangeRecorder()
+    let watcher = VaultWatcher(vault: vault, latency: 0.1) { recorder.append($0) }
+    defer { watcher.stop() }
+
+    watcher.start()
+    try require(watcher.isRunning, "VaultWatcher should start for the restart check")
+    try require(recorder.waitForChange(timeout: 0.5) { $0.needsFullSync } == nil,
+                "the first stream start must not request a full sync")
+
+    watcher.stop()
+    let offset = recorder.changes().count
+    watcher.start()
+    try require(watcher.isRunning, "VaultWatcher should restart after stop()")
+    try require(recorder.waitForChange(after: offset, timeout: 2.0) { $0.needsFullSync } != nil,
+                "restarting the stream should request a full sync because events during the gap were lost")
+}
+
+private func watcherCheckEvent(_ path: String, _ flags: Int) -> (path: String, flags: FSEventStreamEventFlags) {
+    (path: path, flags: FSEventStreamEventFlags(flags))
 }
 
 private func checkExternalWatcherDescriptorCapAndPolling() throws {
