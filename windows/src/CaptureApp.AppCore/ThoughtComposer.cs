@@ -45,19 +45,20 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
             Func<Task<string>> destination;
             lock (gate)
             {
+                drafts[captureId] = text;
                 if (!destinations.TryGetValue(captureId, out destination!)) throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
             }
             await write(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
             lock (gate)
             {
-                drafts.Remove(captureId);
+                if (drafts.TryGetValue(captureId, out var draft) && draft == text) drafts.Remove(captureId);
                 if (string.IsNullOrWhiteSpace(text)) saved.Remove(captureId); else saved[captureId] = text;
             }
             return new ThoughtSaveOutcome.Saved();
         }
         catch (Exception error)
         {
-            lock (gate) { drafts[captureId] = text; }
+            // Leave any newer draft written via Close() while the save was running intact.
             return new ThoughtSaveOutcome.Failed(error is ThoughtWriteException { Kind: ThoughtWriteError.CaptureNotFound } ? CaptureNotFoundMessage : SaveFailedMessage);
         }
     }

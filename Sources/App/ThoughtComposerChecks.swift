@@ -1,5 +1,6 @@
 import Core
 import Foundation
+import OverlayKit
 
 @MainActor
 func checkThoughtComposer() async throws {
@@ -78,6 +79,81 @@ func checkThoughtComposer() async throws {
     do { _ = try await ThoughtComposer.resolveNote(indexed: { nil }, known: { throw commitError }) } catch { rethrown = error }
     guard (rethrown as? CocoaError)?.code == CocoaError.Code.fileWriteNoPermission else {
         throw SelfTestFailure("Commit failure was not rethrown for an unindexed capture")
+    }
+
+    // Typing and closing while a save is in flight must not lose or overwrite the newer draft.
+    let d = UUID()
+    var writeEntered = false
+    var resumeWrite: CheckedContinuation<Void, Never>?
+    let asyncComposer = ThoughtComposer { _, _, _ in
+        writeEntered = true
+        await withCheckedContinuation { resumeWrite = $0 }
+        if let failure { throw failure }
+    }
+    failure = nil
+    _ = asyncComposer.begin(d, savedThought: nil, destination: { noteA })
+    let firstSave = Task { @MainActor in await asyncComposer.save(d, text: "A") }
+    try await waitUntil("the first thought write to start") { writeEntered }
+    asyncComposer.close(d, text: "AB")
+    resumeWrite?.resume()
+    resumeWrite = nil
+    guard await firstSave.value == .saved,
+          asyncComposer.drafts[d] == "AB",
+          asyncComposer.begin(d, savedThought: nil, destination: { noteA }) == "AB" else {
+        throw SelfTestFailure("Successful thought save wiped a newer draft written while saving")
+    }
+
+    writeEntered = false
+    failure = CocoaError(.fileWriteNoPermission)
+    let secondSave = Task { @MainActor in await asyncComposer.save(d, text: "AB") }
+    try await waitUntil("the second thought write to start") { writeEntered }
+    asyncComposer.close(d, text: "ABC")
+    resumeWrite?.resume()
+    resumeWrite = nil
+    guard await secondSave.value == .failed(ThoughtComposer.saveFailedMessage),
+          asyncComposer.drafts[d] == "ABC",
+          asyncComposer.begin(d, savedThought: nil, destination: { noteA }) == "ABC" else {
+        throw SelfTestFailure("Failed thought save overwrote a newer draft written while saving")
+    }
+
+    let e = UUID()
+    _ = asyncComposer.begin(e, savedThought: nil, destination: { noteA })
+    asyncComposer.close(e, text: "old")
+    failure = nil
+    writeEntered = false
+    let replaceSave = Task { @MainActor in await asyncComposer.save(e, text: "new") }
+    try await waitUntil("the replacement thought write to start") { writeEntered }
+    resumeWrite?.resume()
+    resumeWrite = nil
+    guard await replaceSave.value == .saved, asyncComposer.drafts[e] == nil else {
+        throw SelfTestFailure("Saving edited text without closing left the old draft behind")
+    }
+
+    writeEntered = false
+    failure = CocoaError(.fileWriteNoPermission)
+    let revertSave = Task { @MainActor in await asyncComposer.save(e, text: "newer") }
+    try await waitUntil("the reverting thought write to start") { writeEntered }
+    asyncComposer.close(e, text: "new")
+    resumeWrite?.resume()
+    resumeWrite = nil
+    guard await revertSave.value == .failed(ThoughtComposer.saveFailedMessage),
+          asyncComposer.drafts[e] == nil,
+          asyncComposer.begin(e, savedThought: nil, destination: { noteA }) == "new" else {
+        throw SelfTestFailure("Failed thought save resurrected a draft that was reverted before failure")
+    }
+
+    // Failed save after the editor closed surfaces a warning toast instead of dropping the error.
+    let toastRoot = FileManager.default.temporaryDirectory.appendingPathComponent("thought-toast-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: toastRoot) }
+    let toastPipeline = try await CapturePipeline.open(vaultRoot: toastRoot.appendingPathComponent("Vault"),
+                                                       stateDirectory: toastRoot.appendingPathComponent("State"),
+                                                       calendar: .current)
+    var toasts: [Toast] = []
+    let controller = AppController(pipeline: toastPipeline, presentsUI: false, onToast: { toasts.append($0) })
+    await controller.saveThought(UUID(), text: "unsaved thought", editorInstance: 0).value
+    guard toasts.last?.style == .warning,
+          toasts.last?.title == ThoughtComposer.captureMissingMessage else {
+        throw SelfTestFailure("Failed thought save after closing editor did not show a warning toast")
     }
 }
 

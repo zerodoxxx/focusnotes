@@ -38,15 +38,16 @@ final class ThoughtComposer {
     }
 
     func save(_ captureID: UUID, text: String) async -> SaveOutcome {
+        drafts[captureID] = text
         do {
             guard let destination = destinations[captureID] else { throw ThoughtWriteError.captureNotFound }
             try await write(text, captureID, try await destination())
-            drafts[captureID] = nil
+            if drafts[captureID] == text { drafts[captureID] = nil }
             savedThoughts[captureID] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
             return .saved
         } catch {
             logger.error("Couldn't save thought (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
-            drafts[captureID] = text
+            // Leave any newer draft written via close() while the save was in flight intact.
             return .failed(error as? ThoughtWriteError == .captureNotFound ? Self.captureMissingMessage : Self.saveFailedMessage)
         }
     }

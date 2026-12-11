@@ -57,7 +57,7 @@ public sealed class SetupWindowTests
                 NotesFolderChecks.Run(app);
                 ShortcutCountTests.CapabilityTableKeepsShortcutsOnWhileSomeStayEnabled(app);
                 ShortcutResetChecks.ResetReportsUnreadableShortcutData(app);
-                ThoughtEditorChecks.Run();
+                ThoughtEditorChecks.Run(app);
                 SearchPanelChecks.Run();
 
                 var gallery = Environment.GetEnvironmentVariable("FOCUSNOTES_SETUP_GALLERY_OUT");

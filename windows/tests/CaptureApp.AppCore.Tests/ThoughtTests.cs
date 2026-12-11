@@ -260,4 +260,62 @@ public sealed class ThoughtTests
         Assert.Empty(pipeline.Index.Search("thoughtuniqueneedle"));
         await Assert.ThrowsAsync<FileNotFoundException>(() => pipeline.SavedThoughtAsync(saved.CaptureId, Path.Combine(pipeline.Vault.Root, "missing.md")));
     }
+
+    [Fact]
+    public async Task SavingDoesNotClearOrOverwriteNewerDraftWrittenBeforeCompletion()
+    {
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception? failure = null;
+        var composer = new ThoughtComposer(async (_, _, _) =>
+        {
+            writeStarted.TrySetResult();
+            await allowFinish.Task;
+            if (failure is not null) throw failure;
+        });
+
+        var d = Guid.NewGuid();
+        composer.Begin(d, null, () => Task.FromResult("a.md"));
+        var firstSave = composer.SaveAsync(d, "A");
+        await writeStarted.Task;
+        composer.Close(d, "AB");
+        allowFinish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave);
+        Assert.Equal("AB", composer.Drafts[d]);
+        Assert.Equal("AB", composer.Begin(d, null, () => Task.FromResult("a.md")));
+
+        writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        failure = new IOException("unavailable");
+        var secondSave = composer.SaveAsync(d, "AB");
+        await writeStarted.Task;
+        composer.Close(d, "ABC");
+        allowFinish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Failed>(await secondSave);
+        Assert.Equal("ABC", composer.Drafts[d]);
+        Assert.Equal("ABC", composer.Begin(d, null, () => Task.FromResult("a.md")));
+
+        var e = Guid.NewGuid();
+        composer.Begin(e, null, () => Task.FromResult("a.md"));
+        composer.Close(e, "old");
+        failure = null;
+        writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replaceSave = composer.SaveAsync(e, "new");
+        await writeStarted.Task;
+        allowFinish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await replaceSave);
+        Assert.False(composer.Drafts.ContainsKey(e));
+
+        writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        failure = new IOException("unavailable");
+        var revertSave = composer.SaveAsync(e, "newer");
+        await writeStarted.Task;
+        composer.Close(e, "new");
+        allowFinish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Failed>(await revertSave);
+        Assert.False(composer.Drafts.ContainsKey(e));
+        Assert.Equal("new", composer.Begin(e, null, () => Task.FromResult("a.md")));
+    }
 }

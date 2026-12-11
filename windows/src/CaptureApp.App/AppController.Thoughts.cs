@@ -25,12 +25,8 @@ internal sealed partial class AppController
         if (disposed || quitting || Coordinator.IsTerminating) { return; }
         // The PNG in hand, since the index may not have the asset until the queued commit runs.
         Func<Task<ImageSource?>>? image = target.ExcerptImagePng is { } png ? () => LoadThoughtImage(() => png) : null;
-        PresentThought(target.CaptureId, new(target.SourceTitle, target.SourceDetail, target.ExcerptText, image), null, async () =>
-        {
-            if (pipeline.NotePathFor(target.CaptureId) is { } note) { return pipeline.Vault.NoteLocation(note).Url; }
-            if (target.Commit is { } commit) { return (await commit.ConfigureAwait(false)).Destination.Url; }
-            throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
-        });
+        PresentThought(target.CaptureId, new(target.SourceTitle, target.SourceDetail, target.ExcerptText, image), null,
+            ToastThoughtDestination(target));
     });
 
     private async Task OpenThoughtAsync(SearchHit hit, Guid id)
@@ -53,8 +49,28 @@ internal sealed partial class AppController
             ? () => LoadThoughtImage(() => pipeline.AssetData(asset)) : null;
         PresentThought(id, new(title, string.IsNullOrWhiteSpace(hit.SourceApp) ? null : hit.SourceApp,
             hit.BlockKind == BlockKind.Image ? null : hit.Body, image), saved,
-            () => Task.FromResult(pipeline.Vault.NoteLocation(pipeline.NotePathFor(id) ?? hit.NotePath).Url), savedStateLoaded: true);
+            SearchThoughtDestination(hit, id), savedStateLoaded: true);
     }
+
+    private string? TryIndexedNoteUrl(Guid id)
+    {
+        try { return pipeline.NotePathFor(id) is { } note ? pipeline.Vault.NoteLocation(note).Url : null; }
+        catch (Exception error)
+        {
+            log.Error($"Thought destination index lookup failed: {error.GetType().Name}");
+            return null;
+        }
+    }
+
+    internal Func<Task<string>> ToastThoughtDestination(ThoughtTarget target) => async () =>
+    {
+        if (TryIndexedNoteUrl(target.CaptureId) is { } noteUrl) { return noteUrl; }
+        if (target.Commit is { } commit) { return (await commit.ConfigureAwait(false)).Destination.Url; }
+        throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
+    };
+
+    internal Func<Task<string>> SearchThoughtDestination(SearchHit hit, Guid id) =>
+        () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(hit.NotePath).Url);
 
     private void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination, bool savedStateLoaded = false)
     {
@@ -65,23 +81,25 @@ internal sealed partial class AppController
         thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(id, text, thoughtEditor.InstanceId), text => thoughts.Close(id, text));
     }
 
-    private async Task SaveThoughtAsync(Guid id, string text, int editorInstance)
+    internal async Task SaveThoughtAsync(Guid id, string text, int editorInstance)
     {
         var outcome = await thoughts.SaveAsync(id, text).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>
         {
-            if (disposed || quitting || thoughtEditor.CaptureId != id || thoughtEditor.InstanceId != editorInstance) { return; }
+            if (disposed || quitting) { return; }
+            var showing = thoughtEditor.CaptureId == id && thoughtEditor.InstanceId == editorInstance;
             switch (outcome)
             {
                 case ThoughtSaveOutcome.Saved:
-                    thoughtEditor.SaveSucceeded(text);
+                    if (showing) { thoughtEditor.SaveSucceeded(text); }
                     if (host?.StagedToastVisible != true && Coordinator.Pending is null)
                     {
                         Coordinator.ShowToast(new(AppToastStyle.Success, "Thought saved"));
                     }
                     break;
                 case ThoughtSaveOutcome.Failed failed:
-                    thoughtEditor.SaveFailed(failed.Message);
+                    if (showing) { thoughtEditor.SaveFailed(failed.Message); }
+                    else { Coordinator.ShowToast(new(AppToastStyle.Warning, failed.Message)); }
                     break;
             }
         });

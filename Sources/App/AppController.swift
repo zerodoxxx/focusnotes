@@ -1300,7 +1300,8 @@ final class AppController: NSObject, NSMenuDelegate {
             onClose: { [weak self] text in self?.thoughts.close(captureID, text: text) }))
     }
 
-    private func saveThought(_ captureID: UUID, text: String, editorInstance: Int) {
+    @discardableResult
+    func saveThought(_ captureID: UUID, text: String, editorInstance: Int) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
             let outcome = await thoughts.save(captureID, text: text)
@@ -1312,6 +1313,7 @@ final class AppController: NSObject, NSMenuDelegate {
                 if captures.pending == nil { showPreviousCaptureNotice("Thought saved") }
             case .failed(let message):
                 if showing { thoughtEditor.saveFailed(message) }
+                else { showToast(Toast(style: .warning, title: message)) }
             }
         }
     }
