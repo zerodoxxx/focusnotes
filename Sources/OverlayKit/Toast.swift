@@ -105,9 +105,13 @@ final class ToastView: OverlaySurface {
 
 @MainActor
 public final class ToastController {
+    private static let maxHoverExtension: TimeInterval = 10
     private var panel: OverlayPanel?
     private var expiryTask: Task<Void, Never>?
     private var generation = 0
+    private var visibleAt: TimeInterval = 0
+    private var totalHoverDuration: TimeInterval = 0
+    private var hoverStartedAt: TimeInterval?
     public private(set) var isVisible = false
     public var onExpire: (() -> Void)?
     public init() {}
@@ -117,6 +121,9 @@ public final class ToastController {
         dismiss(expire: false, animated: false)
         generation += 1
         let token = generation
+        visibleAt = ProcessInfo.processInfo.systemUptime
+        totalHoverDuration = 0
+        hoverStartedAt = nil
         let view = ToastView(toast)
         let panel = OverlayPanel(interactive: false, size: view.frame.size)
         panel.ignoresMouseEvents = toast.action == nil
@@ -134,27 +141,34 @@ public final class ToastController {
             self.dismiss(expire: false)
             toast.action?.handler()
         }
-        view.onPointerEnter = { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.expiryTask?.cancel()
-            self.expiryTask = nil
+        view.onPointerEnter = { [weak self, weak panel] in
+            guard let self, let panel, self.generation == token else { return }
+            guard self.hoverStartedAt == nil else { return }
+            self.hoverStartedAt = ProcessInfo.processInfo.systemUptime
+            let capDeadline = self.visibleAt + toast.duration + Self.maxHoverExtension
+            self.startExpiry(after: max(0, capDeadline - ProcessInfo.processInfo.systemUptime), token: token, panel: panel)
         }
         view.onPointerExit = { [weak self, weak panel] in
             guard let self, let panel, self.generation == token else { return }
-            self.startExpiry(duration: toast.duration, token: token, panel: panel)
+            if let hoverStartedAt = self.hoverStartedAt {
+                self.totalHoverDuration += ProcessInfo.processInfo.systemUptime - hoverStartedAt
+                self.hoverStartedAt = nil
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - self.visibleAt
+            let allowedDuration = toast.duration + min(self.totalHoverDuration, Self.maxHoverExtension)
+            self.startExpiry(after: max(0, allowedDuration - elapsed), token: token, panel: panel)
         }
         panel.present(content: view)
         NSAccessibility.post(element: view, notification: .announcementRequested, userInfo: [
             .announcement: toast.title, .priority: NSAccessibilityPriorityLevel.medium.rawValue
         ])
-        startExpiry(duration: toast.duration, token: token, panel: panel)
+        startExpiry(after: toast.duration, token: token, panel: panel)
     }
-    private func startExpiry(duration: TimeInterval, token: Int, panel: OverlayPanel) {
+    private func startExpiry(after duration: TimeInterval, token: Int, panel: OverlayPanel) {
         expiryTask?.cancel()
         expiryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(max(0, duration)))
             guard !Task.isCancelled else { return }
-            // A freed controller can't dismiss its toast, so the expired panel closes itself.
             guard let self else { panel.dismiss(); return }
             guard self.generation == token else { return }
             self.dismiss(expire: true)

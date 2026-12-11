@@ -55,6 +55,7 @@ public sealed class ToastView : OverlaySurface
 }
 public sealed class ToastController : IDisposable
 {
+    private static readonly TimeSpan MaxHoverExtension = TimeSpan.FromSeconds(10);
     private OverlayWindow? panel;
     private DispatcherTimer? expiry;
     private int generation;
@@ -66,15 +67,37 @@ public sealed class ToastController : IDisposable
         var token = ++generation;
         var view = new ToastView(toast);
         var window = new OverlayWindow(view, false, receivesMouseClicks: toast.Action is not null); panel = window;
+        var visibleAt = Environment.TickCount64 / 1000d;
+        var totalHoverDuration = 0d;
+        double? hoverStartedAt = null;
         void StopExpiry() { expiry?.Stop(); expiry = null; }
-        void StartExpiry()
+        void ScheduleExpiry(double seconds)
         {
             if (generation != token) return;
             StopExpiry();
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(Tokens.LayoutTolerance, toast.DurationSeconds)) };
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(Tokens.LayoutTolerance, seconds)) };
             expiry = timer;
             timer.Tick += (_, _) => { if (generation == token && expiry == timer) Dismiss(true); };
             timer.Start();
+        }
+        void PauseForHover()
+        {
+            if (generation != token || hoverStartedAt is not null) return;
+            hoverStartedAt = Environment.TickCount64 / 1000d;
+            var capDeadline = visibleAt + toast.DurationSeconds + MaxHoverExtension.TotalSeconds;
+            ScheduleExpiry(Math.Max(0, capDeadline - Environment.TickCount64 / 1000d));
+        }
+        void ResumeAfterHover()
+        {
+            if (generation != token) return;
+            var now = Environment.TickCount64 / 1000d;
+            if (hoverStartedAt is { } startedAt)
+            {
+                totalHoverDuration += now - startedAt;
+                hoverStartedAt = null;
+            }
+            var allowedDuration = toast.DurationSeconds + Math.Min(totalHoverDuration, MaxHoverExtension.TotalSeconds);
+            ScheduleExpiry(Math.Max(0, allowedDuration - (now - visibleAt)));
         }
         window.Closed += (_, _) =>
         {
@@ -89,12 +112,17 @@ public sealed class ToastController : IDisposable
                 Dismiss(false);
                 action.Invoke();
             };
-            view.MouseEnter += (_, _) => { if (generation == token) StopExpiry(); };
-            view.MouseLeave += (_, _) => { if (generation == token) StartExpiry(); };
+            view.MouseEnter += (_, _) => PauseForHover();
+            view.MouseLeave += (_, _) => ResumeAfterHover();
         }
         window.Present(false);
         UIElementAutomationPeer.CreatePeerForElement(view)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        if (toast.Action is null || !view.IsMouseOver) StartExpiry();
+        if (toast.Action is not null && view.IsMouseOver)
+        {
+            hoverStartedAt = visibleAt;
+            ScheduleExpiry(Math.Max(0, toast.DurationSeconds + MaxHoverExtension.TotalSeconds - (Environment.TickCount64 / 1000d - visibleAt)));
+        }
+        else ScheduleExpiry(toast.DurationSeconds);
     }
     public void Dismiss(bool expire = false, bool animated = true)
     {
