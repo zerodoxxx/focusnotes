@@ -58,7 +58,10 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
             listHeight += Tokens.HeaderHeight + count * Tokens.ResultHeight;
         }
         if (listHeight == 0) listHeight = Tokens.NoResultsHeight;
-        Height = Tokens.Padding * 2 + Tokens.SearchFieldHeight + Tokens.BorderWidth * 2 + listHeight + (hasThought ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
+        var selectedModel = selection is { } selectedIndex && selectedIndex >= 0
+            ? sections.SelectMany(s => s.Rows).ElementAtOrDefault(selectedIndex) : null;
+        var showThoughtHint = hasThought && selectedModel is { Kind: SearchRowKind.Text or SearchRowKind.Image };
+        Height = Tokens.Padding * 2 + Tokens.SearchFieldHeight + Tokens.BorderWidth * 2 + listHeight + (showThoughtHint ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
         Ui.Place(Body, Ui.Icon("magnifyingglass"), Tokens.Padding, Tokens.Padding + (Tokens.SearchFieldHeight - Tokens.IconSize) / 2, Tokens.IconSize, Tokens.IconSize);
         var fieldX = Tokens.Padding + Tokens.IconSize + Tokens.IconGap;
         Ui.Place(Body, fieldHost, fieldX, Tokens.Padding, Width - fieldX - Tokens.Padding - Tokens.SpinnerSize - Tokens.IconGap, Tokens.SearchFieldHeight);
@@ -101,13 +104,13 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         Ui.Place(Body, Ui.Separator(), Tokens.Padding, top, width, Tokens.BorderWidth);
         var footer = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var hints = new List<(string, string)> { ("Enter", "Copy"), ("Ctrl+Enter", "Open"), ("Alt+Enter", "Show in File Explorer") };
-        if (hasThought) hints.Add(("Shift+Enter", "Thought"));
+        if (showThoughtHint) hints.Add(("Shift+Enter", "Thought"));
         hints.Add(("Esc", "Close"));
         foreach (var (key, label) in hints)
         {
             var hint = new KeycapView(key, label) { Margin = new Thickness(Tokens.Zero, Tokens.Zero, Tokens.FooterHintGap, Tokens.Zero) }; footer.Children.Add(hint);
         }
-        Ui.Place(Body, footer, Tokens.Padding, top + Tokens.BorderWidth, width, hasThought ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
+        Ui.Place(Body, footer, Tokens.Padding, top + Tokens.BorderWidth, width, showThoughtHint ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
     }
     private static async Task LoadThumbnail(Func<CancellationToken, Task<ImageSource?>> loader, Image image, CancellationToken token)
     {
@@ -128,6 +131,7 @@ public sealed class SearchPanelController
     private int? selection;
     private int generation;
     private Action? pendingAction;
+    internal SearchPanelView? ViewForChecks => view;
     public bool IsVisible => panel?.IsVisible == true;
     public void Present(Func<string, CancellationToken, Task<IReadOnlyList<SearchSection>>> provider, SearchActions actions, bool typingNeeded = true)
     {
@@ -182,19 +186,29 @@ public sealed class SearchPanelController
         try { await Task.Delay(Tokens.LoadingDelayMilliseconds, token); if (version == generation) view?.SetLoading(true); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
-    private void Select(int index) { if (index < 0 || index >= rows.Count) return; selection = index; view?.Select(index); }
+    private void Select(int index)
+    {
+        if (index < 0 || index >= rows.Count) return;
+        selection = index;
+        view?.Select(index);
+        if (view is not null) panel?.ResizeVisible(view.SurfaceSize);
+    }
     private void HandleKey(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Down || key == Key.Up) { if (rows.Count > 0) Select(Math.Clamp((selection ?? 0) + (key == Key.Down ? 1 : -1), 0, rows.Count - 1)); e.Handled = true; }
         if (key == Key.Enter) { if (selection is { } index) Perform(index, Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? SearchAction.Open : Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? SearchAction.Reveal : Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? SearchAction.Thought : SearchAction.Primary); e.Handled = true; }
     }
+    internal static SearchAction ResolveAction(SearchAction kind, SearchRow row, bool hasThought)
+        => kind == SearchAction.Thought && (!hasThought || row.Kind is not (SearchRowKind.Text or SearchRowKind.Image))
+            ? SearchAction.Primary : kind;
+    internal void PerformForChecks(int index, SearchAction kind) => Perform(index, kind);
     private void Perform(int index, SearchAction kind)
     {
         if (index < 0 || index >= rows.Count || actions is null) return;
-        if (kind == SearchAction.Thought && actions.Thought is null) return;
         var row = rows[index]; var handlers = actions;
-        pendingAction = handlers.Freeze is { } freeze ? freeze(row, kind) : () => { switch (kind) { case SearchAction.Thought: handlers.Thought?.Invoke(row); break; case SearchAction.Open: handlers.Open(row); break; case SearchAction.Reveal: handlers.Reveal(row); break; default: handlers.Primary(row); break; } };
+        var resolved = ResolveAction(kind, row, handlers.Thought is not null);
+        pendingAction = handlers.Freeze is { } freeze ? freeze(row, resolved) : () => { switch (resolved) { case SearchAction.Thought: handlers.Thought?.Invoke(row); break; case SearchAction.Open: handlers.Open(row); break; case SearchAction.Reveal: handlers.Reveal(row); break; default: handlers.Primary(row); break; } };
         panel?.Dismiss();
     }
     public void Dismiss(DismissReason reason = DismissReason.Explicit) => panel?.Dismiss(reason);

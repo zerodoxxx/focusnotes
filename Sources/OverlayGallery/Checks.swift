@@ -1738,21 +1738,53 @@ private func checkThoughtSearchReturn() async throws {
         resolved.append("\(action):\(row.id)")
         return nil
     })
-    func presentSearch() {
-        search.present(query: { _ in [SearchSection(title: "Recent", rows: [
-            SearchRow(id: "first", title: "System Design"), SearchRow(id: "second", title: "Rate limiting")
-        ])] }, actions: actions)
+    func hasVisibleThoughtHint() throws -> Bool {
+        guard let root = try currentPanel().contentView else { return false }
+        return descendants(root).compactMap { $0 as? NSTextField }.contains { field in
+            field.stringValue == "Thought" && !field.isHidden && (field.superview?.isHidden == false)
+        }
+    }
+    func presentSearch(rows: [SearchRow] = [
+        SearchRow(id: "first", title: "System Design"), SearchRow(id: "second", title: "Rate limiting")
+    ]) {
+        search.present(query: { _ in [SearchSection(title: "Recent", rows: rows)] }, actions: actions)
     }
     presentSearch()
     try await settle()
+    try require(try hasVisibleThoughtHint(), "Thought hint must appear for text capture rows")
     try key(36, modifiers: .shift)
     try await settle()
     try require(resolved == ["thought:first"], "Shift-Return must perform the thought action")
+
     presentSearch()
     try await settle()
     try key(36, modifiers: [.command, .shift])
     try await settle()
     try require(resolved == ["thought:first", "open:first"], "Command-Shift-Return must still perform open")
+
+    presentSearch(rows: [
+        SearchRow(id: "note-row", title: "Typed note", kind: .note),
+        SearchRow(id: "image-row", title: "Diagram", kind: .image)
+    ])
+    try await settle()
+    try require(!(try hasVisibleThoughtHint()), "Thought hint must be hidden for note rows")
+    try key(36, modifiers: .shift)
+    try await settle()
+    try require(resolved == ["thought:first", "open:first", "primary:note-row"],
+                "Shift-Return on a note row must perform the primary action")
+
+    presentSearch(rows: [
+        SearchRow(id: "note-row", title: "Typed note", kind: .note),
+        SearchRow(id: "image-row", title: "Diagram", kind: .image)
+    ])
+    try await settle()
+    try key(125) // Down arrow to select image-row
+    try await settle()
+    try require(try hasVisibleThoughtHint(), "Thought hint must appear when selecting an image capture row")
+    try key(36, modifiers: .shift)
+    try await settle()
+    try require(resolved == ["thought:first", "open:first", "primary:note-row", "thought:image-row"],
+                "Shift-Return on an image row must perform the thought action")
 }
 
 @MainActor
