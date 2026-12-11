@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-11-13 (previous commit: `2fe72b1`)
+Last Updated: 2026-12-11 (previous commit: `5b71848`)
 
 ## Product surfaces
 

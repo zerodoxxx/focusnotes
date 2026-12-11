@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-11 (previous commit: `337cd6e`)
+Last Updated: 2026-12-11 (previous commit: `5b71848`)
 
 ## Runtime and package boundaries
 
