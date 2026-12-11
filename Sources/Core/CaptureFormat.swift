@@ -246,6 +246,13 @@ public enum CaptureFormat {
         String(text.dropLast(text.reversed().prefix(while: \.isWhitespace).count))
     }
 
+    private static let autoClosedFenceFlag = " auto-closed=1"
+
+    struct ThoughtMarker {
+        let escapeVersion: Int
+        let autoClosedFence: Bool
+    }
+
     /// An unclosed fence in the text is closed so it cannot hide the blocks after the thought.
     public static func thoughtBlock(captureID: UUID, text: String, createdAt: Date, calendar: Calendar) -> String {
         let original = noteBody(text)
@@ -255,7 +262,9 @@ public enum CaptureFormat {
             return visible && (line.hasPrefix("<!--") || line.hasPrefix("\\") || line.hasPrefix("#")) ? "\\" + line : line
         }.joined(separator: "\n")
         let closing = fence.openFence.map { "\n" + $0 } ?? ""
-        return "\(thoughtMarkerPrefix)\(captureID.uuidString.lowercased()) at=\(localStamp(createdAt, pattern: markerStampPattern, calendar: calendar))\(body == original ? "" : " escaped=2") -->\n\(thoughtLabel)\n\n\(body)\(closing)\n"
+        let escapeFlag = body == original ? "" : " escaped=2"
+        let fenceFlag = closing.isEmpty ? "" : autoClosedFenceFlag
+        return "\(thoughtMarkerPrefix)\(captureID.uuidString.lowercased()) at=\(localStamp(createdAt, pattern: markerStampPattern, calendar: calendar))\(escapeFlag)\(fenceFlag) -->\n\(thoughtLabel)\n\n\(body)\(closing)\n"
     }
 
     static func unescapeThoughtLine(_ line: String) -> String {
@@ -264,15 +273,32 @@ public enum CaptureFormat {
         return rest.hasPrefix("<!--") || rest.hasPrefix("\\") || rest.hasPrefix("#") ? rest : line
     }
 
-    static func thoughtMarker(in lines: [String], range: Range<Int>, captureID: UUID) -> Int? {
+    static func thoughtMarker(_ line: String, captureID: UUID) -> ThoughtMarker? {
+        guard line.hasPrefix(thoughtMarkerPrefix), line.hasSuffix(markerSuffix) else { return nil }
         let prefix = thoughtMarkerPrefix + captureID.uuidString.lowercased() + " at="
-        return unfencedLines(Array(lines[range])).map { $0 + range.lowerBound }.first { index in
-            guard lines[index].hasPrefix(prefix), lines[index].hasSuffix(markerSuffix) else { return false }
-            let metadata = lines[index].dropFirst(prefix.count).dropLast(markerSuffix.count)
-            let stamp = metadata.hasSuffix(" escaped=1") || metadata.hasSuffix(" escaped=2")
-                ? metadata.dropLast(" escaped=1".count) : metadata
-            return !stamp.isEmpty && !stamp.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" })
+        guard line.hasPrefix(prefix) else { return nil }
+        var stamp = line.dropFirst(prefix.count).dropLast(markerSuffix.count)
+        let autoClosedFence = stamp.hasSuffix(autoClosedFenceFlag)
+        if autoClosedFence { stamp = stamp.dropLast(autoClosedFenceFlag.count) }
+        let escapeVersion: Int
+        if stamp.hasSuffix(" escaped=1") {
+            escapeVersion = 1
+        } else if stamp.hasSuffix(" escaped=2") {
+            escapeVersion = 2
+        } else {
+            escapeVersion = 0
         }
+        if escapeVersion != 0 { stamp = stamp.dropLast(" escaped=1".count) }
+        guard !stamp.isEmpty, !stamp.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" }) else { return nil }
+        return ThoughtMarker(escapeVersion: escapeVersion, autoClosedFence: autoClosedFence)
+    }
+
+    static func thoughtMarker(in lines: [String], range: Range<Int>, captureID: UUID) -> (line: Int, marker: ThoughtMarker)? {
+        var fence = FenceState()
+        for index in range where fence.isVisible(lines[index]) {
+            if let marker = thoughtMarker(lines[index], captureID: captureID) { return (index, marker) }
+        }
+        return nil
     }
 
     public static func settingThought(_ text: String?, forCapture id: UUID, in contents: String, at date: Date, calendar: Calendar) -> String? {
@@ -280,13 +306,19 @@ public enum CaptureFormat {
         let raw = contents.components(separatedBy: "\n")
         let lines = raw.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
         let boundaries = NoteParser.boundaries(in: lines, start: NoteParser.contentStart(lines), calendar: calendar)
-        guard let position = boundaries.lastIndex(where: { $0.id == id && !$0.isNote }) else { return nil }
-        let marker = boundaries[position].marker
-        let following = boundaries.indices.contains(position + 1) ? boundaries[position + 1] : nil
+        var target: (marker: Int, following: NoteParser.Boundary?, thoughtLine: Int?)?
+        for position in boundaries.indices.reversed() where boundaries[position].id == id && !boundaries[position].isNote {
+            let boundary = boundaries[position]
+            let following = boundaries.indices.contains(position + 1) ? boundaries[position + 1] : nil
+            let content = NoteParser.blockContent(in: lines, boundary: boundary, nextLine: following?.line ?? lines.count)
+            guard !content.body.isEmpty || content.thought != nil else { continue }
+            target = (boundary.marker, following, content.thoughtLine)
+            break
+        }
+        guard let (marker, following, existing) = target else { return nil }
         let next = following?.line ?? lines.count
         var contentEnd = next
         while contentEnd > marker + 1 && lines[contentEnd - 1].trimmingCharacters(in: .whitespaces).isEmpty { contentEnd -= 1 }
-        let existing = thoughtMarker(in: lines, range: marker..<contentEnd, captureID: id)
         // Editors may hand back CRLF text; the note's own line ending is applied below.
         let normalized = text?.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let cleaned = normalized.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }

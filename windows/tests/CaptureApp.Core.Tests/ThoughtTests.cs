@@ -67,6 +67,64 @@ public sealed class ThoughtTests
     }
 
     [Fact]
+    public void SameSourceAppendRepeatsHeadingAfterThought()
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var reflected = Set("reflection", Body + "\n")!;
+        var path = e.Write("N.md", reflected);
+        var capture = CheckVault.Capture("Next");
+        e.Writer.Append(capture, path, "N");
+
+        Assert.Contains($"reflection\n\n### Safari\n<!-- capture:{capture.Id:D}", CheckVault.Read(path));
+        Assert.True(NoteParser.NeedsSourceHeading("Safari", reflected, CheckVault.Zone));
+        var state = new NoteParser.SourceHeadingState();
+        state.Consume(reflected, CheckVault.Zone);
+        Assert.True(state.NeedsHeading("Safari", CheckVault.Zone));
+    }
+
+    [Fact]
+    public void FencedThoughtCodeStaysLiteralInMarkdownAndRoundTrips()
+    {
+        const string code = "```c\n#include <x.h>\n<!-- literal -->\n\\path\n```";
+        const string text = "# heading\n" + code + "\n\\# literal";
+        var updated = Set(text, Body + "\n")!;
+
+        Assert.Contains("\n" + code + "\n", updated);
+        Assert.Equal(text, Assert.Single(NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+    }
+
+    [Fact]
+    public void ThoughtUpdatesSkipEmptyDuplicateCaptureFragments()
+    {
+        var original = Body + "\n";
+        var fragment = "\n### Safari\n" + Marker + "\n\n \t\n";
+        var updated = Set("reflection", original + fragment)!;
+        var thoughtOnly = Marker + "\n\n" + CaptureFormat.ThoughtBlock(Id, "old", CheckVault.Now, CheckVault.Zone);
+
+        Assert.Equal(Set("reflection", original) + fragment, updated);
+        Assert.Equal("reflection", Assert.Single(NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+        Assert.Null(Set("reflection", Marker + "\n\n"));
+        var updatedThoughtOnly = Set("new", thoughtOnly + fragment)!;
+        Assert.Equal("new", Assert.Single(NoteParser.Parse(updatedThoughtOnly, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+    }
+
+    [Fact]
+    public void AutoClosedThoughtFenceStaysOutOfParsedThought()
+    {
+        const string openFence = "# heading\n~~~~c\n#include <x.h>";
+        const string closedFence = openFence + "\n~~~~";
+        var updated = Set(openFence, Body + "\n\n" + Next)!;
+        var blocks = NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks;
+        var explicitlyClosed = Set(closedFence, Body + "\n")!;
+
+        Assert.Contains("\n~~~~\n\n### Next\n", updated);
+        Assert.Equal(2, blocks.Count);
+        Assert.Equal(openFence, blocks[0].Thought);
+        Assert.Equal(closedFence, Assert.Single(NoteParser.Parse(explicitlyClosed, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+    }
+
+    [Fact]
     public void ExactBlockAndMiddleInsertionPreserveSuffixAndRoundTrip()
     {
         const string text = "  Reflect é\nnext \n\t";

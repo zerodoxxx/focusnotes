@@ -195,6 +195,10 @@ public static class CaptureFormat
 
     public static string NoteBody(string text) => text.TrimEnd();
     /// <summary>An unclosed fence in the text is closed so it cannot hide the blocks after the thought.</summary>
+    private const string AutoClosedFenceFlag = " auto-closed=1";
+
+    internal readonly record struct ThoughtMarker(int EscapeVersion, bool AutoClosedFence);
+
     public static string ThoughtBlock(Guid captureId, string text, DateTimeOffset createdAt, TimeZoneInfo timeZone)
     {
         var original = NoteBody(text);
@@ -202,7 +206,9 @@ public static class CaptureFormat
         var body = string.Join('\n', original.Split('\n').Select(line =>
             fence.Advance(line) && (line.StartsWith("<!--", StringComparison.Ordinal) || line.StartsWith('\\') || line.StartsWith('#')) ? "\\" + line : line));
         var closing = fence.OpenFence is { } open ? "\n" + open : "";
-        return $"{ThoughtMarkerPrefix}{captureId:D} at={LocalStamp(createdAt, IsoStampPattern, timeZone)}{(body == original ? "" : " escaped=2")} -->\n{ThoughtLabel}\n\n{body}{closing}\n";
+        var escapeFlag = body == original ? "" : " escaped=2";
+        var fenceFlag = closing.Length == 0 ? "" : AutoClosedFenceFlag;
+        return $"{ThoughtMarkerPrefix}{captureId:D} at={LocalStamp(createdAt, IsoStampPattern, timeZone)}{escapeFlag}{fenceFlag} -->\n{ThoughtLabel}\n\n{body}{closing}\n";
     }
 
     internal static string UnescapeThoughtLine(string line)
@@ -212,20 +218,30 @@ public static class CaptureFormat
         return rest.StartsWith("<!--", StringComparison.Ordinal) || rest.StartsWith('\\') || rest.StartsWith('#') ? rest : line;
     }
 
-    internal static int FindThoughtMarker(string[] lines, int start, int end, Guid captureId)
+    internal static ThoughtMarker? ParseThoughtMarker(string line, Guid captureId)
     {
+        if (!line.StartsWith(ThoughtMarkerPrefix, StringComparison.Ordinal) || !line.EndsWith(MarkerSuffix, StringComparison.Ordinal)) return null;
         var prefix = ThoughtMarkerPrefix + captureId.ToString("D") + " at=";
+        if (!line.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var stamp = line[prefix.Length..^MarkerSuffix.Length];
+        var autoClosedFence = stamp.EndsWith(AutoClosedFenceFlag, StringComparison.Ordinal);
+        if (autoClosedFence) stamp = stamp[..^AutoClosedFenceFlag.Length];
+        var escapeVersion = stamp.EndsWith(" escaped=1", StringComparison.Ordinal) ? 1
+            : stamp.EndsWith(" escaped=2", StringComparison.Ordinal) ? 2 : 0;
+        if (escapeVersion != 0) stamp = stamp[..^" escaped=1".Length];
+        if (stamp.Length == 0 || stamp.Any(c => char.IsWhiteSpace(c) || c is '<' or '>')) return null;
+        return new ThoughtMarker(escapeVersion, autoClosedFence);
+    }
+
+    internal static (int Line, ThoughtMarker Marker)? FindThoughtMarker(string[] lines, int start, int end, Guid captureId)
+    {
         var fence = new FenceState();
         for (var index = start; index < end; index++)
         {
             var line = lines[index];
-            if (!fence.Advance(line) || !line.StartsWith(prefix, StringComparison.Ordinal) || !line.EndsWith(MarkerSuffix, StringComparison.Ordinal)) continue;
-            var stamp = line[prefix.Length..^MarkerSuffix.Length];
-            if (stamp.EndsWith(" escaped=1", StringComparison.Ordinal)) stamp = stamp[..^" escaped=1".Length];
-            else if (stamp.EndsWith(" escaped=2", StringComparison.Ordinal)) stamp = stamp[..^" escaped=2".Length];
-            if (stamp.Length > 0 && !stamp.Any(c => char.IsWhiteSpace(c) || c is '<' or '>')) return index;
+            if (fence.Advance(line) && ParseThoughtMarker(line, captureId) is { } marker) return (index, marker);
         }
-        return -1;
+        return null;
     }
 
     public static string? SettingThought(string? text, Guid captureId, string contents, DateTimeOffset at, TimeZoneInfo timeZone)
@@ -234,20 +250,28 @@ public static class CaptureFormat
         var raw = contents.Split('\n');
         var lines = raw.Select(line => line.EndsWith('\r') ? line[..^1] : line).ToArray();
         var boundaries = Index.NoteParser.Boundaries(lines, Index.NoteParser.ContentStart(lines), timeZone);
-        var position = boundaries.FindLastIndex(b => b.Id == captureId && !b.IsNote);
-        if (position < 0) return null;
-        var marker = boundaries[position].Marker;
-        var following = position + 1 < boundaries.Count ? boundaries[position + 1] : null;
+        (int Marker, Index.NoteParser.Boundary? Following, int? ThoughtLine)? target = null;
+        for (var position = boundaries.Count - 1; position >= 0; position--)
+        {
+            var boundary = boundaries[position];
+            if (boundary.Id != captureId || boundary.IsNote) continue;
+            var nextBoundary = position + 1 < boundaries.Count ? boundaries[position + 1] : null;
+            var content = Index.NoteParser.BlockContent(lines, boundary, nextBoundary?.Line ?? lines.Length);
+            if (content.Start == content.End && content.Thought is null) continue;
+            target = (boundary.Marker, nextBoundary, content.ThoughtLine);
+            break;
+        }
+        if (target is not { } selected) return null;
+        var (marker, following, existing) = selected;
         var next = following?.Line ?? lines.Length;
         var contentEnd = next;
         static bool Blank(string line) => line.All(c => c is '\t' or '\u200b' || char.GetUnicodeCategory(c) == UnicodeCategory.SpaceSeparator);
         while (contentEnd > marker + 1 && Blank(lines[contentEnd - 1])) contentEnd--;
-        var existing = FindThoughtMarker(lines, marker, contentEnd, captureId);
         // Editors (WPF TextBox) hand back CRLF text; the note's own line ending is applied below.
         text = text?.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var cleaned = text is null || text.All(c => char.IsWhiteSpace(c) || c == '\u200b') ? null : text;
-        if (cleaned is null && existing < 0) return contents;
-        var bodyEnd = existing < 0 ? contentEnd : existing;
+        if (cleaned is null && existing is null) return contents;
+        var bodyEnd = existing ?? contentEnd;
         while (bodyEnd > marker + 1 && Blank(lines[bodyEnd - 1])) bodyEnd--;
         int StartOffset(int index) => raw.Take(index).Sum(line => line.Length + 1);
         int EndOffset(int index) => StartOffset(index) - 1 - (raw[index - 1].EndsWith('\r') ? 1 : 0);

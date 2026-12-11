@@ -105,6 +105,69 @@ func checkThoughts() async throws {
     try checkThoughtParsing()
     try await checkThoughtSearch()
     try await checkThoughtFileMetadata()
+    try await checkThoughtFormatRegressions()
+}
+
+private func checkThoughtFormatRegressions() async throws {
+    let calendar = checkCalendar()
+    let date = checkDate(2026, 10, 13, 14, 30)
+    let id = UUID(uuidString: "a1b2c3d4-0000-4000-8000-00000000000f")!
+    let nextID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+    let marker = "<!-- capture:\(id.uuidString.lowercased()) at=2026-10-13T14:30:00+05:30 app=\"Safari\" -->"
+    let original = "# N\n\n### Safari\n\(marker)\n\nHello\n"
+    func updating(_ text: String, in contents: String = original) -> String? {
+        CaptureFormat.settingThought(text, forCapture: id, in: contents, at: date, calendar: calendar)
+    }
+    func parse(_ contents: String) -> [ParsedBlock] {
+        NoteParser.parse(contents: contents, notePath: "N.md", titleFallback: "N", calendar: calendar).blocks
+    }
+
+    let base = try checkMakeDirectory("thought-format")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let writer = NoteWriter(vault: vault, calendar: calendar)
+    let url = vault.root.appendingPathComponent("N.md")
+    let reflected = updating("reflection")!
+    try checkWrite(reflected, to: url)
+    let next = Capture(id: nextID, createdAt: date, content: .text("Next"), source: CaptureSource(appName: "Safari"))
+    try await writer.append(next, to: url, title: "N")
+    let appended = try checkRead(url)
+    let sameSourceHeading = appended.contains("reflection\n\n### Safari\n<!-- capture:\(nextID.uuidString.lowercased())")
+        && NoteWriter.sourceGroupingMatchesFullParser(reflected, source: "Safari", calendar: calendar)
+
+    let code = "```c\n#include <x.h>\n<!-- literal -->\n\\path\n```"
+    let fencedText = "# heading\n\(code)\n\\# literal"
+    let fenced = updating(fencedText)!
+    let fencedCodeIsLiteral = fenced.contains("\n\(code)\n") && parse(fenced).first?.thought == fencedText
+
+    let fragment = "\n### Safari\n\(marker)\n\n \t\n"
+    let reflectedWithFragment = updating("reflection", in: original + fragment)!
+    let thoughtOnly = marker + "\n\n" + CaptureFormat.thoughtBlock(captureID: id, text: "old", createdAt: date, calendar: calendar)
+    let editsCompleteCapture = reflectedWithFragment == reflected + fragment
+        && parse(reflectedWithFragment).first?.thought == "reflection"
+        && updating("reflection", in: marker + "\n\n") == nil
+        && updating("new", in: thoughtOnly + fragment).flatMap { parse($0).first?.thought } == "new"
+
+    let openFence = "# heading\n~~~~c\n#include <x.h>"
+    let nextBlock = CaptureFormat.block(for: next, noteRelativeDir: "", calendar: calendar)
+    let withOpenFence = updating(openFence, in: original + "\n" + nextBlock)!
+    let reopened = parse(withOpenFence)
+    let closedFence = openFence + "\n~~~~"
+    let automaticClosingFenceIsHidden = withOpenFence.contains("\n~~~~\n\n### Safari\n")
+        && reopened.count == 2 && reopened.first?.thought == openFence
+        && parse(updating(closedFence)!).first?.thought == closedFence
+
+    let checks = [
+        ("same-source append repeats the heading after a thought", sameSourceHeading),
+        ("fenced thought code stays literal in Markdown and round-trips", fencedCodeIsLiteral),
+        ("thought updates skip empty duplicate capture fragments", editsCompleteCapture),
+        ("auto-closed thought fence stays out of the parsed thought", automaticClosingFenceIsHidden),
+    ]
+    for (label, passed) in checks {
+        print("\(passed ? "PASS" : "FAIL") thought \(label)")
+    }
+    try require(checks.allSatisfy { $0.1 }, "thought Markdown regressions")
 }
 
 func checkThoughtParsing() throws {

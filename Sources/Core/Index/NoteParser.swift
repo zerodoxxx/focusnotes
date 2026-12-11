@@ -41,20 +41,9 @@ public enum NoteParser {
         let boundaries = boundaries(in: lines, start: start, calendar: calendar)
         var blocks = looseBlocks(lines[start..<(boundaries.first?.line ?? lines.count)])
         for (offset, boundary) in boundaries.enumerated() {
-            var bodyStart = boundary.marker + 1
-            var bodyEnd = offset + 1 < boundaries.count ? boundaries[offset + 1].line : lines.count
-            if bodyStart < bodyEnd, isBlankLine(lines[bodyStart]) { bodyStart += 1 }
-            while bodyEnd > bodyStart, isBlankLine(lines[bodyEnd - 1]) { bodyEnd -= 1 }
-            var thought: String?
-            if let id = boundary.id, !boundary.isNote,
-               let thoughtLine = CaptureFormat.thoughtMarker(in: lines, range: bodyStart..<bodyEnd, captureID: id) {
-                let marker = lines[thoughtLine]
-                let escapeVersion = marker.hasSuffix(" escaped=1 -->") ? 1 : (marker.hasSuffix(" escaped=2 -->") ? 2 : 0)
-                thought = thoughtText(lines[(thoughtLine + 1)..<bodyEnd], escapeVersion: escapeVersion)
-                bodyEnd = thoughtLine
-                while bodyEnd > bodyStart, isBlankLine(lines[bodyEnd - 1]) { bodyEnd -= 1 }
-            }
-            var body = lines[bodyStart..<bodyEnd].joined(separator: "\n")
+            let nextLine = offset + 1 < boundaries.count ? boundaries[offset + 1].line : lines.count
+            let content = blockContent(in: lines, boundary: boundary, nextLine: nextLine)
+            var body = lines[content.body].joined(separator: "\n")
             if boundary.id == nil {
                 body = lines[boundary.line] + (body.isEmpty ? "" : "\n" + body)
                 blocks += looseBlocks(body.components(separatedBy: "\n")[...])
@@ -64,7 +53,7 @@ public enum NoteParser {
             blocks.append(ParsedBlock(
                 captureID: boundary.id, kind: boundary.isNote ? .note : (asset == nil ? .text : .image),
                 createdAt: boundary.date, sourceApp: boundary.app, windowTitle: boundary.window,
-                body: body, assetPath: asset, thought: thought
+                body: body, assetPath: asset, thought: content.thought
             ))
         }
         // A failed append may leave an earlier fragment with the same identity.
@@ -95,6 +84,22 @@ public enum NoteParser {
         let window: String?
         let source: String?
         var isNote = false
+    }
+
+    /// The writer uses the same body and thought rules when choosing among duplicate captures.
+    static func blockContent(in lines: [String], boundary: Boundary, nextLine: Int) -> (body: Range<Int>, thoughtLine: Int?, thought: String?) {
+        var start = boundary.marker + 1
+        var end = nextLine
+        if start < end, isBlankLine(lines[start]) { start += 1 }
+        while end > start, isBlankLine(lines[end - 1]) { end -= 1 }
+        guard let id = boundary.id, !boundary.isNote,
+              let thought = CaptureFormat.thoughtMarker(in: lines, range: start..<end, captureID: id) else {
+            return (start..<end, nil, nil)
+        }
+        let text = thoughtText(lines[(thought.line + 1)..<end], marker: thought.marker)
+        end = thought.line
+        while end > start, isBlankLine(lines[end - 1]) { end -= 1 }
+        return (start..<end, thought.line, text)
     }
 
     static func boundaries(in lines: [String], start: Int, calendar: Calendar) -> [Boundary] {
@@ -138,7 +143,15 @@ public enum NoteParser {
         let lines = contents.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         guard let last = boundaries(in: lines, start: 0, calendar: calendar).last(where: { $0.id != nil && !$0.isNote }),
               last.source == source else { return true }
-        return CaptureFormat.unfencedLines(lines).contains { $0 > last.marker && CaptureFormat.atxHeading(lines[$0]) != nil }
+        return CaptureFormat.unfencedLines(lines).contains {
+            $0 > last.marker && breaksSourceGrouping(lines[$0], captureID: last.id)
+        }
+    }
+
+    private static func breaksSourceGrouping(_ line: String, captureID: UUID?) -> Bool {
+        if CaptureFormat.atxHeading(line) != nil { return true }
+        guard let captureID else { return false }
+        return CaptureFormat.thoughtMarker(line, captureID: captureID) != nil
     }
 
     /// The same source/heading rules as `boundaries`, carried forward across
@@ -149,7 +162,7 @@ public enum NoteParser {
         private var previousLine: String?
         private var source: String?
         private var lastCaptureSource: String?
-        private var hasCapture = false
+        private var lastCaptureID: UUID?
         private var headingAfterCapture = false
 
         var retainedByteCount: Int {
@@ -169,7 +182,7 @@ public enum NoteParser {
         func needsHeading(_ requested: String, calendar: Calendar) -> Bool {
             var complete = self
             complete.consumeLine(pending, calendar: calendar)
-            return !complete.hasCapture || complete.lastCaptureSource != requested || complete.headingAfterCapture
+            return complete.lastCaptureID == nil || complete.lastCaptureSource != requested || complete.headingAfterCapture
         }
 
         private mutating func consumeLine(_ line: String, calendar: Calendar) {
@@ -181,7 +194,7 @@ public enum NoteParser {
             if line.hasPrefix(CaptureFormat.sourceHeadingPrefix) {
                 source = String(line.dropFirst(CaptureFormat.sourceHeadingPrefix.count))
             }
-            if CaptureFormat.atxHeading(line) != nil { headingAfterCapture = true }
+            if NoteParser.breaksSourceGrouping(line, captureID: lastCaptureID) { headingAfterCapture = true }
             guard let marker = NoteParser.parseMarker(line) else { return }
             if marker.metadata == nil {
                 guard let previousLine, previousLine.hasPrefix(CaptureFormat.sourceHeadingPrefix),
@@ -189,7 +202,7 @@ public enum NoteParser {
                 source = CaptureFormat.sourceHeading(CaptureSource(appName: old.app, windowTitle: old.window))
             }
             lastCaptureSource = source
-            hasCapture = true
+            lastCaptureID = marker.id
             headingAfterCapture = false
         }
     }
@@ -311,16 +324,21 @@ public enum NoteParser {
     private static func isBlankLine(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
 
     /// The lines after a thought marker, without its label and separator.
-    private static func thoughtText(_ lines: ArraySlice<String>, escapeVersion: Int) -> String? {
+    private static func thoughtText(_ lines: ArraySlice<String>, marker: CaptureFormat.ThoughtMarker) -> String? {
         var text = lines.drop(while: { isBlankLine($0) })
         if text.first == CaptureFormat.thoughtLabel { text = text.dropFirst() }
         if let first = text.first, isBlankLine(first) { text = text.dropFirst() }
         while let last = text.last, isBlankLine(last) { text = text.dropLast() }
         var fence = CaptureFormat.FenceState()
-        return text.isEmpty ? nil : text.map { line in
+        var decoded: [String] = []
+        for index in text.indices {
+            let line = text[index]
+            if marker.autoClosedFence, index == text.endIndex - 1, fence.openFence == line { break }
             let visible = fence.isVisible(line)
-            return escapeVersion == 1 || (escapeVersion == 2 && visible) ? CaptureFormat.unescapeThoughtLine(line) : line
-        }.joined(separator: "\n")
+            decoded.append(marker.escapeVersion == 1 || (marker.escapeVersion == 2 && visible)
+                           ? CaptureFormat.unescapeThoughtLine(line) : line)
+        }
+        return decoded.isEmpty ? nil : decoded.joined(separator: "\n")
     }
 
     private static func looseBlocks(_ lines: ArraySlice<String>) -> [ParsedBlock] {
