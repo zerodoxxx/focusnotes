@@ -473,7 +473,7 @@ public actor SearchIndex {
         return fresh
     }
 
-    private static let cacheVersion = 4
+    private static let cacheVersion = 5
 
     private static let schema = """
         BEGIN IMMEDIATE;

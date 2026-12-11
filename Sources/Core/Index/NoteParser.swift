@@ -48,7 +48,9 @@ public enum NoteParser {
             var thought: String?
             if let id = boundary.id, !boundary.isNote,
                let thoughtLine = CaptureFormat.thoughtMarker(in: lines, range: bodyStart..<bodyEnd, captureID: id) {
-                thought = thoughtText(lines[(thoughtLine + 1)..<bodyEnd], escaped: lines[thoughtLine].hasSuffix(" escaped=1 -->"))
+                let marker = lines[thoughtLine]
+                let escapeVersion = marker.hasSuffix(" escaped=1 -->") ? 1 : (marker.hasSuffix(" escaped=2 -->") ? 2 : 0)
+                thought = thoughtText(lines[(thoughtLine + 1)..<bodyEnd], escapeVersion: escapeVersion)
                 bodyEnd = thoughtLine
                 while bodyEnd > bodyStart, isBlankLine(lines[bodyEnd - 1]) { bodyEnd -= 1 }
             }
@@ -308,13 +310,17 @@ public enum NoteParser {
     /// Swift `isWhitespace`, not `CaptureFormat.isBlank`: a U+200B-only line is content, not a block break.
     private static func isBlankLine(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
 
-    /// The lines after a thought marker, without its label and surrounding blank lines.
-    private static func thoughtText(_ lines: ArraySlice<String>, escaped: Bool) -> String? {
+    /// The lines after a thought marker, without its label and separator.
+    private static func thoughtText(_ lines: ArraySlice<String>, escapeVersion: Int) -> String? {
         var text = lines.drop(while: { isBlankLine($0) })
         if text.first == CaptureFormat.thoughtLabel { text = text.dropFirst() }
-        text = text.drop(while: { isBlankLine($0) })
+        if let first = text.first, isBlankLine(first) { text = text.dropFirst() }
         while let last = text.last, isBlankLine(last) { text = text.dropLast() }
-        return text.isEmpty ? nil : text.map { escaped ? CaptureFormat.unescapeThoughtLine($0) : $0 }.joined(separator: "\n")
+        var fence = CaptureFormat.FenceState()
+        return text.isEmpty ? nil : text.map { line in
+            let visible = fence.isVisible(line)
+            return escapeVersion == 1 || (escapeVersion == 2 && visible) ? CaptureFormat.unescapeThoughtLine(line) : line
+        }.joined(separator: "\n")
     }
 
     private static func looseBlocks(_ lines: ArraySlice<String>) -> [ParsedBlock] {

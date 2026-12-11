@@ -628,7 +628,7 @@ public sealed class SearchIndex : IDisposable
                 candidate = new SQLiteDatabase(path);
                 using (var version = candidate.Prepare("PRAGMA user_version"))
                 {
-                    if (!version.Step() || version.Int(0) != 4)
+                    if (!version.Step() || version.Int(0) != 5)
                     {
                         throw new SearchIndexException("The search index cache schema is not supported.");
                     }
@@ -707,7 +707,7 @@ public sealed class SearchIndex : IDisposable
         CREATE INDEX blocks_recent ON blocks(created_at DESC) WHERE capture_id IS NOT NULL;
         CREATE TABLE image_text (asset_path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL, fingerprint TEXT NOT NULL, text TEXT NOT NULL);
         CREATE VIRTUAL TABLE blocks_fts USING fts5(title, body, ocr, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
-        PRAGMA user_version = 4;
+        PRAGMA user_version = 5;
         COMMIT;
         """;
 

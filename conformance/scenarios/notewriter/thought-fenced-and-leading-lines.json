@@ -1,0 +1,26 @@
+{
+  "area": "notewriter",
+  "description": "Thought escapes preserve fenced code, outside structural lines, and leading blank lines.",
+  "expected": {
+    "files": {
+      "Note.md": "# Note\n\n### Docs\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"\" -->\n\nfirst\n\n<!-- thought:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 escaped=2 -->\n**My thought**\n\n\n\n```python\n# comment\n\\# literal\n```\n\\# heading\n"
+    },
+    "results": [null]
+  },
+  "id": "thought-fenced-and-leading-lines",
+  "input": {
+    "clock": "2026-10-13T09:00:42Z",
+    "files": {
+      "Note.md": "# Note\n\n### Docs\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"\" -->\n\nfirst\n"
+    },
+    "ops": [
+      {
+        "captureID": "00000000-0000-4000-8000-000000000001",
+        "op": "setThought",
+        "path": "Note.md",
+        "text": "\n\n```python\n# comment\n\\# literal\n```\n# heading"
+      }
+    ],
+    "timeZone": "Asia/Kolkata"
+  }
+}

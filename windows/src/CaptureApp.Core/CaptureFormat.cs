@@ -198,12 +198,11 @@ public static class CaptureFormat
     public static string ThoughtBlock(Guid captureId, string text, DateTimeOffset createdAt, TimeZoneInfo timeZone)
     {
         var original = NoteBody(text);
-        var body = string.Join('\n', original.Split('\n').Select(line =>
-            line.StartsWith("<!--", StringComparison.Ordinal) || line.StartsWith('\\') || line.StartsWith('#') ? "\\" + line : line));
         var fence = new FenceState();
-        foreach (var line in body.Split('\n')) fence.Advance(line);
+        var body = string.Join('\n', original.Split('\n').Select(line =>
+            fence.Advance(line) && (line.StartsWith("<!--", StringComparison.Ordinal) || line.StartsWith('\\') || line.StartsWith('#')) ? "\\" + line : line));
         var closing = fence.OpenFence is { } open ? "\n" + open : "";
-        return $"{ThoughtMarkerPrefix}{captureId:D} at={LocalStamp(createdAt, IsoStampPattern, timeZone)}{(body == original ? "" : " escaped=1")} -->\n{ThoughtLabel}\n\n{body}{closing}\n";
+        return $"{ThoughtMarkerPrefix}{captureId:D} at={LocalStamp(createdAt, IsoStampPattern, timeZone)}{(body == original ? "" : " escaped=2")} -->\n{ThoughtLabel}\n\n{body}{closing}\n";
     }
 
     internal static string UnescapeThoughtLine(string line)
@@ -223,6 +222,7 @@ public static class CaptureFormat
             if (!fence.Advance(line) || !line.StartsWith(prefix, StringComparison.Ordinal) || !line.EndsWith(MarkerSuffix, StringComparison.Ordinal)) continue;
             var stamp = line[prefix.Length..^MarkerSuffix.Length];
             if (stamp.EndsWith(" escaped=1", StringComparison.Ordinal)) stamp = stamp[..^" escaped=1".Length];
+            else if (stamp.EndsWith(" escaped=2", StringComparison.Ordinal)) stamp = stamp[..^" escaped=2".Length];
             if (stamp.Length > 0 && !stamp.Any(c => char.IsWhiteSpace(c) || c is '<' or '>')) return index;
         }
         return -1;

@@ -64,9 +64,17 @@ public static class NoteParser
                 if (thoughtLine >= 0)
                 {
                     var thoughtLines = lines[(thoughtLine + 1)..end].SkipWhile(string.IsNullOrWhiteSpace).ToList();
-                    if (thoughtLines.FirstOrDefault() == CaptureFormat.ThoughtLabel) thoughtLines.RemoveAt(0);
-                    var text = thoughtLines.SkipWhile(string.IsNullOrWhiteSpace).Reverse().SkipWhile(string.IsNullOrWhiteSpace).Reverse().ToArray();
-                    thought = text.Length == 0 ? null : string.Join('\n', text.Select(line => lines[thoughtLine].EndsWith(" escaped=1 -->", StringComparison.Ordinal) ? CaptureFormat.UnescapeThoughtLine(line) : line));
+                    if (thoughtLines.FirstOrDefault() == CaptureFormat.ThoughtLabel)
+                    {
+                        thoughtLines.RemoveAt(0);
+                        if (thoughtLines.Count > 0 && string.IsNullOrWhiteSpace(thoughtLines[0])) thoughtLines.RemoveAt(0);
+                    }
+                    var text = thoughtLines.AsEnumerable().Reverse().SkipWhile(string.IsNullOrWhiteSpace).Reverse().ToArray();
+                    var legacyEscaped = lines[thoughtLine].EndsWith(" escaped=1 -->", StringComparison.Ordinal);
+                    var fenceEscaped = lines[thoughtLine].EndsWith(" escaped=2 -->", StringComparison.Ordinal);
+                    var thoughtFence = new CaptureFormat.FenceState();
+                    thought = text.Length == 0 ? null : string.Join('\n', text.Select(line =>
+                        legacyEscaped || (fenceEscaped && thoughtFence.Advance(line)) ? CaptureFormat.UnescapeThoughtLine(line) : line));
                     end = thoughtLine;
                     while (end > from && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
                 }
