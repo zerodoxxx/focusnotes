@@ -318,4 +318,30 @@ public sealed class ThoughtTests
         Assert.False(composer.Drafts.ContainsKey(e));
         Assert.Equal("new", composer.Begin(e, null, () => Task.FromResult("a.md")));
     }
+
+    [Fact]
+    public async Task SavesForSameCaptureAreSerializedInSubmissionOrder()
+    {
+        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? persisted = null;
+        var composer = new ThoughtComposer(async (text, _, _) =>
+        {
+            if (text == "older") await finishFirst.Task;
+            persisted = text;
+        });
+
+        var capture = Guid.NewGuid();
+        composer.Begin(capture, null, () => Task.FromResult("a.md"));
+        var firstSave = composer.SaveAsync(capture, "older");
+        composer.Close(capture, "newer");
+        composer.Begin(capture, null, () => Task.FromResult("a.md"));
+        var secondSave = composer.SaveAsync(capture, "newer");
+        var secondSaveCompletedEarly = secondSave.IsCompleted;
+
+        finishFirst.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await secondSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.False(secondSaveCompletedEarly);
+        Assert.Equal("newer", persisted);
+    }
 }

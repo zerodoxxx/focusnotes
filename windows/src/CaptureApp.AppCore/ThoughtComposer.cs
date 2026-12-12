@@ -16,6 +16,7 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
     private readonly Dictionary<Guid, string> drafts = [];
     private readonly Dictionary<Guid, string> saved = [];
     private readonly Dictionary<Guid, Func<Task<string>>> destinations = [];
+    private readonly Dictionary<Guid, Task> saveTails = [];
     public IReadOnlyDictionary<Guid, string> Drafts { get { lock (gate) { return new Dictionary<Guid, string>(drafts); } } }
 
     public string Begin(Guid captureId, string? savedThought, Func<Task<string>> destination, bool savedStateLoaded = false)
@@ -40,14 +41,20 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
 
     public async Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text)
     {
+        Task predecessor;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<Task<string>> destination;
+        lock (gate)
+        {
+            drafts[captureId] = text;
+            if (!destinations.TryGetValue(captureId, out destination!))
+                return new ThoughtSaveOutcome.Failed(CaptureNotFoundMessage);
+            predecessor = saveTails.GetValueOrDefault(captureId) ?? Task.CompletedTask;
+            saveTails[captureId] = completion.Task;
+        }
         try
         {
-            Func<Task<string>> destination;
-            lock (gate)
-            {
-                drafts[captureId] = text;
-                if (!destinations.TryGetValue(captureId, out destination!)) throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
-            }
+            await predecessor.ConfigureAwait(false);
             await write(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
             lock (gate)
             {
@@ -60,6 +67,15 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
         {
             // Leave any newer draft written via Close() while the save was running intact.
             return new ThoughtSaveOutcome.Failed(error is ThoughtWriteException { Kind: ThoughtWriteError.CaptureNotFound } ? CaptureNotFoundMessage : SaveFailedMessage);
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                    saveTails.Remove(captureId);
+            }
+            completion.TrySetResult();
         }
     }
 }
