@@ -37,6 +37,7 @@ func checkAppReliability() async throws {
     try await checkFailedCaptureDoesNotBlockNote()
     try await checkBlockedTitlePickerKeepsRetryWarning()
     try await checkQueuedPanelWaitsForSelectionRead()
+    try await checkThoughtController()
     try await checkCaptureCommitQueue()
 }
 
@@ -1418,6 +1419,99 @@ private final class ReadGate {
         isOpen = true
         waiter?.resume()
         waiter = nil
+    }
+}
+
+@MainActor
+private func checkThoughtController() async throws {
+    let previousFocusSimulation = OverlayPanel.simulatesFocus
+    OverlayPanel.simulatesFocus = true
+    defer { OverlayPanel.simulatesFocus = previousFocusSimulation }
+    try await checkThoughtFailurePreservesPendingCapture()
+    try await checkThoughtOpenOrdering()
+}
+
+@MainActor
+private func checkThoughtOpenOrdering() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("thought-order-\(UUID().uuidString)")
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"), stateDirectory: root.appendingPathComponent("State"), calendar: .current)
+    var toasts: [Toast] = []
+    let controller = AppController(pipeline: pipeline, onToast: { toasts.append($0) })
+    defer {
+        controller.thoughtEditorForChecks.dismiss()
+        controller.hideToastForChecks()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    let source = CaptureSource(appName: "Thought check")
+    let first = PendingCapture(trigger: .selection, content: .text("first"), source: source, subtitle: "first")
+    let job = try await pipeline.prepare(first, intent: CaptureIntent(.title("Thought A")))
+    _ = try await pipeline.commit(job)
+    guard let hit = try await pipeline.index.capture(id: first.id) else { throw SelfTestFailure("First capture was not indexed") }
+
+    for staleFailure in [false, true] {
+        let started = ReadGate()
+        let finish = ReadGate()
+        let staleOpen = controller.openThought(for: hit, captureID: first.id) { _ in
+            started.open()
+            await finish.wait()
+            if staleFailure { throw CocoaError(.fileReadNoSuchFile) }
+            return "stale thought"
+        }
+        await started.wait()
+        let second = PendingCapture(trigger: .selection, content: .text("second"), source: source, subtitle: "second")
+        await controller.captures.stage(second)
+        controller.openThought(for: second)
+        let before = toasts.count
+        finish.open()
+        await staleOpen.value
+        guard controller.thoughtEditorForChecks.captureID == second.id, toasts.count == before else {
+            throw SelfTestFailure("An obsolete search thought request interrupted the newer editor")
+        }
+        await controller.captures.waitForCommits()
+    }
+}
+
+@MainActor
+private func checkThoughtFailurePreservesPendingCapture() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("thought-warning-\(UUID().uuidString)")
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"), stateDirectory: root.appendingPathComponent("State"), calendar: .current)
+    var toasts: [Toast] = []
+    let controller = AppController(pipeline: pipeline, onToast: { toasts.append($0) })
+    defer {
+        controller.thoughtEditorForChecks.dismiss()
+        controller.hideToastForChecks()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    let source = CaptureSource(appName: "Thought check")
+    let first = PendingCapture(trigger: .selection, content: .text("first"), source: source, subtitle: "first")
+    let job = try await pipeline.prepare(first, intent: CaptureIntent(.title("Thought A")))
+    let saved = try await pipeline.commit(job)
+    guard let hit = try await pipeline.index.capture(id: first.id) else { throw SelfTestFailure("First capture was not indexed") }
+    await controller.openThought(for: hit, captureID: first.id).value
+    let editorInstance = controller.thoughtEditorForChecks.instanceID
+    controller.thoughtEditorForChecks.dismiss()
+    try Data("# Thought A\n".utf8).write(to: saved.destination.url)
+
+    let second = PendingCapture(trigger: .selection, content: .text("second"), source: source, subtitle: "second")
+    await controller.captures.stage(second)
+    await controller.saveThought(first.id, text: "keep this draft", editorInstance: editorInstance).value
+    guard controller.captures.pending?.id == second.id, controller.isPendingToastVisibleForChecks else {
+        throw SelfTestFailure("A failed thought save committed or dismissed the newer capture")
+    }
+    let third = PendingCapture(trigger: .selection, content: .text("third"), source: source, subtitle: "third")
+    await controller.captures.stage(third)
+    guard controller.captures.pending?.id == third.id, controller.isPendingToastVisibleForChecks,
+          !toasts.contains(where: { $0.title == ThoughtComposer.captureMissingMessage }) else {
+        throw SelfTestFailure("Replacing a pending capture interrupted its successor or delivered the warning early")
+    }
+    guard let commit = controller.captures.commitPending(noteTitle: "Chosen C") else {
+        throw SelfTestFailure("The newest capture could not be routed after the thought save failure")
+    }
+    let routed = try await commit.value
+    guard routed.destination.title == "Chosen C", toasts.contains(where: { $0.title == ThoughtComposer.captureMissingMessage }) else {
+        throw SelfTestFailure("Pending capture routing or deferred thought warning was lost")
     }
 }
 
