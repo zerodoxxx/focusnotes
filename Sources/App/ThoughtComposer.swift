@@ -17,6 +17,7 @@ final class ThoughtComposer {
     private(set) var drafts: [UUID: String] = [:]
     private var savedThoughts: [UUID: String] = [:]
     private var destinations: [UUID: Destination] = [:]
+    private var pendingSaves: [UUID: [UUID: String]] = [:]
 
     init(write: @escaping Write) { self.write = write }
 
@@ -34,15 +35,29 @@ final class ThoughtComposer {
     }
 
     func close(_ captureID: UUID, text: String) {
-        if text == savedThoughts[captureID] ?? "" { drafts[captureID] = nil } else { drafts[captureID] = text }
+        let pendingChangesText = pendingSaves[captureID]?.values.contains { $0 != text } ?? false
+        if text == savedThoughts[captureID] ?? "", !pendingChangesText { drafts[captureID] = nil } else { drafts[captureID] = text }
     }
 
     func save(_ captureID: UUID, text: String) async -> SaveOutcome {
         drafts[captureID] = text
+        let saveID = UUID()
+        pendingSaves[captureID, default: [:]][saveID] = text
+        defer {
+            pendingSaves[captureID]?[saveID] = nil
+            if pendingSaves[captureID]?.isEmpty == true { pendingSaves[captureID] = nil }
+            if let draft = drafts[captureID], draft == savedThoughts[captureID] ?? "",
+               !(pendingSaves[captureID]?.values.contains { $0 != draft } ?? false) {
+                drafts[captureID] = nil
+            }
+        }
         do {
             guard let destination = destinations[captureID] else { throw ThoughtWriteError.captureNotFound }
             try await write(text, captureID, try await destination())
-            if drafts[captureID] == text { drafts[captureID] = nil }
+            if drafts[captureID] == text,
+               !(pendingSaves[captureID]?.contains { $0.key != saveID && $0.value != text } ?? false) {
+                drafts[captureID] = nil
+            }
             savedThoughts[captureID] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
             return .saved
         } catch {

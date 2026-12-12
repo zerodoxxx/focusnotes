@@ -142,6 +142,22 @@ func checkThoughtComposer() async throws {
         throw SelfTestFailure("Failed thought save resurrected a draft that was reverted before failure")
     }
 
+    for saved in ["original", ""] {
+        let capture = UUID()
+        _ = asyncComposer.begin(capture, savedThought: saved.isEmpty ? nil : saved, destination: { noteA })
+        failure = nil
+        writeEntered = false
+        let save = Task { @MainActor in await asyncComposer.save(capture, text: "submitted") }
+        try await waitUntil("the reverted thought write to start") { writeEntered }
+        asyncComposer.close(capture, text: saved)
+        resumeWrite?.resume()
+        resumeWrite = nil
+        guard await save.value == .saved,
+              asyncComposer.begin(capture, savedThought: "submitted", savedStateLoaded: true, destination: { noteA }) == saved else {
+            throw SelfTestFailure("Successful thought save lost a draft reverted to the previously saved value")
+        }
+    }
+
     // Failed save after the editor closed surfaces a warning toast instead of dropping the error.
     let toastRoot = FileManager.default.temporaryDirectory.appendingPathComponent("thought-toast-\(UUID())")
     defer { try? FileManager.default.removeItem(at: toastRoot) }
