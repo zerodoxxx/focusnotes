@@ -319,6 +319,42 @@ public sealed class ThoughtTests
         Assert.Equal("new", composer.Begin(e, null, () => Task.FromResult("a.md")));
     }
 
+    [Theory]
+    [InlineData("original")]
+    [InlineData("")]
+    public async Task ClosingAtPreviouslySavedTextDuringSuccessfulSavePreservesDraft(string original)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? persisted = original;
+        var composer = new ThoughtComposer(async (text, _, _) =>
+        {
+            started.SetResult();
+            await finish.Task;
+            persisted = text;
+        });
+        var id = Guid.NewGuid();
+        composer.Begin(id, original, () => Task.FromResult("a.md"));
+        var saving = composer.SaveAsync(id, "new");
+        await started.Task;
+        composer.Close(id, original);
+        finish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await saving);
+        Assert.Equal("new", persisted);
+        Assert.Equal(original, composer.Begin(id, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
+    }
+
+    [Fact]
+    public async Task ClosingSavedTextDoesNotMaskLaterExternalEdit()
+    {
+        var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);
+        var id = Guid.NewGuid();
+        composer.Begin(id, "original", () => Task.FromResult("a.md"));
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(id, "saved"));
+        composer.Close(id, "saved");
+        Assert.Equal("external", composer.Begin(id, "external", () => Task.FromResult("a.md"), savedStateLoaded: true));
+    }
+
     [Fact]
     public async Task SavesForSameCaptureAreSerializedInSubmissionOrder()
     {

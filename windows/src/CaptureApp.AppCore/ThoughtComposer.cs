@@ -34,7 +34,7 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
     {
         lock (gate)
         {
-            if (text == (saved.GetValueOrDefault(captureId) ?? "")) drafts.Remove(captureId);
+            if (!saveTails.ContainsKey(captureId) && text == (saved.GetValueOrDefault(captureId) ?? "")) drafts.Remove(captureId);
             else drafts[captureId] = text;
         }
     }
@@ -60,21 +60,27 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
             {
                 if (drafts.TryGetValue(captureId, out var draft) && draft == text) drafts.Remove(captureId);
                 if (string.IsNullOrWhiteSpace(text)) saved.Remove(captureId); else saved[captureId] = text;
+                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                    saveTails.Remove(captureId);
             }
             return new ThoughtSaveOutcome.Saved();
         }
         catch (Exception error)
         {
             // Leave any newer draft written via Close() while the save was running intact.
+            lock (gate)
+            {
+                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                {
+                    if (drafts.TryGetValue(captureId, out var draft) && draft != text
+                        && draft == (saved.GetValueOrDefault(captureId) ?? "")) drafts.Remove(captureId);
+                    saveTails.Remove(captureId);
+                }
+            }
             return new ThoughtSaveOutcome.Failed(error is ThoughtWriteException { Kind: ThoughtWriteError.CaptureNotFound } ? CaptureNotFoundMessage : SaveFailedMessage);
         }
         finally
         {
-            lock (gate)
-            {
-                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
-                    saveTails.Remove(captureId);
-            }
             completion.TrySetResult();
         }
     }
