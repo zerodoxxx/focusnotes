@@ -1,7 +1,12 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using CaptureApp.App;
 using CaptureApp.AppCore;
+using CaptureApp.AppCore.Shell;
 using CaptureApp.Core;
 using CaptureApp.Core.Index;
 using CaptureApp.Overlay;
@@ -17,6 +22,11 @@ internal static class ThoughtEditorChecks
         SaveCompletionKeepsNewerText();
         AnotherPanelKeepsTheDraftOpen();
         IndexFailureFallsBackToCommitAndSearchHit(app);
+        ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: false);
+        ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: true);
+        NewerEditorWinsOverDelayedSearchRead(app, readFails: false);
+        NewerEditorWinsOverDelayedSearchRead(app, readFails: true);
+        DestinationDoesNotRetainScreenshot(app);
     }
 
     private static void SaveCompletionKeepsNewerText()
@@ -87,6 +97,141 @@ internal static class ThoughtEditorChecks
                 saved.CaptureId, BlockKind.Text, DateTimeOffset.UtcNow, null, null, null, "capture", []);
             var fromHit = controller.SearchThoughtDestination(hit, saved.CaptureId)().GetAwaiter().GetResult();
             Assert.Equal(saved.Destination.Url, fromHit);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static void ClosedEditorFailureKeepsPendingCaptureRoutable(Application app, bool expire)
+    {
+        const string warning = ThoughtComposer.CaptureNotFoundMessage;
+        var host = new UiHost(app.Dispatcher, _ => "Ctrl+Q", () => "", () => { });
+        WithController(app, controller =>
+        {
+            var pending = PendingCaptures.Selection("Keep this capture staged", new());
+            Stage(pending);
+
+            // There is no destination for this dismissed editor, so the save fails.
+            Complete(controller.SaveThoughtAsync(Guid.NewGuid(), "unsaved thought", -1));
+
+            AssertStaged(pending);
+            Assert.DoesNotContain(warning, VisibleToastNames(app));
+
+            // Replacing the pending capture dismisses its toast before the next one shows.
+            var next = PendingCaptures.Selection("Show this next capture", new());
+            Stage(next);
+            AssertStaged(next);
+            Assert.DoesNotContain(warning, VisibleToastNames(app));
+
+            if (expire)
+            {
+                // Drive the same callback as toast expiration without waiting for its timer.
+                Complete(app.Dispatcher.InvokeAsync(() => host.OnExpire!.Invoke()).Task);
+            }
+            else
+            {
+                var commit = controller.Coordinator.CommitPending(noteTitle: "Chosen destination");
+                Assert.NotNull(commit);
+                Complete(commit);
+                Assert.Equal("Chosen destination", commit.GetAwaiter().GetResult().Destination.Title);
+            }
+            DrainDispatcher(app);
+            Assert.False(host.StagedToastVisible);
+            Assert.Null(controller.Coordinator.Pending);
+            Assert.Contains(warning, VisibleToastNames(app));
+            Complete(controller.Coordinator.SettleCapturesAsync());
+
+            void Stage(PendingCapture capture)
+            {
+                Complete(app.Dispatcher.InvokeAsync(() => controller.Coordinator.StageAsync(capture)).Task.Unwrap());
+                DrainDispatcher(app);
+            }
+
+            void AssertStaged(PendingCapture capture)
+            {
+                Assert.True(host.StagedToastVisible);
+                Assert.Equal(capture.Id, controller.Coordinator.PendingWithToast?.Id);
+                Assert.Contains(VisibleToastNames(app), title => title.Contains(capture.Subtitle, StringComparison.Ordinal));
+            }
+        }, host);
+    }
+
+    private static void NewerEditorWinsOverDelayedSearchRead(Application app, bool readFails)
+    {
+        var host = new UiHost(app.Dispatcher, _ => "", () => "", () => { });
+        WithController(app, controller =>
+        {
+            var older = Guid.NewGuid();
+            var newer = Guid.NewGuid();
+            var readStarted = new TaskCompletionSource();
+            var delayed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var first = app.Dispatcher.InvokeAsync(() => controller.OpenThoughtAsync(Hit(older), older, () =>
+            {
+                readStarted.SetResult();
+                return delayed.Task;
+            })).Task.Unwrap();
+            Complete(readStarted.Task);
+
+            var second = app.Dispatcher.InvokeAsync(() => controller.OpenThoughtAsync(Hit(newer), newer, () =>
+                Task.FromResult<string?>("newer thought"))).Task.Unwrap();
+            Complete(second);
+            Assert.Equal(newer, controller.ThoughtCaptureForChecks);
+
+            if (readFails) { delayed.SetException(new IOException("Simulated note read failure.")); }
+            else { delayed.SetResult("older thought"); }
+            Complete(first);
+            DrainDispatcher(app);
+            Assert.Equal(newer, controller.ThoughtCaptureForChecks);
+            Assert.DoesNotContain("Couldn't read that capture's thought.", VisibleToastNames(app));
+        }, host);
+
+        static SearchHit Hit(Guid id) => new(id.ToString(), 0, "capture", "Inbox.md", "Inbox", NoteKind.Inbox,
+            id, BlockKind.Text, DateTimeOffset.UtcNow, null, null, null, "capture", []);
+    }
+
+    private static void DestinationDoesNotRetainScreenshot(Application app)
+    {
+        WithController(app, controller =>
+        {
+            var saved = controller.Pipeline.Commit(controller.Pipeline.PrepareText("capture", new()));
+            var (destination, reference) = ImageDestination(controller, saved);
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+            Assert.False(reference.TryGetTarget(out _));
+            Assert.Equal(saved.Destination.Url, destination().GetAwaiter().GetResult());
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Func<Task<string>>, WeakReference<byte[]>) ImageDestination(AppController controller, SavedCapture saved)
+    {
+        byte[] png = [137, 80, 78, 71];
+        var target = new ThoughtTarget(saved.CaptureId, "Source", null, null, png, Task.FromResult(saved));
+        return (controller.ToastThoughtDestination(target), new(png));
+    }
+
+    private static void Complete(Task task)
+    {
+        UiWait.Pump(task, TimeSpan.FromSeconds(5));
+        Assert.True(task.IsCompleted, "Thought check did not finish.");
+        task.GetAwaiter().GetResult();
+    }
+
+    private static void DrainDispatcher(Application app) =>
+        Complete(app.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background).Task);
+
+    private static IEnumerable<string> VisibleToastNames(Application app) =>
+        app.Windows.OfType<OverlayWindow>().Where(window => window.IsVisible)
+            .Select(window => window.Content).OfType<Panel>().SelectMany(panel => panel.Children.OfType<ToastView>())
+            .Select(AutomationProperties.GetName);
+
+    private static void WithController(Application app, Action<AppController> check, UiHost? host = null)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "thought-controller-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var pipeline = CapturePipeline.Open(Path.Combine(root, "vault"), Path.Combine(root, "state"), TimeZoneInfo.Utc);
+            using var controller = new AppController(app, pipeline.StateDirectory, pipeline, host);
+            check(controller);
         }
         finally { Directory.Delete(root, true); }
     }

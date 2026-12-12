@@ -63,11 +63,16 @@ internal sealed partial class AppController : IDisposable
         menuCapture = new MenuCaptureFlow(new WindowsForegroundProbe(foreground, focusProbe));
     }
 
-    internal AppController(Application app, string stateDirectory, CapturePipeline testPipeline)
+    internal AppController(Application app, string stateDirectory, CapturePipeline testPipeline, UiHost? testHost = null)
         : this(app, stateDirectory, firstRun: false)
     {
         pipeline = testPipeline;
-        Coordinator = new(testPipeline, new HeadlessCaptureHost());
+        Coordinator = new(testPipeline, (ICaptureHost?)testHost ?? new HeadlessCaptureHost());
+        if (testHost is not null)
+        {
+            host = testHost;
+            host.OnExpire = Coordinator.ToastExpired;
+        }
         WireChooseNote();
         WireThoughts();
     }

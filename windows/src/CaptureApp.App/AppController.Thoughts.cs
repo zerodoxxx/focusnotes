@@ -13,36 +13,53 @@ internal sealed partial class AppController
 {
     private readonly ThoughtEditorPanel thoughtEditor = new();
     private ThoughtComposer thoughts = null!;
+    private int latestThoughtRequest;
+    private (AppToast Toast, int? OpenRequest)? deferredThoughtWarning;
+
+    internal Guid? ThoughtCaptureForChecks => thoughtEditor.CaptureId;
 
     private void WireThoughts()
     {
         thoughts = new ThoughtComposer((text, id, path) => pipeline.SetThoughtAsync(text, id, path));
         Coordinator.ThoughtRequested += OnThoughtRequested;
+        if (host is not null) { host.StagedToastDismissed += FlushThoughtWarning; }
     }
 
-    private void OnThoughtRequested(ThoughtTarget target) => dispatcher.BeginInvoke(() =>
+    private void OnThoughtRequested(ThoughtTarget target)
     {
-        if (disposed || quitting || Coordinator.IsTerminating) { return; }
-        // The PNG in hand, since the index may not have the asset until the queued commit runs.
-        Func<Task<ImageSource?>>? image = target.ExcerptImagePng is { } png ? () => LoadThoughtImage(() => png) : null;
-        PresentThought(target.CaptureId, new(target.SourceTitle, target.SourceDetail, target.ExcerptText, image), null,
-            ToastThoughtDestination(target));
-    });
+        var request = Interlocked.Increment(ref latestThoughtRequest);
+        _ = dispatcher.BeginInvoke(() =>
+        {
+            if (!CanPresentThought(request)) { return; }
+            // The PNG in hand, since the index may not have the asset until the queued commit runs.
+            Func<Task<ImageSource?>>? image = target.ExcerptImagePng is { } png ? () => LoadThoughtImage(() => png) : null;
+            PresentThought(target.CaptureId, new(target.SourceTitle, target.SourceDetail, target.ExcerptText, image), null,
+                ToastThoughtDestination(target));
+        });
+    }
 
-    private async Task OpenThoughtAsync(SearchHit hit, Guid id)
+    private Task OpenThoughtAsync(SearchHit hit, Guid id) =>
+        OpenThoughtAsync(hit, id, () => pipeline.SavedThoughtAsync(id, pipeline.Vault.NoteLocation(hit.NotePath).Url));
+
+    internal async Task OpenThoughtAsync(SearchHit hit, Guid id, Func<Task<string?>> read)
     {
+        var request = Interlocked.Increment(ref latestThoughtRequest);
         string? saved;
         try
         {
-            saved = await pipeline.SavedThoughtAsync(id, pipeline.Vault.NoteLocation(hit.NotePath).Url).ConfigureAwait(true);
+            saved = await read().ConfigureAwait(true);
         }
         catch (Exception error)
         {
-            log.Error($"Reading capture thought failed: {error.GetType().Name}");
-            if (!disposed && !quitting) { Coordinator.ShowToast(new(AppToastStyle.Warning, "Couldn't read that capture's thought.")); }
+            if (CanPresentThought(request))
+            {
+                log.Error($"Reading capture thought failed: {error.GetType().Name}");
+                ShowThoughtWarning("Couldn't read that capture's thought.", request);
+            }
             return;
         }
 
+        if (!CanPresentThought(request)) { return; }
         var title = string.IsNullOrWhiteSpace(hit.WindowTitle) && string.IsNullOrWhiteSpace(hit.SourceApp)
             ? hit.NoteTitle : CaptureFormat.SourceHeading(new(hit.SourceApp, hit.WindowTitle));
         Func<Task<ImageSource?>>? image = hit.BlockKind == BlockKind.Image && hit.AssetPath is { } asset
@@ -51,6 +68,9 @@ internal sealed partial class AppController
             hit.BlockKind == BlockKind.Image ? null : hit.Body, image), saved,
             SearchThoughtDestination(hit, id), savedStateLoaded: true);
     }
+
+    private bool CanPresentThought(int request) =>
+        request == Volatile.Read(ref latestThoughtRequest) && !disposed && !quitting && !Coordinator.IsTerminating;
 
     private string? TryIndexedNoteUrl(Guid id)
     {
@@ -62,15 +82,21 @@ internal sealed partial class AppController
         }
     }
 
-    internal Func<Task<string>> ToastThoughtDestination(ThoughtTarget target) => async () =>
+    internal Func<Task<string>> ToastThoughtDestination(ThoughtTarget target) =>
+        ToastThoughtDestination(target.CaptureId, target.Commit);
+
+    private Func<Task<string>> ToastThoughtDestination(Guid id, Task<SavedCapture>? commit) => async () =>
     {
-        if (TryIndexedNoteUrl(target.CaptureId) is { } noteUrl) { return noteUrl; }
-        if (target.Commit is { } commit) { return (await commit.ConfigureAwait(false)).Destination.Url; }
+        if (TryIndexedNoteUrl(id) is { } noteUrl) { return noteUrl; }
+        if (commit is not null) { return (await commit.ConfigureAwait(false)).Destination.Url; }
         throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
     };
 
     internal Func<Task<string>> SearchThoughtDestination(SearchHit hit, Guid id) =>
-        () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(hit.NotePath).Url);
+        SearchThoughtDestination(hit.NotePath, id);
+
+    private Func<Task<string>> SearchThoughtDestination(string notePath, Guid id) =>
+        () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(notePath).Url);
 
     private void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination, bool savedStateLoaded = false)
     {
@@ -92,17 +118,37 @@ internal sealed partial class AppController
             {
                 case ThoughtSaveOutcome.Saved:
                     if (showing) { thoughtEditor.SaveSucceeded(text); }
-                    if (host?.StagedToastVisible != true && Coordinator.Pending is null)
+                    if (host is { StagedToastVisible: false } && Coordinator.Pending is null && !Coordinator.IsTerminating)
                     {
-                        Coordinator.ShowToast(new(AppToastStyle.Success, "Thought saved"));
+                        host.ShowToastNow(new(AppToastStyle.Success, "Thought saved"));
                     }
                     break;
                 case ThoughtSaveOutcome.Failed failed:
                     if (showing) { thoughtEditor.SaveFailed(failed.Message); }
-                    else { Coordinator.ShowToast(new(AppToastStyle.Warning, failed.Message)); }
+                    else { ShowThoughtWarning(failed.Message); }
                     break;
             }
         });
+    }
+
+    private void ShowThoughtWarning(string message, int? openRequest = null)
+    {
+        deferredThoughtWarning = (new(AppToastStyle.Warning, message), openRequest);
+        FlushThoughtWarning();
+    }
+
+    private void FlushThoughtWarning()
+    {
+        if (deferredThoughtWarning is not { } warning) { return; }
+        if (disposed || quitting || Coordinator.IsTerminating || (warning.OpenRequest is { } request && !CanPresentThought(request)))
+        {
+            deferredThoughtWarning = null;
+            return;
+        }
+        // A warning may wait for a staged capture to expire or for the user to choose its destination.
+        if (host is not { StagedToastVisible: false } || Coordinator.Pending is not null) { return; }
+        deferredThoughtWarning = null;
+        host.ShowToastNow(warning.Toast);
     }
 
     private static Task<ImageSource?> LoadThoughtImage(Func<byte[]> read) => Task.Run<ImageSource?>(() =>
