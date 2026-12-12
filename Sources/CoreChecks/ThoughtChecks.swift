@@ -105,7 +105,82 @@ func checkThoughts() async throws {
     try checkThoughtParsing()
     try await checkThoughtSearch()
     try await checkThoughtFileMetadata()
+    try await checkThoughtConcurrentEdit(.replacement)
+    try await checkThoughtConcurrentEdit(.inPlace)
+    try await checkThoughtConcurrentEdit(.replacement, followedBy: .inPlace)
+    try await checkThoughtConcurrentEdit(.replacement, followedBy: .replacement)
     try await checkThoughtFormatRegressions()
+}
+
+private enum ThoughtExternalEdit: String {
+    case replacement = "atomic replacement"
+    case inPlace = "in-place edit"
+
+    func apply(_ prepared: URL, to note: URL) {
+        switch self {
+        case .replacement:
+            _ = rename(prepared.path, note.path)
+        case .inPlace:
+            // Consume the prepared edit so a retry sees a stable note.
+            guard let edit = try? Data(contentsOf: prepared),
+                  let handle = try? FileHandle(forWritingTo: note) else { return }
+            defer { try? handle.close() }
+            do {
+                try handle.write(contentsOf: edit)
+                try handle.truncate(atOffset: UInt64(edit.count))
+                try FileManager.default.removeItem(at: prepared)
+            } catch {}
+        }
+    }
+}
+
+private func checkThoughtConcurrentEdit(_ edit: ThoughtExternalEdit, followedBy followupEdit: ThoughtExternalEdit? = nil) async throws {
+    let calendar = checkCalendar()
+    let date = checkDate(2026, 10, 13, 14, 30)
+    let id = UUID(uuidString: "A1B2C3D4-0000-4000-8000-00000000000F")!
+    let marker = "<!-- capture:\(id.uuidString.lowercased()) at=2026-10-13T14:30:00+05:30 app=\"Safari\" -->"
+    let original = "# Thought\n\n\(marker)\n\nHello body\n"
+    let external = original.replacingOccurrences(of: "Hello body", with: "Edited in another app")
+    let base = try checkMakeDirectory("thought-external-edit")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault", isDirectory: true))
+    try vault.prepare()
+    let url = vault.root.appendingPathComponent("Thought.md")
+    let replacement = vault.root.appendingPathComponent("External.tmp")
+    let followupReplacement = vault.root.appendingPathComponent("Followup.tmp")
+    try checkWrite(original, to: url)
+    try checkWrite(external, to: replacement)
+    let followup = original.replacingOccurrences(of: "Hello body", with: "Newer edit in another app")
+    if followupEdit != nil { try checkWrite(followup, to: followupReplacement) }
+    let writer = NoteWriter(vault: vault, calendar: calendar, beforeAppend: { note in
+        edit.apply(replacement, to: note)
+    }, afterAppend: { note in
+        followupEdit?.apply(followupReplacement, to: note)
+    })
+
+    if let followupEdit {
+        do {
+            try await writer.setThought("Reflection", forCapture: id, inNoteAt: url, at: date)
+            throw CheckFailure.failed("thought rewrite should report a second external edit")
+        } catch let error as POSIXError where error.code == .EBUSY {}
+        try require(!FileManager.default.fileExists(atPath: followupReplacement.path), "test did not make the follow-up edit")
+        let current = try checkRead(url)
+        try require(current == followup, "conflict changed the note after the follow-up edit")
+        let backups = try FileManager.default.contentsOfDirectory(atPath: vault.root.path).filter { $0.hasPrefix(".note-") }
+        try require(backups.count == 1, "expected one recovery file after the follow-up edit")
+        let recovered = try checkRead(vault.root.appendingPathComponent(backups[0]))
+        try require(recovered == external, "conflict lost the displaced external version")
+        print("PASS thought rewrite preserves both versions after follow-up \(followupEdit.rawValue)")
+        return
+    }
+    try await writer.setThought("Reflection", forCapture: id, inNoteAt: url, at: date)
+    try require(!FileManager.default.fileExists(atPath: replacement.path), "test did not make the external \(edit.rawValue)")
+    let saved = try checkRead(url)
+    let expected = CaptureFormat.settingThought("Reflection", forCapture: id, in: external, at: date, calendar: calendar)
+    try require(saved == expected, "thought save overwrote the external \(edit.rawValue)")
+    let names = try FileManager.default.contentsOfDirectory(atPath: vault.root.path)
+    try require(!names.contains { $0.hasPrefix(".note-") }, "thought save left a temporary file after retry")
+    print("PASS thought rewrite keeps an external \(edit.rawValue) made at installation")
 }
 
 private func checkThoughtFormatRegressions() async throws {

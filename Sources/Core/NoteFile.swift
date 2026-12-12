@@ -663,20 +663,52 @@ enum NoteFile {
                     let staged = openat(location.parentDescriptor, temporaryName,
                                         O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                     guard staged >= 0 else { throw posixError() }
-                    defer { _ = unlinkat(location.parentDescriptor, temporaryName, 0) }
                     try withLockedDescriptor(staged) {
+                        var discard: Int32? = staged
+                        defer {
+                            if let discard, (try? isCurrent(discard, at: temporary)) == true {
+                                _ = unlinkat(location.parentDescriptor, temporaryName, 0)
+                            }
+                            _ = fsync(location.parentDescriptor)
+                        }
                         _ = try validateManagedFile(staged)
                         try writeAll(rewritten, to: staged)
                         copyMetadata(from: descriptor, mode: originalMode, to: staged)
                         guard fsync(staged) == 0 else { throw posixError() }
-                        beforeWrite?(url)
-                        _ = try validateManagedFile(descriptor)
+                        _ = try validateManagedFile(descriptor, at: location)
                         guard try isCurrent(descriptor, at: location), try fingerprint(descriptor) == initial,
                               try isCurrent(staged, at: temporary) else { throw POSIXError(.EAGAIN) }
-                        guard renameat(location.parentDescriptor, temporaryName,
-                                       location.parentDescriptor, location.name) == 0 else { throw posixError() }
-                        _ = fsync(location.parentDescriptor)
+                        beforeWrite?(url)
+                        guard renameatx_np(location.parentDescriptor, temporaryName,
+                                           location.parentDescriptor, location.name, UInt32(RENAME_SWAP)) == 0 else {
+                            if errno == ENOENT { throw POSIXError(.EAGAIN) }
+                            throw posixError()
+                        }
+                        // The swap keeps the file that was actually at the path, even if
+                        // an editor replaced it after the final pre-install check.
+                        discard = nil
                         afterWrite?(url)
+                        do {
+                            guard try isCurrent(descriptor, at: temporary),
+                                  try validateManagedFile(descriptor).st_mode & 0o7777 == originalMode,
+                                  try readAll(descriptor) == original else { throw POSIXError(.EAGAIN) }
+                        } catch {
+                            // If another editor changed the staged file, keep both versions.
+                            // Check again after rollback in case that change raced the swap.
+                            guard (try? isCurrent(staged, at: location)) == true,
+                                  (try? readAll(staged)) == rewritten,
+                                  renameatx_np(location.parentDescriptor, temporaryName,
+                                               location.parentDescriptor, location.name, UInt32(RENAME_SWAP)) == 0,
+                                  (try? isCurrent(staged, at: temporary)) == true,
+                                  (try? readAll(staged)) == rewritten else {
+                                logger.error("Couldn't roll back note rewrite. Retained \(temporaryName, privacy: .public) beside \(url.path, privacy: .private)")
+                                throw POSIXError(.EBUSY)
+                            }
+                            discard = staged
+                            throw error
+                        }
+                        discard = descriptor
+                        guard try isCurrent(staged, at: location) else { throw POSIXError(.EAGAIN) }
                     }
                 }
                 return
