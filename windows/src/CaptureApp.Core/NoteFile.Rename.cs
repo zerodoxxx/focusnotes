@@ -168,11 +168,16 @@ public static partial class NoteFile
             return;
         }
         if (!OperatingSystem.IsWindows()) { File.Delete(path); return; }
+        DeleteByHandle(stream.SafeFileHandle);
+    }
+
+    private static void DeleteByHandle(SafeFileHandle handle)
+    {
         var disposition = Marshal.AllocHGlobal(1);
         try
         {
             Marshal.WriteByte(disposition, 1);
-            if (!RenameNative.SetInformation(stream.SafeFileHandle, 4, disposition, 1)) throw RenameError();
+            if (!RenameNative.SetInformation(handle, 4, disposition, 1)) throw RenameError();
         }
         finally { Marshal.FreeHGlobal(disposition); }
     }

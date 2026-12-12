@@ -123,6 +123,8 @@ public static partial class NoteFile
 
     // Test seams: replace/move used by ReplaceFile instead of the real calls, scoped to the calling flow.
     internal static readonly AsyncLocal<Action<string, string>?> ReplaceHook = new();
+    // Runs after validation, immediately before each backed replacement during a thought rewrite.
+    internal static readonly AsyncLocal<Action<string>?> BeforeThoughtReplaceHook = new();
     // Intercepts every NoteFile.Move call, so it sees state-file (DurableFile) moves as well as note moves.
     internal static readonly AsyncLocal<Action<string, string>?> MoveHook = new();
     // Test seam: replaces the note append's write (handle, offset, data), so a test can write some bytes and then fail.
@@ -432,7 +434,7 @@ public static partial class NoteFile
                         if (named is null || !initial.SameFile(named) || FileMetadata.Of(original) != initial)
                             throw new VaultFileException(VaultFileError.Changed);
                         // The rename-source handle permits replacement while denying writers.
-                    });
+                    }, replace: (temporary, path) => InstallThought(temporary, path, original, initial, bytes, updated));
                     afterWrite?.Invoke(target);
                     return;
                 }
@@ -444,7 +446,8 @@ public static partial class NoteFile
     public static void AtomicWrite(byte[] bytes, string root, string relativePath, bool overwrite = true) =>
         AtomicWrite(bytes, root, relativePath, overwrite, null);
 
-    private static void AtomicWrite(byte[] bytes, string root, string relativePath, bool overwrite, Action? beforeInstall)
+    private static void AtomicWrite(byte[] bytes, string root, string relativePath, bool overwrite, Action? beforeInstall,
+        Action<string, string>? replace = null)
     {
         var target = SafePath(root, relativePath, true);
         var existing = FileMetadata.At(target);
@@ -469,7 +472,12 @@ public static partial class NoteFile
             }
 
             current?.Validate();
-            if (overwrite && current is not null && UsesReplaceFile)
+            if (replace is not null && current is not null)
+            {
+                replaced = current;
+                replace(temporary, target);
+            }
+            else if (overwrite && current is not null && UsesReplaceFile)
             {
                 replaced = current;
                 ReplaceFile(temporary, target, current, ref targetLost);
@@ -489,6 +497,115 @@ public static partial class NoteFile
         {
             CleanupTemporary(temporary, target, replaced, targetLost);
         }
+    }
+
+    private static void InstallThought(string temporary, string target, FileStream original, FileMetadata initial,
+        byte[] before, byte[] after)
+    {
+        var staged = FileMetadata.At(temporary) ?? throw new VaultFileException(VaultFileError.Changed);
+        staged.Validate();
+        var displaced = RecoveryCopyPath(target);
+        var removedDisplaced = false;
+        try
+        {
+            ReplaceKeepingPrevious(temporary, target, displaced);
+            if (TargetIntact(displaced, initial) && MatchesContents(original, before))
+            {
+                removedDisplaced = DeleteRecoveryCopy(displaced, initial);
+                return;
+            }
+
+            // A second replacement keeps another external edit even if it races restoration.
+            // If the staged file has already been superseded, leave the live version where it is.
+            var external = FileMetadata.At(displaced) ?? throw new IOException("The displaced note could not be located.");
+            external.Validate();
+            using var installed = OpenRenameSource(target);
+            if (!FileMetadata.Of(installed).SameFile(staged) || !MatchesContents(installed, after))
+                throw new IOException("The note changed while saving the thought.");
+
+            var displacedDuringRestore = RecoveryCopyPath(target);
+            var removedDuringRestore = false;
+            try
+            {
+                ReplaceKeepingPrevious(displaced, target, displacedDuringRestore);
+                if (!TargetIntact(displacedDuringRestore, staged) || !MatchesContents(installed, after))
+                    throw new IOException("The note changed again while restoring the external edit.");
+                removedDuringRestore = DeleteRecoveryCopy(displacedDuringRestore, staged);
+            }
+            finally { if (!removedDuringRestore) ReportRecoveryCopy(displacedDuringRestore, target); }
+
+            // Reapply the thought to the restored version from a fresh snapshot.
+            throw new VaultFileException(VaultFileError.Changed);
+        }
+        finally { if (!removedDisplaced) ReportRecoveryCopy(displaced, target); }
+    }
+
+    private static string RecoveryCopyPath(string target) =>
+        Path.Combine(Path.GetDirectoryName(target)!, TempNames.RecoveredPrefix + Guid.NewGuid().ToString("N"));
+
+    private static void ReplaceKeepingPrevious(string source, string target, string backup)
+    {
+        BeforeThoughtReplaceHook.Value?.Invoke(target);
+        try { File.Replace(source, target, backup); }
+        catch (IOException)
+        {
+            // On a partial native replace, put the displaced file back only into a vacant path.
+            if (File.Exists(backup) && !File.Exists(target))
+            {
+                try
+                {
+                    var previous = FileMetadata.At(backup);
+                    previous?.Validate();
+                    if (previous is not null) File.Move(backup, target, false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Report($"Could not restore the note from {backup}: {error}");
+                }
+            }
+            throw;
+        }
+    }
+
+    private static bool MatchesContents(FileStream stream, byte[] expected)
+    {
+        if (stream.Length != expected.Length) return false;
+        stream.Position = 0;
+        Span<byte> buffer = stackalloc byte[8192];
+        for (var offset = 0; offset < expected.Length;)
+        {
+            var count = Math.Min(buffer.Length, expected.Length - offset);
+            stream.ReadExactly(buffer[..count]);
+            if (!buffer[..count].SequenceEqual(expected.AsSpan(offset, count))) return false;
+            offset += count;
+        }
+        return true;
+    }
+
+    private static bool DeleteRecoveryCopy(string path, FileMetadata expected)
+    {
+        try
+        {
+            if (!TargetIntact(path, expected)) return false;
+            if (OperatingSystem.IsWindows())
+            {
+                using var copy = OpenRenameSource(path);
+                if (!FileMetadata.Of(copy).SameFile(expected)) return false;
+                DeleteByHandle(copy.SafeFileHandle);
+            }
+            else { File.Delete(path); }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Report($"Could not remove the verified note backup at {path}: {error}");
+            return false;
+        }
+    }
+
+    private static void ReportRecoveryCopy(string path, string target)
+    {
+        if (File.Exists(path)) Report($"Kept a displaced version of {Path.GetFileName(target)} at {path}");
     }
 
     // A failed replace can remove the target, leaving the temporary as the only copy. Keep it under a

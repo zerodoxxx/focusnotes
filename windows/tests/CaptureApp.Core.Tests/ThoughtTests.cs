@@ -40,17 +40,54 @@ public sealed class ThoughtTests
         var blocked = false;
         try
         {
-            NoteFile.ReplaceHook.Value = (temporary, target) =>
+            NoteFile.BeforeThoughtReplaceHook.Value = target =>
             {
                 try { using var writer = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); }
                 catch (IOException) { blocked = true; }
-                File.Move(temporary, target, true);
             };
             e.Writer.SetThought("reflection", Id, path, CheckVault.Now);
         }
-        finally { NoteFile.ReplaceHook.Value = null; }
+        finally { NoteFile.BeforeThoughtReplaceHook.Value = null; }
         Assert.True(blocked);
         Assert.Contains("reflection", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RewritePreservesAnExternalReplacementAfterValidation(bool raceRestore)
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var path = e.Write("N.md", Body + "\n");
+        var edited = Body.Replace("Hello", "Edited externally", StringComparison.Ordinal) + "\n";
+        var external = e.Write("external.md", edited);
+        var revised = edited.Replace("Edited externally", "Edited again", StringComparison.Ordinal);
+        var replacements = 0;
+        try
+        {
+            var secondEdit = raceRestore ? e.Write("external-2.md", revised) : null;
+            NoteFile.BeforeThoughtReplaceHook.Value = target =>
+            {
+                if (++replacements == 1) File.Replace(external, target, null);
+                else if (replacements == 2 && secondEdit is not null) File.Replace(secondEdit, target, null);
+            };
+
+            if (raceRestore)
+            {
+                Assert.ThrowsAny<IOException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
+                var recovery = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
+                Assert.Equal(revised, File.ReadAllText(recovery));
+                Assert.Equal(edited, File.ReadAllText(path));
+            }
+            else
+            {
+                e.Writer.SetThought("reflection", Id, path, CheckVault.Now);
+                Assert.Equal(Set("reflection", edited), File.ReadAllText(path));
+                Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
+            }
+        }
+        finally { NoteFile.BeforeThoughtReplaceHook.Value = null; }
     }
 
     [Fact]
