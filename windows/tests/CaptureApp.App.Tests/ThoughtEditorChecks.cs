@@ -27,6 +27,7 @@ internal static class ThoughtEditorChecks
         NewerEditorWinsOverDelayedSearchRead(app, readFails: false);
         NewerEditorWinsOverDelayedSearchRead(app, readFails: true);
         DestinationDoesNotRetainScreenshot(app);
+        TerminationWaitsForSubmittedThought(app);
     }
 
     private static void SaveCompletionKeepsNewerText()
@@ -197,6 +198,25 @@ internal static class ThoughtEditorChecks
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             Assert.False(reference.TryGetTarget(out _));
             Assert.Equal(saved.Destination.Url, destination().GetAwaiter().GetResult());
+        });
+    }
+
+    private static void TerminationWaitsForSubmittedThought(Application app)
+    {
+        WithController(app, controller =>
+        {
+            var saved = controller.Pipeline.Commit(controller.Pipeline.PrepareText("capture", new()));
+            var destination = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            controller.PresentThought(saved.CaptureId, new("Source", null, "capture", null, ""), null, () => destination.Task);
+            var save = controller.SaveThoughtAsync(saved.CaptureId, "a submitted thought", -1);
+            var drain = controller.BeginTerminationDrain();
+            Complete(controller.Coordinator.BeginTermination());
+            Assert.False(drain.IsCompleted);
+
+            destination.SetResult(saved.Destination.Url);
+            Complete(drain);
+            Complete(save);
+            Assert.Contains("a submitted thought", File.ReadAllText(saved.Destination.Url));
         });
     }
 

@@ -6,6 +6,7 @@ import OverlayKit
 func checkThoughtComposer() async throws {
     try await checkThoughtReadScope()
     try await checkThoughtRenameDestination()
+    try await checkThoughtSaveDuringQuit()
     let a = UUID(), b = UUID()
     let noteA = URL(fileURLWithPath: "/vault/A.md"), noteB = URL(fileURLWithPath: "/vault/B.md")
     var writes: [(String, UUID, URL)] = []
@@ -171,6 +172,44 @@ func checkThoughtComposer() async throws {
           toasts.last?.title == ThoughtComposer.captureMissingMessage else {
         throw SelfTestFailure("Failed thought save after closing editor did not show a warning toast")
     }
+}
+
+@MainActor
+private func checkThoughtSaveDuringQuit() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("thought-quit-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"), stateDirectory: root.appendingPathComponent("State"), calendar: .current)
+    let controller = AppController(pipeline: pipeline, presentsUI: false)
+    let pending = PendingCapture(trigger: .selection, content: .text("captured"), source: CaptureSource(appName: "Check"), subtitle: "captured")
+    let prepared = try await pipeline.prepare(pending, intent: CaptureIntent(.title("Thought quit")))
+    let saved = try await pipeline.commit(prepared)
+    var release: CheckedContinuation<Void, Never>?
+    defer { release?.resume() }
+    var signalStarted: CheckedContinuation<Void, Never>?
+    _ = controller.thoughtComposerForChecks.begin(pending.id, savedThought: nil) {
+        await withCheckedContinuation {
+            release = $0
+            signalStarted?.resume()
+            signalStarted = nil
+        }
+        return saved.destination.url
+    }
+    var save: Task<Void, Never>?
+    await withCheckedContinuation { started in
+        signalStarted = started
+        save = controller.saveThought(pending.id, text: "submitted thought", editorInstance: 0)
+    }
+    controller.onThoughtDrainForChecks = {
+        release?.resume()
+        release = nil
+    }
+    let quit = controller.beginTermination()
+    _ = await quit.value
+    let contents = try String(contentsOf: saved.destination.url, encoding: .utf8)
+    release?.resume()
+    release = nil
+    await save?.value
+    guard contents.contains("submitted thought") else { throw SelfTestFailure("Shutdown did not wait for a submitted thought save") }
 }
 
 @MainActor

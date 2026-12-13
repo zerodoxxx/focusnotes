@@ -142,6 +142,7 @@ final class AppController: NSObject, NSMenuDelegate {
     private lazy var thoughts = ThoughtComposer { [pipeline] text, captureID, note in
         try await pipeline.setThought(text, forCapture: captureID, inNoteAt: note)
     }
+    private var pendingThoughtSaves: [UUID: Task<Void, Never>] = [:]
     private var inputCloseWaiters: [CheckedContinuation<Void, Never>] = []
     private var searchCloseWaiters: [CheckedContinuation<Void, Never>] = []
     let captures: CaptureCommitQueue
@@ -551,6 +552,7 @@ final class AppController: NSObject, NSMenuDelegate {
         let acquisition = acquisitionTask
         let actions = actionTail
         let startup = startupReplayTask
+        let thoughtSaves = Array(pendingThoughtSaves.values)
         semanticModels?.cancelDownload()
         let drain = Task { [self] in
             await pipeline.semantic.stop()
@@ -559,6 +561,8 @@ final class AppController: NSObject, NSMenuDelegate {
             await captures.waitForProcessing()
             await actions?.value
             await captures.drainForQuit()
+            onThoughtDrainForChecks?()
+            for save in thoughtSaves { await save.value }
         }
         let task = Task { [self] in
             let completed = await waitForShutdown(drain, until: deadline)
@@ -807,6 +811,8 @@ final class AppController: NSObject, NSMenuDelegate {
     func showToastForChecks(_ value: Toast) { showToast(value) }
     func hideToastForChecks() { toast.dismiss(expire: false) }
     var thoughtEditorForChecks: ThoughtEditorPanel { thoughtEditor }
+    var thoughtComposerForChecks: ThoughtComposer { thoughts }
+    var onThoughtDrainForChecks: (() -> Void)?
     var isPendingToastVisibleForChecks: Bool { pendingToastID != nil && toast.isVisible }
     var acquiredSelectionForChecks: PendingCapture?
 
@@ -1315,9 +1321,14 @@ final class AppController: NSObject, NSMenuDelegate {
 
     @discardableResult
     func saveThought(_ captureID: UUID, text: String, editorInstance: Int) -> Task<Void, Never> {
-        Task { [weak self] in
+        guard !isTerminating else { return Task {} }
+        let saveID = UUID()
+        let composer = thoughts
+        let task = Task { [weak self] in
+            let outcome = await composer.save(captureID, text: text)
             guard let self else { return }
-            let outcome = await thoughts.save(captureID, text: text)
+            defer { pendingThoughtSaves[saveID] = nil }
+            guard !isTerminating else { return }
             let showing = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance
             switch outcome {
             case .saved:
@@ -1329,6 +1340,8 @@ final class AppController: NSObject, NSMenuDelegate {
                 else { showThoughtWarning(message) }
             }
         }
+        pendingThoughtSaves[saveID] = task
+        return task
     }
 
     private func showThoughtWarning(_ message: String) {

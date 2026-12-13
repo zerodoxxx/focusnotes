@@ -13,6 +13,8 @@ internal sealed partial class AppController
 {
     private readonly ThoughtEditorPanel thoughtEditor = new();
     private ThoughtComposer thoughts = null!;
+    private readonly object thoughtSavesGate = new();
+    private readonly HashSet<Task> thoughtSaves = [];
     private int latestThoughtRequest;
     private (AppToast Toast, int? OpenRequest)? deferredThoughtWarning;
 
@@ -98,7 +100,7 @@ internal sealed partial class AppController
     private Func<Task<string>> SearchThoughtDestination(string notePath, Guid id) =>
         () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(notePath).Url);
 
-    private void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination, bool savedStateLoaded = false)
+    internal void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination, bool savedStateLoaded = false)
     {
         if (disposed || quitting || Coordinator.IsTerminating) { return; }
         // Preserve even when reopening the same capture: Present closes the previous panel after Begin.
@@ -107,7 +109,18 @@ internal sealed partial class AppController
         thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(id, text, thoughtEditor.InstanceId), text => thoughts.Close(id, text));
     }
 
-    internal async Task SaveThoughtAsync(Guid id, string text, int editorInstance)
+    internal Task SaveThoughtAsync(Guid id, string text, int editorInstance)
+    {
+        var task = SaveThoughtCoreAsync(id, text, editorInstance);
+        lock (thoughtSavesGate) { thoughtSaves.Add(task); }
+        _ = task.ContinueWith(completed =>
+        {
+            lock (thoughtSavesGate) { thoughtSaves.Remove(completed); }
+        }, TaskScheduler.Default);
+        return task;
+    }
+
+    private async Task SaveThoughtCoreAsync(Guid id, string text, int editorInstance)
     {
         var outcome = await thoughts.SaveAsync(id, text).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>

@@ -231,9 +231,19 @@ internal sealed partial class AppController : IDisposable
         if (!DismissEditorForQuit()) { return; }
         quitting = true;
         PrepareTermination();
-        try { await Coordinator.BeginTermination().ConfigureAwait(true); }
+        try { await BeginTerminationDrain().ConfigureAwait(true); }
         catch (Exception error) { log.Error($"Shutdown drain failed: {error.GetType().Name}"); }
         FinishQuit(restartForUpdate);
+    }
+
+    internal async Task BeginTerminationDrain()
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        Task[] saves;
+        lock (thoughtSavesGate) { saves = thoughtSaves.ToArray(); }
+        var thoughtDrain = ShutdownWait.WaitAsync(Task.WhenAll(saves), deadline);
+        await Task.WhenAll(Coordinator.BeginTermination(), thoughtDrain).ConfigureAwait(false);
+        if (!await thoughtDrain.ConfigureAwait(false)) { log.Error("Shutdown reached its deadline while saving thoughts."); }
     }
 
     private void PrepareTermination()
@@ -263,7 +273,7 @@ internal sealed partial class AppController : IDisposable
         if (quitting) { return; }
         quitting = true;
         PrepareTermination();
-        var drain = Coordinator.BeginTermination();
+        var drain = BeginTerminationDrain();
         UiWait.Pump(drain, TimeSpan.FromSeconds(5));
         ApplyReadyUpdate(restart: false, "Applying the update at sign-out failed");
     }
