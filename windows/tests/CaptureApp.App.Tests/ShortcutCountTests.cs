@@ -23,7 +23,7 @@ public sealed class ShortcutCountTests
         Directory.CreateDirectory(directory);
         try
         {
-            var controller = new AppController(app, directory, firstRun: false);
+            using var controller = new AppController(app, directory, firstRun: false);
             controller.Setup.Mark(SetupStepId.Disclosure, SetupStatus.Passed);
             // Seven was the old hard-coded table size: turning off seven actions must leave the rest on.
             controller.Settings.DisabledShortcuts = Enum.GetValues<HotkeyAction>().Take(7)

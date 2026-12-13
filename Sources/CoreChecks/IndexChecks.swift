@@ -220,6 +220,27 @@ func checkSearchIndex() async throws {
         let stats = try await migrated.sync()
         try require(stats.added == 6, "unknown schema versions should cause a rebuild")
     }
+    let upgradeID = "00000000-0000-4000-8000-000000000001"
+    let thoughtMarker = "<!-- thought:\(upgradeID) at=2026-10-13T14:30:42+05:30 -->"
+    try checkWrite("# Upgrade\n\n### Unknown source\n<!-- capture:\(upgradeID) at=2026-10-13T14:30:42+05:30 app=\"\" -->\n\nupgradecandidate\n\n\(thoughtMarker)\n**My thought**\n\nupgrade thought\n", to: vault.root.appendingPathComponent("Upgrade.md"))
+    do {
+        let previous = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: calendar)
+        _ = try await previous.sync()
+    }
+    var upgradeDatabase: OpaquePointer?
+    try require(sqlite3_open(databaseURL.path, &upgradeDatabase) == SQLITE_OK, "could not open upgrade fixture cache")
+    let staleBody = "UPDATE blocks SET body = body || char(10) || '\(thoughtMarker)' || char(10) || '**My thought**' || char(10) || 'upgrade thought' WHERE capture_id = '\(upgradeID)'"
+    let updated = sqlite3_exec(upgradeDatabase, staleBody, nil, nil, nil)
+    let changed = sqlite3_changes(upgradeDatabase)
+    sqlite3_close(upgradeDatabase)
+    try require(updated == SQLITE_OK && changed == 1, "could not seed stale version 4 capture body")
+    try setIndexVersion(databaseURL, version: 4)
+    do {
+        let upgraded = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: calendar)
+        let stats = try await upgraded.sync()
+        let hits = try await upgraded.search("upgradecandidate")
+        try require(stats.added == 7 && hits.count == 1 && hits[0].body == "upgradecandidate", "version 4 caches should rebuild unchanged notes and remove thoughts from capture bodies")
+    }
     try await checkIndexRankingAndSharedAssets()
     try await checkOCRFingerprintRace()
     try await checkOCRFingerprintRaceWithMixedCaseRecheck()
