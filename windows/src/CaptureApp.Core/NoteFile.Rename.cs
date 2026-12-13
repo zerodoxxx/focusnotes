@@ -227,7 +227,14 @@ public static partial class NoteFile
     {
         if (!OperatingSystem.IsWindows()) { return OpenExclusive(path, FileMode.Open, FileAccess.Read); }
         var handle = RenameNative.CreateFile(FileMetadata.ExtendedPath(path), 0x80010000, 5, 0, 3, 0x00200000, 0);
-        if (handle.IsInvalid) { handle.Dispose(); throw RenameError(); }
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            var message = new Win32Exception(error).Message;
+            if (error == 2) { throw new FileNotFoundException(message, path); }
+            throw new IOException(message);
+        }
         return new FileStream(handle, FileAccess.Read);
     }
 
