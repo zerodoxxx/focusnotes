@@ -301,7 +301,13 @@ public enum CaptureFormat {
         return nil
     }
 
+    enum ThoughtFormatError: Error { case unclosedCaptureFence }
+
     public static func settingThought(_ text: String?, forCapture id: UUID, in contents: String, at date: Date, calendar: Calendar) -> String? {
+        try? checkedSettingThought(text, forCapture: id, in: contents, at: date, calendar: calendar)
+    }
+
+    static func checkedSettingThought(_ text: String?, forCapture id: UUID, in contents: String, at date: Date, calendar: Calendar) throws -> String? {
         // Probe lines drop one trailing CR so CRLF notes match the parser; splicing uses the raw lines.
         let raw = contents.components(separatedBy: "\n")
         let lines = raw.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
@@ -326,6 +332,11 @@ public enum CaptureFormat {
         var bodyEnd = existing ?? contentEnd
         while bodyEnd > marker + 1 && lines[bodyEnd - 1].trimmingCharacters(in: .whitespaces).isEmpty {
             bodyEnd -= 1
+        }
+        if cleaned != nil {
+            var fence = FenceState()
+            for line in lines[(marker + 1)..<bodyEnd] { _ = fence.isVisible(line) }
+            guard fence.openFence == nil else { throw ThoughtFormatError.unclosedCaptureFence }
         }
         // Edit between line endings, leaving the original suffix untouched.
         func endOffset(_ index: Int) -> Int {

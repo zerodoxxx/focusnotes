@@ -246,6 +246,12 @@ public static class CaptureFormat
 
     public static string? SettingThought(string? text, Guid captureId, string contents, DateTimeOffset at, TimeZoneInfo timeZone)
     {
+        try { return SettingThoughtChecked(text, captureId, contents, at, timeZone); }
+        catch (InvalidDataException) { return null; }
+    }
+
+    internal static string? SettingThoughtChecked(string? text, Guid captureId, string contents, DateTimeOffset at, TimeZoneInfo timeZone)
+    {
         // Probe lines drop one trailing CR so CRLF notes match the parser; splicing uses the raw lines.
         var raw = contents.Split('\n');
         var lines = raw.Select(line => line.EndsWith('\r') ? line[..^1] : line).ToArray();
@@ -273,6 +279,12 @@ public static class CaptureFormat
         if (cleaned is null && existing is null) return contents;
         var bodyEnd = existing ?? contentEnd;
         while (bodyEnd > marker + 1 && Blank(lines[bodyEnd - 1])) bodyEnd--;
+        if (cleaned is not null)
+        {
+            var fence = new FenceState();
+            for (var index = marker + 1; index < bodyEnd; index++) fence.Advance(lines[index]);
+            if (fence.OpenFence is not null) throw new InvalidDataException("Capture contains an unclosed code fence.");
+        }
         int StartOffset(int index) => raw.Take(index).Sum(line => line.Length + 1);
         int EndOffset(int index) => StartOffset(index) - 1 - (raw[index - 1].EndsWith('\r') ? 1 : 0);
         var newline = raw[marker].EndsWith('\r') ? "\r\n" : "\n";

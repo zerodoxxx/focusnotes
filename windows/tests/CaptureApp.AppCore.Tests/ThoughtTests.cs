@@ -258,7 +258,9 @@ public sealed class ThoughtTests
         Assert.Null(await pipeline.SavedThoughtAsync(saved.CaptureId, saved.Destination.Url));
         Assert.DoesNotContain("<!-- thought:", File.ReadAllText(saved.Destination.Url));
         Assert.Empty(pipeline.Index.Search("thoughtuniqueneedle"));
-        await Assert.ThrowsAsync<FileNotFoundException>(() => pipeline.SavedThoughtAsync(saved.CaptureId, Path.Combine(pipeline.Vault.Root, "missing.md")));
+        var missing = Path.Combine(pipeline.Vault.Root, "missing.md");
+        Assert.Null(await pipeline.SavedThoughtAsync(saved.CaptureId, missing));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => pipeline.SavedThoughtAsync(Guid.NewGuid(), missing));
     }
 
     [Fact]
@@ -353,6 +355,31 @@ public sealed class ThoughtTests
         Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(id, "saved"));
         composer.Close(id, "saved");
         Assert.Equal("external", composer.Begin(id, "external", () => Task.FromResult("a.md"), savedStateLoaded: true));
+    }
+
+    [Fact]
+    public async Task LaterDraftMatchingEarlierQueuedSaveIsPreserved()
+    {
+        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? persisted = null;
+        var composer = new ThoughtComposer(async (text, _, _) =>
+        {
+            if (text == "older") await finishFirst.Task;
+            persisted = text;
+        });
+        var capture = Guid.NewGuid();
+        composer.Begin(capture, null, () => Task.FromResult("a.md"));
+        var firstSave = composer.SaveAsync(capture, "older");
+        composer.Close(capture, "older");
+        composer.Begin(capture, null, () => Task.FromResult("a.md"));
+        var secondSave = composer.SaveAsync(capture, "newer");
+        composer.Close(capture, "older");
+
+        finishFirst.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await secondSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal("newer", persisted);
+        Assert.Equal("older", composer.Begin(capture, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
     }
 
     [Fact]

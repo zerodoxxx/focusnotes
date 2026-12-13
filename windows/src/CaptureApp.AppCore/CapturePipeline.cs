@@ -103,10 +103,16 @@ public sealed class CapturePipeline : IDisposable
 
     public Task<string?> SavedThoughtAsync(Guid captureId, string notePath) => Task.Run(() =>
     {
-        var bytes = Vault.FileSnapshotForNoteId(Vault.NoteId(notePath))?.Contents ?? throw new FileNotFoundException(notePath);
+        string? current = null;
+        try { current = Index.Capture(captureId)?.NotePath; }
+        catch (Exception error) { logger.Error($"Thought destination index lookup failed: {error}"); }
+        var destination = current is null ? notePath : Vault.NoteLocation(current).Url;
+        var bytes = Vault.FileSnapshotForNoteId(Vault.NoteId(destination))?.Contents ?? throw new FileNotFoundException(destination);
         var contents = new System.Text.UTF8Encoding(false, true).GetString(bytes);
-        var parsed = NoteParser.Parse(contents, notePath, "", TimeZone);
-        return parsed.Blocks.FirstOrDefault(block => block.CaptureId == captureId)?.Thought;
+        var parsed = NoteParser.Parse(contents, destination, "", TimeZone);
+        var block = parsed.Blocks.FirstOrDefault(block => block.CaptureId == captureId)
+            ?? throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
+        return block.Thought;
     });
 
     public CaptureJob PrepareText(string text, CaptureSource source, string? noteTitle = null, string? noteDraft = null,

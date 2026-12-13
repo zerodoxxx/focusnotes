@@ -13,6 +13,23 @@ public sealed class ThoughtTests
         CaptureFormat.SettingThought(text, id ?? Id, contents, CheckVault.Now, CheckVault.Zone);
 
     [Theory]
+    [InlineData("```")]
+    [InlineData("~~~")]
+    public void WriterRejectsThoughtInsideOpenCaptureFence(string fence)
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var contents = Body + "\n" + fence + "\ncode\n";
+        var path = e.Write("N.md", contents);
+        var before = File.ReadAllBytes(path);
+
+        Assert.Throws<InvalidDataException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Null(Set("reflection", contents));
+        Assert.Equal(contents, Set(null, contents));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void MarkerExamplesRemainCaptureText(bool fenced)

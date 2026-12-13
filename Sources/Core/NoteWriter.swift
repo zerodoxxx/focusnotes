@@ -85,8 +85,8 @@ public actor NoteWriter {
         let location = try vault.managedLocation(of: url)
         try NoteFile.rewrite(root: location.anchor, relativePath: location.relativePath, at: location.url,
                              beforeWrite: beforeAppend, afterWrite: afterAppend) { contents in
-            guard let updated = CaptureFormat.settingThought(text, forCapture: id, in: contents,
-                                                              at: date, calendar: calendar) else {
+            guard let updated = try CaptureFormat.checkedSettingThought(text, forCapture: id, in: contents,
+                                                                         at: date, calendar: calendar) else {
                 throw ThoughtWriteError.captureNotFound
             }
             return updated

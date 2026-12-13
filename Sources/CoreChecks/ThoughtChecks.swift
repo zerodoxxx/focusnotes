@@ -78,6 +78,27 @@ func checkThoughts() async throws {
     let url = root.appendingPathComponent("Thought.md")
     try checkWrite(middle, to: url)
     let writer = NoteWriter(vault: vault, calendar: calendar)
+    for fence in ["```", "~~~"] {
+        let fenced = marker + "\n\nexample\n" + fence + "\ncode\n"
+        try checkWrite(fenced, to: url)
+        let original = try Data(contentsOf: url)
+        try require(set("reflection", fenced) == nil, "unsafe thought format must not be returned")
+        var rejected = false
+        do {
+            try await writer.setThought("reflection", forCapture: id, inNoteAt: url, at: date)
+        } catch ThoughtWriteError.captureNotFound {
+            throw CheckFailure.failed("open-fence capture was reported missing")
+        } catch {
+            rejected = true
+        }
+        try require(rejected, "thought save inside an open \(fence) fence must fail")
+        let rejectedContents = try Data(contentsOf: url)
+        try require(rejectedContents == original, "failed thought save changed capture bytes")
+        try await writer.setThought(nil, forCapture: id, inNoteAt: url, at: date)
+        let clearedContents = try Data(contentsOf: url)
+        try require(clearedContents == original, "empty thought changed capture bytes")
+    }
+    try checkWrite(middle, to: url)
     try await writer.setThought(text, forCapture: id, inNoteAt: url, at: date)
     let written = try checkRead(url)
     try exact(written, inserted, "10 writer contents")

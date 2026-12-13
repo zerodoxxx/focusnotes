@@ -58,10 +58,12 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
             await write(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
             lock (gate)
             {
-                if (drafts.TryGetValue(captureId, out var draft) && draft == text) drafts.Remove(captureId);
                 if (string.IsNullOrWhiteSpace(text)) saved.Remove(captureId); else saved[captureId] = text;
                 if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                {
+                    if (drafts.TryGetValue(captureId, out var draft) && draft == text) drafts.Remove(captureId);
                     saveTails.Remove(captureId);
+                }
             }
             return new ThoughtSaveOutcome.Saved();
         }

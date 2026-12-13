@@ -93,7 +93,7 @@ public sealed class NoteWriter(Vault vault, TimeZoneInfo timeZone, TimeProvider?
         {
             var location = vault.ManagedLocation(note);
             NoteFile.Rewrite(location.Root, location.RelativePath, beforeAppend, afterAppend, contents =>
-                CaptureFormat.SettingThought(text, captureId, contents, at, timeZone)
+                CaptureFormat.SettingThoughtChecked(text, captureId, contents, at, timeZone)
                 ?? throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound));
         }
     }
