@@ -62,6 +62,7 @@ internal sealed class ForegroundTracker : IDisposable
     public void Dispose()
     {
         if (hook != 0) { _ = UnhookWinEvent(hook); }
+        GC.KeepAlive(callback);
     }
 
     private delegate void WinEventCallback(nint hook, uint eventType, nint window, int objectId, int childId, uint thread, uint time);
