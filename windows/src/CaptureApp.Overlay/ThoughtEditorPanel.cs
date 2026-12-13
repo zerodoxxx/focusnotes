@@ -13,7 +13,7 @@ internal sealed class ThoughtEditorView : OverlaySurface
     private readonly TextBlock thoughtLabel = Ui.Text("My thought", "Title");
     private readonly Image image = new() { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly KeycapView saveHint = new("Ctrl+S", "Save"), closeHint = new("Esc", "Close");
-    private double excerptHeight;
+    private double excerptHeight, imageWidth = ContentWidth;
     internal TextBox Editor { get; } = new()
     {
         AcceptsReturn = true, AcceptsTab = true, TextWrapping = TextWrapping.Wrap,
@@ -64,7 +64,14 @@ internal sealed class ThoughtEditorView : OverlaySurface
     {
         image.Source = value;
         image.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible;
-        excerptHeight = value is null ? 0 : value.Width > 0 ? Math.Min(ImageMaxHeight, Math.Ceiling(ContentWidth * value.Height / value.Width)) : ImageMaxHeight;
+        imageWidth = ContentWidth;
+        excerptHeight = value is null ? 0 : ImageMaxHeight;
+        if (value is not null && value.Width > 0 && value.Height > 0)
+        {
+            var scale = Math.Min(ContentWidth / value.Width, ImageMaxHeight / value.Height);
+            imageWidth = value.Width * scale;
+            excerptHeight = value.Height * scale;
+        }
         Layout();
     }
     internal void SaveFailed(string message)
@@ -79,7 +86,7 @@ internal sealed class ThoughtEditorView : OverlaySurface
         var y = 40.0;
         if (detail.Visibility == Visibility.Visible) { Ui.Place(Body, detail, inset, y, ContentWidth, 18); y += 24; }
         if (excerpt.Visibility == Visibility.Visible) Ui.Place(Body, excerpt, inset, y, ContentWidth, excerptHeight);
-        else if (image.Visibility == Visibility.Visible) Ui.Place(Body, image, inset, y, ContentWidth, excerptHeight);
+        else if (image.Visibility == Visibility.Visible) Ui.Place(Body, image, inset, y, imageWidth, excerptHeight);
         y += excerptHeight + 14;
         Ui.Place(Body, thoughtLabel, inset, y, ContentWidth, 22); y += 26;
         Ui.Place(Body, Editor, inset, y, ContentWidth, EditorHeight); y += EditorHeight + 10;
