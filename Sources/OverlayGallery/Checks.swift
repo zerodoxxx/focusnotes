@@ -1193,7 +1193,13 @@ private func checkPanelMoving() async throws {
     NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: panel)
     try await settle()
     try require(editor.isVisible, "A screen change must not dismiss the movable note panel")
-    panel.setFrameOrigin(NSPoint(x: visible.maxX - 10, y: visible.minY - 60))
+    // Keep most of the panel on its original screen when displays are adjacent.
+    let note = OverlayPreview.noteFrame(in: panel)
+    panel.setFrameOrigin(NSPoint(x: visible.maxX - note.width * 0.8 - (note.minX - panel.frame.minX),
+                                 y: visible.minY - note.height * 0.2 - (note.minY - panel.frame.minY)))
+    let overflowing = OverlayPreview.noteFrame(in: panel)
+    try require(overflowing.maxX > visible.maxX && overflowing.minY < visible.minY,
+                "The note must overflow the right and bottom screen edges before reclamping")
     NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
     try await settle()
     try require(editor.isVisible && visible.insetBy(dx: -0.01, dy: -0.01).contains(OverlayPreview.noteFrame(in: panel)),
