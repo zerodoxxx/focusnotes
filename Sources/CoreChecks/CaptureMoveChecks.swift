@@ -51,6 +51,46 @@ func checkCaptureMoves() async throws {
     await writer.setBeforeCaptureMoveRemoval(nil)
     try verify(try checkRead(duplicateSource.url).contains("duplicate race body"), "identical destination replacement retains source")
 
+    // Replacing the destination after validation must leave a discoverable recovery copy.
+    for identical in [false, true] {
+        let source = note(identical ? "Cleanup duplicate source" : "Cleanup source")
+        let target = note(identical ? "Cleanup duplicate target" : "Cleanup target")
+        let id = UUID()
+        let body = identical ? "cleanup duplicate body" : "cleanup body"
+        let reached = base.appendingPathComponent(identical ? "cleanup-duplicate-reached" : "cleanup-reached")
+        try await save(id, body, to: source)
+        try checkWrite("# Cleanup target\n", to: target.url)
+        let old = try Data(contentsOf: target.url)
+        if identical { try await save(id, body, to: target) }
+        await writer.setBeforeCaptureMoveCleanup { url in
+            do {
+                try old.write(to: url, options: .atomic)
+                try Data("reached".utf8).write(to: reached)
+            } catch {}
+        }
+        var message = ""
+        do {
+            _ = try await service.moveCapture(id: id, from: source, to: target)
+            throw CheckFailure.failed("destination replacement during cleanup must fail")
+        } catch {
+            if error is CheckFailure { throw error }
+            message = error.localizedDescription
+        }
+        await writer.setBeforeCaptureMoveCleanup(nil)
+        try verify(FileManager.default.fileExists(atPath: reached.path), "cleanup replacement was performed")
+        try verify(try Data(contentsOf: target.url) == old, "cleanup preserves replacement destination")
+        let sourceStillHasBody = (try? checkRead(source.url).contains(body)) == true
+        let recoveryFiles = try FileManager.default.contentsOfDirectory(at: source.url.deletingLastPathComponent(),
+                                                                      includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".note-") && $0.lastPathComponent.hasSuffix(".pending") }
+        let recovery = recoveryFiles.first { (try? String(contentsOf: $0, encoding: .utf8).contains(body)) == true }
+        try verify(sourceStillHasBody || recovery != nil, "cleanup keeps the original capture recoverable")
+        if !sourceStillHasBody, let recovery {
+            try verify(message.contains(recovery.path) || message.contains(recovery.lastPathComponent),
+                       "cleanup error identifies the retained recovery file")
+        }
+    }
+
     let metadataSource = note("Metadata source"), metadataTarget = note("Metadata target")
     let metadataID = UUID()
     try await save(metadataID, "metadata body", to: metadataSource)
@@ -284,6 +324,44 @@ func checkCaptureMoves() async throws {
     await writer.setBeforeCaptureMoveRemoval(nil)
     try verify(try checkRead(editTarget.url).contains("edited meanwhile"), "rollback keeps intervening destination edit")
     try verify(try Data(contentsOf: editSource.url) == editSourceBytes, "rollback after destination edit retains source")
+
+    // A writer can change the destination after the rollback identity check.
+    for created in [false, true] {
+        let source = note(created ? "Rollback replacement source" : "Rollback append source")
+        let target = note(created ? "Rollback replacement target" : "Rollback append target")
+        let id = UUID()
+        let body = created ? "replacement rollback body" : "append rollback body"
+        let external = created ? "replacement from editor\n" : "external rollback append\n"
+        let reached = base.appendingPathComponent(created ? "rollback-replace-reached" : "rollback-append-reached")
+        try await save(id, body, to: source)
+        if !created { try checkWrite("# Existing target\n", to: target.url) }
+        await writer.setBeforeCaptureMoveRemoval { _ in throw CocoaError(.fileWriteNoPermission) }
+        await writer.setBeforeCaptureMoveRollback { url in
+            do {
+                if created {
+                    try Data(external.utf8).write(to: url, options: .atomic)
+                } else {
+                    let handle = try FileHandle(forWritingTo: url)
+                    defer { try? handle.close() }
+                    _ = try handle.seekToEnd()
+                    try handle.write(contentsOf: Data(external.utf8))
+                }
+                try Data("reached".utf8).write(to: reached)
+            } catch {}
+        }
+        do {
+            _ = try await service.moveCapture(id: id, from: source, to: target)
+            throw CheckFailure.failed("rollback race must fail")
+        } catch {
+            if error is CheckFailure { throw error }
+            try verify(error.localizedDescription.contains("Check both notes"), "rollback race reports partial outcome")
+        }
+        await writer.setBeforeCaptureMoveRemoval(nil)
+        await writer.setBeforeCaptureMoveRollback(nil)
+        try verify(FileManager.default.fileExists(atPath: reached.path), "rollback race edit was performed")
+        try verify(try checkRead(target.url).contains(external), "rollback preserves concurrent destination content")
+        try verify(try checkRead(source.url).contains(body), "rollback race retains original capture")
+    }
 
     // Rollback restores the destination's exact bytes, or removes a note the move created.
     let exactSource = note("Exact source"), exactTarget = note("Exact target"), createdTarget = note("Created target")

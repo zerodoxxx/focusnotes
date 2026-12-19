@@ -92,6 +92,18 @@ public actor NoteWriter {
     private var beforeMoveRemoval: (@Sendable (URL) throws -> Void)?
     private var beforeMoveSwap: (@Sendable (URL) throws -> Void)?
     private var beforeMoveReceipt: (@Sendable (URL) -> Void)?
+    private var beforeMoveCleanup: (@Sendable (URL) -> Void)?
+    private var beforeMoveRollback: (@Sendable (URL) -> Void)?
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveCleanup(_ hook: (@Sendable (URL) -> Void)?) {
+        beforeMoveCleanup = hook
+    }
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveRollback(_ hook: (@Sendable (URL) -> Void)?) {
+        beforeMoveRollback = hook
+    }
 
     @_spi(Checks)
     public func setBeforeCaptureMoveReceipt(_ hook: (@Sendable (URL) -> Void)?) {
@@ -158,6 +170,7 @@ public actor NoteWriter {
                 throw CaptureMoveError.conflict(noteTitle: destination.title)
             }
         } catch {
+            if error is NoteFile.MoveAppendIncomplete { throw PartialMoveFailure() }
             if appended != nil { throw PartialMoveFailure() }
             if let failure = error as? CaptureMoveError { throw failure }
             throw CaptureMoveError.writeFailed(noteTitle: destination.title)
@@ -165,37 +178,66 @@ public actor NoteWriter {
         do {
             try beforeMoveRemoval?(source.url)
             let swapHook = beforeMoveSwap
+            let cleanupHook = beforeMoveCleanup
             try NoteFile.replaceContents(block.remainder, matching: snapshot,
                                          in: sourceLocation.anchor, relativePath: sourceLocation.relativePath,
                                          beforeSwap: swapHook.map { hook in { try hook(source.url) } },
-                                         afterSwap: {
+                                         beforeCleanup: { cleanupHook?(destination.url) },
+                                         confirmDestination: {
                 let current = try NoteFile.moveSnapshot(in: target.anchor, relativePath: target.relativePath)
                 guard current.fingerprint == targetSnapshot.fingerprint, current.contents == targetSnapshot.contents else {
                     throw POSIXError(.EAGAIN)
                 }
             })
             if lastSelection?.id == id { lastSelection = (id, movedBody) }
-        } catch is NoteFile.MoveRecoveryRequired {
-            throw PartialMoveFailure()
+        } catch let recovery as NoteFile.MoveRecoveryRequired {
+            throw PartialMoveFailure(recovery, beside: sourceLocation.url)
         } catch {
             let failure: CaptureMoveError
             if let posix = error as? POSIXError, (posix.code == .EAGAIN || posix.code == .ENOENT) {
                 failure = .sourceChanged(noteTitle: source.title)
             } else { failure = .writeFailed(noteTitle: source.title) }
             if let appended {
-                // Only our exact bytes are undone; a destination edited since our append is left alone.
+                let rollbackHook = beforeMoveRollback
                 do {
-                    guard try NoteFile.removeAppended(appended, in: target.anchor, relativePath: target.relativePath) else {
+                    guard try NoteFile.removeAppended(appended, in: target.anchor, relativePath: target.relativePath,
+                                                      beforeIsolation: { rollbackHook?(destination.url) }) else {
                         throw PartialMoveFailure()
                     }
+                } catch let recovery as NoteFile.MoveRecoveryRequired {
+                    throw PartialMoveFailure(recovery, beside: target.url)
                 } catch { throw PartialMoveFailure() }
             }
             throw failure
         }
     }
 
-    private struct PartialMoveFailure: LocalizedError {
-        var errorDescription: String? { "The move could not be completed safely. Check both notes for copies." }
+    private struct PartialMoveFailure: LocalizedError, CustomNSError {
+        let recoveryURL: URL?
+        let recoveryFailed: Bool
+
+        init() {
+            recoveryURL = nil
+            recoveryFailed = false
+        }
+
+        init(_ recovery: NoteFile.MoveRecoveryRequired, beside note: URL) {
+            recoveryURL = recovery.name.map { note.deletingLastPathComponent().appendingPathComponent($0) }
+            recoveryFailed = recovery.name == nil
+        }
+
+        var errorDescription: String? {
+            let message = "The move could not be completed safely. Check both notes for copies."
+            if let recoveryURL { return message + " Recovery file: " + recoveryURL.path }
+            if recoveryFailed { return message + " The recovery file could not be saved." }
+            return message
+        }
+
+        var errorUserInfo: [String: Any] {
+            var info: [String: Any] = [NSLocalizedDescriptionKey: errorDescription ?? "Move failed"]
+            if let recoveryURL { info[NSURLErrorKey] = recoveryURL }
+            return info
+        }
     }
 
     private static func comparable(_ text: String) -> String {

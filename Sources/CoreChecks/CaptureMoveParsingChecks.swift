@@ -94,6 +94,24 @@ func checkCaptureMoveParsing() async throws {
     try verify(try checkRead(ambiguous.url) == changed && !FileManager.default.fileExists(atPath: ambiguousTarget.url.path),
                "ambiguous move preserves both notes")
 
+    for (suffix, heading, nextMarker) in [
+        ("capture", "### Final step", checkCaptureMarker(UUID()) + " -->"),
+        ("subheading", "## Final step", "<!-- subheading:\(UUID().uuidString.lowercased()) -->")
+    ] {
+        let source = note("Edited heading \(suffix)"), target = note("Edited heading target \(suffix)")
+        let id = UUID()
+        try await save(id, "before\n\(heading)", to: source)
+        let edited = try checkRead(source.url).replacingOccurrences(of: "before", with: "edited")
+            .trimmingCharacters(in: .newlines) + "\n\(nextMarker)\nfollowing\n"
+        try checkWrite(edited, to: source.url)
+        do {
+            _ = try await service.moveCapture(id: id, from: source, to: target)
+            throw CheckFailure.failed("edited heading before \(suffix) marker was split")
+        } catch is CaptureMoveError {}
+        try verify(try checkRead(source.url) == edited && !FileManager.default.fileExists(atPath: target.url.path),
+                   "ambiguous heading before \(suffix) marker preserves both notes")
+    }
+
     let privateNote = note("Private heading"), privateTarget = note("Private target")
     let privateID = UUID()
     try await save(privateID, "body", to: privateNote)
@@ -118,5 +136,13 @@ func checkCaptureMoveParsing() async throws {
     _ = try await service.moveCapture(id: codeID, from: code, to: codeTarget)
     let codeText = try checkRead(codeTarget.url)
     try verify(codeText.contains("`![x](assets/x.png)`") && codeText.contains("```md\n![y](assets/y.png)\n```") && codeText.contains("![real](../assets/r.png)"), "only real image links are rewritten")
+
+    let multiline = note("Multiline code"), multilineTarget = note("Sessions/Multiline code")
+    let multilineID = UUID()
+    try await save(multilineID, "Example `first line\n![example](assets/example.png)` and ![real](assets/real.png)", to: multiline)
+    _ = try await service.moveCapture(id: multilineID, from: multiline, to: multilineTarget)
+    let multilineText = try checkRead(multilineTarget.url)
+    try verify(multilineText.contains("`first line\n![example](assets/example.png)`") &&
+               multilineText.contains("![real](../assets/real.png)"), "multiline inline code keeps literal images")
     print("Capture move parsing checks passed.")
 }

@@ -35,11 +35,9 @@ struct CaptureMoveBlock {
         var end = lines.count
         for index in scanStart..<lines.count where visible.contains(index) {
             if marker(lines[index]) { end = index; break }
-            guard let level = headingLevel(lines[index]) else { continue }
-            let structural = index + 1 < lines.count &&
-                ((level == 3 && lines[index + 1].hasPrefix(CaptureFormat.markerPrefix)) ||
-                 (level == 2 && lines[index + 1].hasPrefix("<!-- subheading:")))
-            guard known || structural else { return nil }
+            guard headingLevel(lines[index]) != nil else { continue }
+            // Even a heading followed by a marker may be the end of an edited selection.
+            guard known else { return nil }
             end = index
             break
         }
@@ -85,17 +83,18 @@ struct CaptureMoveBlock {
             let prefix = text[..<originalOpening.lowerBound]
             let lineNumber = prefix.filter { $0 == "\n" }.count
             guard visibleLines.contains(lineNumber) else { continue }
-            let linePrefix = prefix.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
             var openTicks = 0
-            var i = linePrefix.startIndex
-            while i < linePrefix.endIndex {
-                if linePrefix[i] == "`" {
-                    var end = i
-                    while end < linePrefix.endIndex && linePrefix[end] == "`" { end = linePrefix.index(after: end) }
-                    let count = linePrefix.distance(from: i, to: end)
-                    if openTicks == 0 { openTicks = count } else if openTicks == count { openTicks = 0 }
-                    i = end
-                } else { i = linePrefix.index(after: i) }
+            for (number, line) in prefix.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where visibleLines.contains(number) {
+                var i = line.startIndex
+                while i < line.endIndex {
+                    if line[i] == "`" {
+                        var end = i
+                        while end < line.endIndex && line[end] == "`" { end = line.index(after: end) }
+                        let count = line.distance(from: i, to: end)
+                        if openTicks == 0 { openTicks = count } else if openTicks == count { openTicks = 0 }
+                        i = end
+                    } else { i = line.index(after: i) }
+                }
             }
             guard openTicks == 0, let opening = Range(match.range, in: result) else { continue }
             let start = opening.upperBound

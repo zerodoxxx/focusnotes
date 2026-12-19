@@ -1582,6 +1582,17 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 showToast(Toast(style: .success, title: title, duration: 1.6))
             } catch {
                 logger.error("Move capture failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+                if let recovery = (error as NSError).userInfo[NSURLErrorKey] as? URL,
+                   recovery.isFileURL, recovery.lastPathComponent.hasPrefix(".note-"),
+                   recovery.lastPathComponent.hasSuffix(".pending") {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn't move capture"
+                    alert.informativeText = "A recovery copy is available at:\n\(recovery.path)\nCheck both notes for copies."
+                    alert.addButton(withTitle: "Reveal in Finder")
+                    alert.addButton(withTitle: "Close")
+                    if alert.runModal() == .alertFirstButtonReturn { revealNote(recovery) }
+                    return
+                }
                 showToast(Toast(style: .warning, title: "Couldn't move capture",
                                 subtitle: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
             }

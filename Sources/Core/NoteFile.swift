@@ -514,7 +514,10 @@ enum NoteFile {
         let fingerprint: Fingerprint
     }
 
-    struct MoveRecoveryRequired: Error {}
+    struct MoveRecoveryRequired: Error {
+        let name: String?
+    }
+    struct MoveAppendIncomplete: Error {}
 
     static func moveSnapshot(in root: VaultDirectoryAnchor, relativePath: String) throws -> MoveSnapshot {
         let location = try openLocation(root: root, relativePath: relativePath)
@@ -536,7 +539,8 @@ enum NoteFile {
     /// then its file is swapped back into place, never deleted, and the replace fails with EAGAIN.
     static func replaceContents(_ contents: Data, matching snapshot: MoveSnapshot,
                                 in root: VaultDirectoryAnchor, relativePath: String,
-                                beforeSwap: (() throws -> Void)? = nil, afterSwap: (() throws -> Void)? = nil) throws {
+                                beforeSwap: (() throws -> Void)? = nil, beforeCleanup: (() -> Void)? = nil,
+                                confirmDestination: (() throws -> Void)? = nil) throws {
         let location = try openLocation(root: root, relativePath: relativePath)
         let descriptor = openat(location.parentDescriptor, location.name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw posixError() }
@@ -576,48 +580,92 @@ enum NoteFile {
                           renameatx_np(location.parentDescriptor, name, location.parentDescriptor, location.name,
                                        UInt32(RENAME_SWAP)) == 0 else { return false }
                     removeTemporary = (try? isCurrent(staged, at: temporary)) == true
-                    return true
+                    return removeTemporary
                 }
                 let displaced = try? fingerprint(descriptor)
                 let displacedIsOriginal = (try? isCurrent(descriptor, at: temporary)) == true && displaced.map {
                     $0.size == snapshot.fingerprint.size && $0.modified.tv_sec == snapshot.fingerprint.modified.tv_sec &&
                         $0.modified.tv_nsec == snapshot.fingerprint.modified.tv_nsec
                 } == true
-                guard displacedIsOriginal else {
+                guard displacedIsOriginal, (try? readAll(descriptor)) == snapshot.contents else {
                     // Restore whatever we displaced; keep the temporary name unless it is our staged copy.
                     removeTemporary = false
-                    guard restoreDisplaced() else { throw MoveRecoveryRequired() }
+                    guard restoreDisplaced() else { throw MoveRecoveryRequired(name: name) }
                     throw POSIXError(.EAGAIN)
                 }
                 do {
-                    try afterSwap?()
+                    try confirmDestination?()
                 } catch {
                     removeTemporary = false
-                    guard restoreDisplaced() else { throw MoveRecoveryRequired() }
+                    guard restoreDisplaced() else { throw MoveRecoveryRequired(name: name) }
                     throw error
                 }
-                _ = fsync(location.parentDescriptor)
+                removeTemporary = false
+                beforeCleanup?()
+                try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot, confirmDestination: confirmDestination)
             }
         }
     }
 
-    /// Undoes one `append` only while the note is exactly as that append left it: truncates to the prior
-    /// length, or removes a note the append created. Returns false, touching nothing, if it changed since.
-    static func removeAppended(_ appended: AppendedBytes, in root: VaultDirectoryAnchor, relativePath: String) throws -> Bool {
+    // Keep the original descriptor and bytes until publication has been confirmed *after*
+    // cleanup. A failed confirmation must never cause the caller to roll back the destination.
+    private static func releaseDisplaced(_ descriptor: Int32, at temporary: FileLocation, snapshot: MoveSnapshot,
+                                         confirmDestination: (() throws -> Void)? = nil) throws {
+        let parent = temporary.parentDescriptor
+        guard (try? isCurrent(descriptor, at: temporary)) == true,
+              unlinkat(parent, temporary.name, 0) == 0 else {
+            throw MoveRecoveryRequired(name: temporary.name)
+        }
+        let displaced = (try? readAll(descriptor)) ?? snapshot.contents
+        do {
+            try confirmDestination?()
+            guard displaced == snapshot.contents else { throw POSIXError(.EAGAIN) }
+        } catch {
+            let recovery = openat(parent, temporary.name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard recovery >= 0 else { throw MoveRecoveryRequired(name: nil) }
+            defer { close(recovery) }
+            do {
+                try writeAll(displaced, to: recovery)
+                _ = fsync(recovery)
+            } catch { throw MoveRecoveryRequired(name: nil) }
+            _ = fsync(parent)
+            throw MoveRecoveryRequired(name: temporary.name)
+        }
+        _ = fsync(parent)
+    }
+
+    /// Never truncate or unlink a live destination. Swap an existing note back to its
+    /// previous bytes, or isolate a created note and inspect what was actually moved.
+    static func removeAppended(_ appended: AppendedBytes, in root: VaultDirectoryAnchor, relativePath: String,
+                               beforeIsolation: (() -> Void)? = nil) throws -> Bool {
+        guard appended.safeToRollback else { return false }
+        let snapshot = try moveSnapshot(in: root, relativePath: relativePath)
+        guard snapshot.fingerprint == appended.fingerprint else { return false }
+        if !appended.created {
+            try replaceContents(snapshot.contents.prefix(Int(appended.offset)), matching: snapshot,
+                                in: root, relativePath: relativePath, beforeSwap: beforeIsolation)
+            return true
+        }
         let location = try openLocation(root: root, relativePath: relativePath)
         let descriptor = openat(location.parentDescriptor, location.name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         if descriptor < 0, errno == ENOENT { return false }
         guard descriptor >= 0 else { throw posixError() }
         return try withLockedDescriptor(descriptor) {
-            guard appended.safeToRollback, try isCurrent(descriptor, at: location), try fingerprint(descriptor) == appended.fingerprint else { return false }
+            guard try isCurrent(descriptor, at: location), try fingerprint(descriptor) == appended.fingerprint else { return false }
             _ = try validateManagedFile(descriptor)
-            if appended.created {
-                guard unlinkat(location.parentDescriptor, location.name, 0) == 0 else { throw posixError() }
-            } else {
-                guard ftruncate(descriptor, off_t(appended.offset)) == 0 else { throw posixError() }
-                _ = fsync(descriptor)
+            let name = ".note-\(UUID().uuidString).pending"
+            let temporary = FileLocation(directories: location.directories, name: name)
+            let parent = location.parentDescriptor
+            beforeIsolation?()
+            guard renameatx_np(parent, location.name, parent, name, UInt32(RENAME_EXCL)) == 0 else { throw posixError() }
+            guard (try? isCurrent(descriptor, at: temporary)) == true,
+                  (try? readAll(descriptor)) == snapshot.contents else {
+                guard renameatx_np(parent, name, parent, location.name, UInt32(RENAME_EXCL)) == 0 else {
+                    throw MoveRecoveryRequired(name: name)
+                }
+                return false
             }
-            _ = fsync(location.parentDescriptor)
+            try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot)
             return true
         }
     }
@@ -866,6 +914,9 @@ enum NoteFile {
                 do {
                     try writeAll(appended, to: descriptor)
                 } catch {
+                    // A concurrent editor may have appended through another descriptor.
+                    // Leave all bytes in place when a move's append fails.
+                    if trackRollback { throw MoveAppendIncomplete() }
                     // A failed append can leave a valid note marker followed by
                     // only part of its body. Retries intentionally accept that
                     // marker after a successful save, including after the body
