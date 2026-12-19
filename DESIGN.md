@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-12-19 (previous commit: `0ddd86d`)
+Last Updated: 2026-12-20 (previous commit: `63776fc`)
 
 ## Product surfaces
 
@@ -10,7 +10,7 @@ The default global shortcuts are ⌥⇧C for selection capture, ⌥⇧S for area
 
 Selection and area captures from Safari, Chrome, or Edge can include a separate `[Source](<...>)` Markdown link before the captured content. CaptureKit reads the browser's native address field and accepts complete HTTP(S) addresses only; it does not inspect page contents. It reads selected text only to build the passage link described below. It ignores a focused address field, which may hold an unsubmitted edit. Safari uses its Accessibility field identifier. Chrome and Edge require the English **Address and search bar** accessibility name. Firefox is not supported, and an unavailable or incomplete field leaves the capture intact without a link. For a selection capture, the link includes a passage link: a URL text fragment (`#:~:text=...`) built from the first and last words of the selection, or from the whole selection when it is short. Opening it scrolls the browser to the passage. If the page has changed and the passage is not found, the browser opens the page. Area captures keep the plain page link. Captures from a PDF open in a document app such as Preview or Skim get a `[Source](<file:///...>)` link to the document, followed by ` · page N` when the window title shows the page, such as “Paper.pdf (page 12 of 40)” in Skim. Opening the link opens the document. macOS readers do not support opening a file link at a page, so the page is shown for reference only. If the PDF has moved, only the link breaks; the excerpt or image stays in the note. For a capture with only an app or window heading, a `[Source](<url>)` line pasted as the first line under its `<!-- capture:... -->` marker is read back as that capture's source. Notes saved before this change are unchanged and still read normally. ([Sources/CaptureKit/BrowserAddressURL.swift](Sources/CaptureKit/BrowserAddressURL.swift), [Sources/Core/CaptureFormat.swift](Sources/Core/CaptureFormat.swift))
 
-On macOS, a valid source link pasted before an image with a blank line preserves its search thumbnail when the destination contains literal or percent-encoded parentheses.
+On macOS, a valid source link pasted before an image with a blank line preserves its search thumbnail when the destination contains literal or percent-encoded parentheses. Image destinations require balanced literal parentheses, and a capture with prose after its image link remains text in search.
 
 When replacing an existing passage directive, capture preserves the URL path, query, and anchor. The viewer’s page indicator supplies the PDF page number. Page numbers in filenames are ignored. Windows reads macOS PDF-linked image captures with or without a page number as images, retaining their assets for search thumbnails and OCR.
 
