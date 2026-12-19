@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-10-29 (previous commit: `f041974`)
+Last Updated: 2026-12-19 (previous commit: `1cd9484`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -8,7 +8,7 @@ Detailed behaviour of capture, note storage and the quick-note editor. For setup
 
 The regular capture shortcut saves in one step. A staged toast says “Added to <session> › <section>” when the active session note has a `## ` subheading, or “Added to <session>” otherwise; without a session it says “Saved to Inbox”. The saved toast says “Saved to <note> › <section>”, or “Added to … · <session> still active” for outside-session captures. Pressing a capture shortcut again while its toast is visible chooses the destination note.
 
-**Move Last Capture…** appears in the macOS menu bar after **Capture Area Outside Session…**. It is enabled after a selection or area capture is saved during this app run and is not remembered after relaunch. It opens a “Move capture to…” picker (choose a note from its list; an unknown typed name shows “Choose a note from the list”) and moves the capture block and its following lines up to the next capture, note, subheading, or heading. The `### source` heading stays in the old note while other captures remain under it; image links are rewritten for the new note folder and the PNG remains in `assets/`. The active session continues. Success says “Moved to <note> › <section>”. If the capture or note changed so it cannot be moved, nothing moves and “Couldn’t move capture” explains what to do. While the capture toast is visible, the command opens its existing destination picker instead.
+**Move Last Capture…** appears in the macOS menu bar after **Capture Area Outside Session…**. It is enabled after a selection or area capture is saved during this app run and is not remembered after relaunch. It opens a “Move capture to…” picker (choose a note from its list; an unknown typed name shows “Choose a note from the list”). The move carries the capture and following annotations up to the next capture, note, subheading, or section. Headings in the original selection stay with it. If edits make the boundary ambiguous, or the source is read-only, the move is refused. The `### source` heading stays in the old note while other captures remain under it. Image links are rewritten for the new note folder, the PNG remains in `assets/`, and image examples inside inline or fenced code remain unchanged. The active session continues, and section lookup uses the managed note reader. Success says “Moved to <note> › <section>”. Conflicting edits can prevent the move. If a rollback cannot safely complete, “Couldn’t move capture” asks you to check both notes for copies. While the capture toast is visible, the command opens its existing destination picker instead.
 
 To choose before saving, use **⌃⇧C** for selection or **⌃⇧S** for an area. These outside-session
 shortcuts open **Add to note…** immediately, with note suggestions. A chosen title routes to an
