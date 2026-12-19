@@ -129,8 +129,10 @@ private final class StageMarker: @unchecked Sendable {
     func mark() { lock.withLock { value = true } }
 }
 private actor BusyStage {
-    func hold(_ stage: BlockedStage) { stage.run() }
-    func lookup() -> String { "complete" }
+    private var result = "pending"
+    func hold(_ stage: BlockedStage) { stage.run(); result = "complete" }
+    // Reading mutable state keeps the actor hop in optimized builds.
+    func lookup() -> String { result }
 }
 private final class BlockedStage: @unchecked Sendable {
     private let lock = NSLock()
