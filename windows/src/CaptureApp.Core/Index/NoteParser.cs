@@ -12,13 +12,16 @@ public enum BlockKind
     Note
 }
 
-public sealed record ParsedBlock(Guid? CaptureId, BlockKind Kind, DateTimeOffset? CreatedAt, string? SourceApp, string? WindowTitle, string Body, string? AssetPath);
+public sealed record ParsedBlock(Guid? CaptureId, BlockKind Kind, DateTimeOffset? CreatedAt, string? SourceApp, string? WindowTitle, string Body, string? AssetPath, string? Thought = null);
 public sealed record ParsedNote(string Title, IReadOnlyList<ParsedBlock> Blocks);
 public static class NoteParser
 {
     private const int ChunkLength = 2000;
     private static readonly string NoteMarkerPattern = "^" + Regex.Escape(CaptureFormat.NoteMarkerPrefix) + "([0-9a-fA-F-]{36}) at=(.+)" + Regex.Escape(CaptureFormat.MarkerSuffix) + "$";
-    private sealed record Boundary(int Line, int Marker, Guid? Id, DateTimeOffset? Date, string? App, string? Window, string? Source, bool IsNote = false);
+    /// <summary>The first line after the note's <c># </c> title; a leading BOM is ignored.</summary>
+    internal static int ContentStart(string[] lines) => lines[0].TrimStart('\uFEFF').StartsWith("# ", StringComparison.Ordinal) ? 1 : 0;
+    /// <summary>Shared with the thought writer so edits use the parser's block boundaries.</summary>
+    internal sealed record Boundary(int Line, int Marker, Guid? Id, DateTimeOffset? Date, string? App, string? Window, string? Source, bool IsNote = false);
     private sealed record Marker(Guid Id, DateTimeOffset? Date, string? App);
     public static ParsedNote Parse(string contents, string notePath, string titleFallback, TimeZoneInfo timeZone, string? assetRootUrl = null)
     {
@@ -42,19 +45,9 @@ public static class NoteParser
         for (var i = 0; i < boundaries.Count; i++)
         {
             var b = boundaries[i];
-            var from = b.Marker + 1;
-            var end = i + 1 < boundaries.Count ? boundaries[i + 1].Line : lines.Length;
-            if (from < end && string.IsNullOrWhiteSpace(lines[from]))
-            {
-                from++;
-            }
-
-            while (end > from && string.IsNullOrWhiteSpace(lines[end - 1]))
-            {
-                end--;
-            }
-
-            var body = string.Join('\n', lines[from..end]);
+            var nextLine = i + 1 < boundaries.Count ? boundaries[i + 1].Line : lines.Length;
+            var content = BlockContent(lines, b, nextLine);
+            var body = string.Join('\n', lines[content.Start..content.End]);
             if (b.Id is null)
             {
                 blocks.AddRange(LooseBlocks((lines[b.Line] + (body.Length == 0 ? "" : "\n" + body)).Split('\n')));
@@ -62,15 +55,57 @@ public static class NoteParser
             }
 
             var asset = b.IsNote ? null : ImagePath(body, notePath, assetRootUrl);
-            blocks.Add(new(b.Id, b.IsNote ? BlockKind.Note : asset is null ? BlockKind.Text : BlockKind.Image, b.Date, b.App, b.Window, body, asset));
+            blocks.Add(new(b.Id, b.IsNote ? BlockKind.Note : asset is null ? BlockKind.Text : BlockKind.Image, b.Date, b.App, b.Window, body, asset, content.Thought));
         }
 
         var seen = new HashSet<Guid>();
-        var filtered = blocks.AsEnumerable().Reverse().Where(b => b.CaptureId is null || (b.Body.Length > 0 || b.Kind == BlockKind.Note) && seen.Add(b.CaptureId.Value)).Reverse().ToArray();
+        var filtered = blocks.AsEnumerable().Reverse().Where(b => b.CaptureId is null || (b.Body.Length > 0 || b.Thought is not null || b.Kind == BlockKind.Note) && seen.Add(b.CaptureId.Value)).Reverse().ToArray();
         return new(title, filtered);
     }
 
-    private static List<Boundary> Boundaries(string[] lines, int start, TimeZoneInfo zone)
+    /// The writer uses the same body and thought rules when choosing among duplicate captures.
+    internal static (int Start, int End, int? ThoughtLine, string? Thought) BlockContent(string[] lines, Boundary boundary, int nextLine)
+    {
+        var start = boundary.Marker + 1;
+        var end = nextLine;
+        if (start < end && string.IsNullOrWhiteSpace(lines[start])) start++;
+        while (end > start && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
+        if (boundary.IsNote || boundary.Id is not { } id
+            || CaptureFormat.FindThoughtMarker(lines, start, end, id) is not { } thought)
+        {
+            return (start, end, null, null);
+        }
+
+        var text = ThoughtText(lines, thought.Line + 1, end, thought.Marker);
+        end = thought.Line;
+        while (end > start && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
+        return (start, end, thought.Line, text);
+    }
+
+    private static string? ThoughtText(string[] lines, int start, int end, CaptureFormat.ThoughtMarker marker)
+    {
+        while (start < end && string.IsNullOrWhiteSpace(lines[start])) start++;
+        if (start < end && lines[start] == CaptureFormat.ThoughtLabel)
+        {
+            start++;
+            if (start < end && string.IsNullOrWhiteSpace(lines[start])) start++;
+        }
+        while (end > start && string.IsNullOrWhiteSpace(lines[end - 1])) end--;
+
+        var decoded = new List<string>();
+        var fence = new CaptureFormat.FenceState();
+        for (var index = start; index < end; index++)
+        {
+            var line = lines[index];
+            if (marker.AutoClosedFence && index == end - 1 && fence.OpenFence == line) break;
+            var visible = fence.Advance(line);
+            decoded.Add(marker.EscapeVersion == 1 || (marker.EscapeVersion == 2 && visible)
+                ? CaptureFormat.UnescapeThoughtLine(line) : line);
+        }
+        return decoded.Count == 0 ? null : string.Join('\n', decoded);
+    }
+
+    internal static List<Boundary> Boundaries(string[] lines, int start, TimeZoneInfo zone)
     {
         var visible = CaptureFormat.UnfencedLines(lines).ToHashSet();
         string? source = null;
@@ -132,8 +167,12 @@ public static class NoteParser
     {
         var lines = contents.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var last = Boundaries(lines, 0, timeZone).LastOrDefault(b => b.Id is not null && !b.IsNote);
-        return last is null || last.Source != source || CaptureFormat.UnfencedLines(lines).Any(i => i > last.Marker && CaptureFormat.AtxHeading(lines[i]) is not null);
+        return last is null || last.Source != source
+            || CaptureFormat.UnfencedLines(lines).Any(i => i > last.Marker && BreaksSourceGrouping(lines[i], last.Id));
     }
+
+    private static bool BreaksSourceGrouping(string line, Guid? captureId) => CaptureFormat.AtxHeading(line) is not null
+        || (captureId is { } id && CaptureFormat.ParseThoughtMarker(line, id) is not null);
 
     /// Streaming state used by the append cache; retained text is bounded by the caller.
     public sealed class SourceHeadingState
@@ -141,7 +180,8 @@ public static class NoteParser
         private readonly CaptureFormat.FenceState fence = new();
         private string pending = "";
         private string? previous, source, lastSource;
-        private bool hasCapture, headingAfter;
+        private Guid? lastCaptureId;
+        private bool headingAfter;
         public int RetainedByteCount => Encoding.UTF8.GetByteCount(pending + previous + source + lastSource);
 
         public void Consume(string text, TimeZoneInfo zone)
@@ -160,7 +200,7 @@ public static class NoteParser
             // preserve the state by replaying the pending line into a shallow logical copy.
             if (pending.Length == 0)
             {
-                return !hasCapture || lastSource != requested || headingAfter;
+                return lastCaptureId is null || lastSource != requested || headingAfter;
             }
 
             return NeedsWithPending(requested, zone);
@@ -179,7 +219,7 @@ public static class NoteParser
                     var old = previous?.StartsWith("### ", StringComparison.Ordinal) == true ? ParseHeader(previous[4..], zone) : null;
                     if (old is null)
                     {
-                        return !hasCapture || lastSource != requested || headingAfter;
+                        return lastCaptureId is null || lastSource != requested || headingAfter;
                     }
 
                     effective = CaptureFormat.SourceHeading(new(old.Value.App, old.Value.Window));
@@ -188,7 +228,8 @@ public static class NoteParser
                 return effective != requested;
             }
 
-            return !hasCapture || lastSource != requested || headingAfter || fence.Peek(pending) && CaptureFormat.AtxHeading(pending) is not null;
+            return lastCaptureId is null || lastSource != requested || headingAfter
+                || (fence.Peek(pending) && BreaksSourceGrouping(pending, lastCaptureId));
         }
 
         private void ConsumeLine(string line, TimeZoneInfo zone)
@@ -204,7 +245,7 @@ public static class NoteParser
                 source = line[4..];
             }
 
-            if (CaptureFormat.AtxHeading(line) is not null)
+            if (BreaksSourceGrouping(line, lastCaptureId))
             {
                 headingAfter = true;
             }
@@ -229,7 +270,7 @@ public static class NoteParser
                 if (recognized)
                 {
                     lastSource = source;
-                    hasCapture = true;
+                    lastCaptureId = marker.Id;
                     headingAfter = false;
                 }
             }

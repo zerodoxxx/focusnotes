@@ -135,6 +135,14 @@ final class AppController: NSObject, NSMenuDelegate {
     private var input: InputPanelController?
     private var search: SearchPanelController?
     private var editor: NoteEditorPanel?
+    // Not closed by closePanels(): captures and session changes continue while a thought is open.
+    private let thoughtEditor = ThoughtEditorPanel()
+    private var thoughtOpenGeneration = 0
+    private var deferredThoughtWarning: String?
+    private lazy var thoughts = ThoughtComposer { [pipeline] text, captureID, note in
+        try await pipeline.setThought(text, forCapture: captureID, inNoteAt: note)
+    }
+    private var pendingThoughtSaves: [UUID: Task<Void, Never>] = [:]
     private var inputCloseWaiters: [CheckedContinuation<Void, Never>] = []
     private var searchCloseWaiters: [CheckedContinuation<Void, Never>] = []
     let captures: CaptureCommitQueue
@@ -544,6 +552,7 @@ final class AppController: NSObject, NSMenuDelegate {
         let acquisition = acquisitionTask
         let actions = actionTail
         let startup = startupReplayTask
+        let thoughtSaves = Array(pendingThoughtSaves.values)
         semanticModels?.cancelDownload()
         let drain = Task { [self] in
             await pipeline.semantic.stop()
@@ -552,6 +561,8 @@ final class AppController: NSObject, NSMenuDelegate {
             await captures.waitForProcessing()
             await actions?.value
             await captures.drainForQuit()
+            onThoughtDrainForChecks?()
+            for save in thoughtSaves { await save.value }
         }
         let task = Task { [self] in
             let completed = await waitForShutdown(drain, until: deadline)
@@ -799,6 +810,10 @@ final class AppController: NSObject, NSMenuDelegate {
     var isChoosingDestinationForChecks: Bool { isChoosingDestination }
     func showToastForChecks(_ value: Toast) { showToast(value) }
     func hideToastForChecks() { toast.dismiss(expire: false) }
+    var thoughtEditorForChecks: ThoughtEditorPanel { thoughtEditor }
+    var thoughtComposerForChecks: ThoughtComposer { thoughts }
+    var onThoughtDrainForChecks: (() -> Void)?
+    var isPendingToastVisibleForChecks: Bool { pendingToastID != nil && toast.isVisible }
     var acquiredSelectionForChecks: PendingCapture?
 
     func presentSessionCandidates(_ candidates: [SessionCandidate], selectedPath: String? = nil) {
@@ -1156,6 +1171,9 @@ final class AppController: NSObject, NSMenuDelegate {
                     do { controller?.revealNote(try pipeline.vault.noteLocation(forID: hit.notePath).url) }
                     catch { controller?.report(error, title: "Couldn't reveal note") }
                 }
+                case .thought:
+                    guard let captureID = hit.captureID, hit.blockKind == .text || hit.blockKind == .image else { return nil }
+                    return { [weak controller] in controller?.openThought(for: hit, captureID: captureID) }
                 }
             }))
         }
@@ -1232,6 +1250,115 @@ final class AppController: NSObject, NSMenuDelegate {
             showToast(Toast(style: .success, title: created ? "Note created" : appended ? "Saved to \(saved.destination.title)" : "Note added",
                             subtitle: created ? saved.destination.title : CapturePipeline.firstLine(text)))
         }
+    }
+
+    /// From the confirmation toast: saves the capture now so the thought has a note to land in.
+    func openThought(for capture: PendingCapture) {
+        thoughtOpenGeneration += 1
+        let commit = captures.pending?.id == capture.id ? captures.commitPending() : nil
+        let excerpt: ThoughtEditorContent.Excerpt = switch capture.content {
+        case .text(let text): .text(text)
+        case .image(let png, _): .image { NSImage(data: png) }
+        }
+        let content = ThoughtEditorContent(sourceTitle: CaptureFormat.sourceHeading(capture.source),
+                                           sourceDetail: Self.thoughtDetail(app: capture.source.appName, url: capture.source.url),
+                                           excerpt: excerpt)
+        presentThought(capture.id, content: content, savedThought: nil) { try await commit?.value.destination.url }
+    }
+
+    /// From search: revisits a saved capture, starting from its saved thought.
+    @discardableResult
+    func openThought(for hit: SearchHit, captureID: UUID,
+                     readSavedThought: ((URL) async throws -> String?)? = nil) -> Task<Void, Never> {
+        thoughtOpenGeneration += 1
+        let generation = thoughtOpenGeneration
+        let pipeline = pipeline
+        let found = try? pipeline.vault.noteLocation(forID: hit.notePath).url
+        return Task { [weak self] in
+            let saved: String?
+            do {
+                guard let url = await pipeline.noteURL(forCapture: captureID, fallback: found) else { throw ThoughtWriteError.captureNotFound }
+                if let readSavedThought { saved = try await readSavedThought(url) }
+                else { saved = try await pipeline.savedThought(forCapture: captureID, inNoteAt: url) }
+            } catch {
+                guard let self, thoughtOpenGeneration == generation, !isTerminating else { return }
+                logger.error("Couldn't open that capture (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+                showThoughtWarning("Couldn't open that capture")
+                return
+            }
+            guard let self, thoughtOpenGeneration == generation, !isTerminating else { return }
+            let excerpt: ThoughtEditorContent.Excerpt
+            if hit.blockKind == .image, let path = hit.assetPath {
+                excerpt = .image { (try? await pipeline.assetData(path)).flatMap(NSImage.init(data:)) }
+            } else { excerpt = .text(hit.body) }
+            let content = ThoughtEditorContent(sourceTitle: CaptureFormat.sourceHeading(CaptureSource(appName: hit.sourceApp, windowTitle: hit.windowTitle)),
+                                               sourceDetail: Self.thoughtDetail(app: hit.sourceApp, url: nil), excerpt: excerpt)
+            // Reaching here means the note was read, so a missing thought is confirmed deleted.
+            presentThought(captureID, content: content, savedThought: saved, savedStateLoaded: true) { found }
+        }
+    }
+
+    private func presentThought(_ captureID: UUID, content: ThoughtEditorContent, savedThought: String?, savedStateLoaded: Bool = false,
+                                knownNote: @escaping () async throws -> URL?) {
+        guard presentsUI, !isTerminating else { return }
+        let pipeline = pipeline
+        var content = content
+        // Preserve even when reopening the same capture: present closes the previous panel after begin.
+        if let previous = thoughtEditor.captureID, let text = thoughtEditor.currentText { thoughts.close(previous, text: text) }
+        // Resolved at save time so a note renamed while the editor is open is still found.
+        content.text = thoughts.begin(captureID, savedThought: savedThought, savedStateLoaded: savedStateLoaded) {
+            try await ThoughtComposer.resolveNote(
+                indexed: { await pipeline.noteURL(forCapture: captureID, fallback: nil) },
+                known: {
+                    guard let url = try await knownNote() else { throw ThoughtWriteError.captureNotFound }
+                    return url
+                })
+        }
+        thoughtEditor.present(captureID: captureID, content: content, handlers: .init(
+            onSave: { [weak self] text in self?.saveThought(captureID, text: text, editorInstance: self?.thoughtEditor.instanceID ?? -1) },
+            onClose: { [weak self] text in self?.thoughts.close(captureID, text: text) }))
+    }
+
+    @discardableResult
+    func saveThought(_ captureID: UUID, text: String, editorInstance: Int) -> Task<Void, Never> {
+        guard !isTerminating else { return Task {} }
+        let saveID = UUID()
+        let composer = thoughts
+        let task = Task { [weak self] in
+            let outcome = await composer.save(captureID, text: text)
+            guard let self else { return }
+            defer { pendingThoughtSaves[saveID] = nil }
+            guard !isTerminating else { return }
+            let showing = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance
+            switch outcome {
+            case .saved:
+                if showing { thoughtEditor.saveSucceeded(text) }
+                // A newer capture's confirmation stays visible.
+                if captures.pending == nil { showPreviousCaptureNotice("Thought saved") }
+            case .failed(let message):
+                if showing { thoughtEditor.saveFailed(message) }
+                else { showThoughtWarning(message) }
+            }
+        }
+        pendingThoughtSaves[saveID] = task
+        return task
+    }
+
+    private func showThoughtWarning(_ message: String) {
+        guard !isTerminating else { return }
+        guard captures.pending == nil, !captures.isStagingCapture else {
+            deferredThoughtWarning = message
+            return
+        }
+        let warning = Toast(style: .warning, title: message)
+        onToast?(warning)
+        presentToast(warning)
+    }
+
+    private static func thoughtDetail(app: String?, url: String?) -> String? {
+        let host = url.flatMap { URLComponents(string: $0)?.host }
+        let parts = [app, host].compactMap { $0?.isEmpty == false ? $0 : nil }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func showToast(_ value: Toast) {
@@ -1582,7 +1709,8 @@ extension AppController: CaptureQueueHost {
         let subtitle = [capture.subtitle, previousNotice].compactMap { $0 }.joined(separator: " · ")
         let saved = Toast(style: .success,
                           title: session.map { "Added to \($0.name)" } ?? "Saved to \(Vault.inboxTitle)",
-                          subtitle: subtitle, hint: .init(key: capture.trigger.hotkey.displayString, label: "choose note"))
+                          subtitle: subtitle, hint: .init(key: capture.trigger.hotkey.displayString, label: "choose note"),
+                          action: .init(title: "Add a thought") { [weak self] in self?.openThought(for: capture) })
         if previousNotice != nil { onToast?(saved) }
         toast.show(saved)
     }
@@ -1591,6 +1719,10 @@ extension AppController: CaptureQueueHost {
         pendingToastID = nil
         retryWarningShown = false
         if presentsUI { toast.dismiss(expire: false) }
+        if !captures.isStagingCapture, let message = deferredThoughtWarning {
+            deferredThoughtWarning = nil
+            showThoughtWarning(message)
+        }
     }
 
     func captureSaved(_ saved: SavedCapture, outsideSession: Bool) async {

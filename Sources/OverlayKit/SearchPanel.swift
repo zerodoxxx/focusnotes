@@ -30,7 +30,7 @@ public struct SearchSection: Sendable {
 
 @MainActor
 public struct SearchActions {
-    public enum Action { case primary, open, reveal }
+    public enum Action { case primary, open, reveal, thought }
     /// Resolve the selected model synchronously, before dismissal invalidates results.
     public var freeze: ((SearchRow, Action) -> (() -> Void)?)?
     public var primary: (SearchRow) -> Void
@@ -56,10 +56,12 @@ final class SearchPanelView: OverlaySurface {
     private let document = FlippedView()
     private let message = label("", font: OverlayTheme.messageFont, color: OverlayTheme.secondaryColor)
     private let footer = FlippedView()
-    private let hints: [KeycapView] = [
+    private let thoughtHint = KeycapView(key: "⇧↵", caption: "Thought", color: OverlayTheme.tertiaryColor)
+    private lazy var hints: [KeycapView] = [
         KeycapView(key: "↵", caption: "Copy", color: OverlayTheme.tertiaryColor),
         KeycapView(key: "⌘↵", caption: "Open", color: OverlayTheme.tertiaryColor),
         KeycapView(key: "⌥↵", caption: "Show in Finder", color: OverlayTheme.tertiaryColor),
+        thoughtHint,
         KeycapView(key: "esc", caption: "Close", color: OverlayTheme.tertiaryColor)
     ]
     private var entries: [(view: NSView, height: CGFloat)] = []
@@ -179,6 +181,8 @@ final class SearchPanelView: OverlaySurface {
                 remaining -= min(remaining, section.rows.count)
             }
         }
+        let selectedRow = selection.flatMap { rowModels.indices.contains($0) ? rowModels[$0] : nil }
+        thoughtHint.isHidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
         message.stringValue = errorMessage ?? "No matches for “\(query)”"
         message.isHidden = !rowModels.isEmpty
         scroll.isHidden = rowModels.isEmpty
@@ -220,7 +224,7 @@ final class SearchPanelView: OverlaySurface {
                                        width: bounds.width - p * 2, height: OverlayTheme.borderWidth)
         footer.frame = NSRect(x: p, y: footerSeparator.frame.maxY, width: bounds.width - p * 2, height: OverlayTheme.footerHeight)
         var x: CGFloat = 0
-        for hint in hints {
+        for hint in hints where !hint.isHidden {
             hint.frame = NSRect(x: x, y: 0, width: hint.desiredWidth, height: OverlayTheme.footerHeight)
             x += hint.desiredWidth + OverlayTheme.footerHintGap
         }
@@ -326,13 +330,15 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
     private func perform(index: Int, modifiers: NSEvent.ModifierFlags) {
         guard rows.indices.contains(index), let actions else { return }
         let row = rows[index]
-        let action: SearchActions.Action = modifiers.contains(.command) ? .open : (modifiers.contains(.option) ? .reveal : .primary)
+        let thought = modifiers.contains(.shift) && (row.kind == .text || row.kind == .image)
+        let action: SearchActions.Action = modifiers.contains(.command) ? .open : (modifiers.contains(.option) ? .reveal : (thought ? .thought : .primary))
         if let freeze = actions.freeze { pendingAction = freeze(row, action) }
         else {
             switch action {
             case .primary: pendingAction = { actions.primary(row) }
             case .open: pendingAction = { actions.open(row) }
             case .reveal: pendingAction = { actions.reveal(row) }
+            case .thought: pendingAction = { }
             }
         }
         dismiss()

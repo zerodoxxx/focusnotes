@@ -63,12 +63,18 @@ internal sealed partial class AppController : IDisposable
         menuCapture = new MenuCaptureFlow(new WindowsForegroundProbe(foreground, focusProbe));
     }
 
-    internal AppController(Application app, string stateDirectory, CapturePipeline testPipeline)
+    internal AppController(Application app, string stateDirectory, CapturePipeline testPipeline, UiHost? testHost = null)
         : this(app, stateDirectory, firstRun: false)
     {
         pipeline = testPipeline;
-        Coordinator = new(testPipeline, new HeadlessCaptureHost());
+        Coordinator = new(testPipeline, (ICaptureHost?)testHost ?? new HeadlessCaptureHost());
+        if (testHost is not null)
+        {
+            host = testHost;
+            host.OnExpire = Coordinator.ToastExpired;
+        }
         WireChooseNote();
+        WireThoughts();
     }
 
     public string SettingsPath { get; }
@@ -129,6 +135,7 @@ internal sealed partial class AppController : IDisposable
             () => BindingText(HotkeyAction.ToggleSession), RefreshMenu);
         Coordinator = new CaptureCoordinator(pipeline, host);
         WireChooseNote();
+        WireThoughts();
         host.OnExpire = Coordinator.ToastExpired;
         LoadBindings();
         LoadFolderBindings();
@@ -224,14 +231,25 @@ internal sealed partial class AppController : IDisposable
         if (!DismissEditorForQuit()) { return; }
         quitting = true;
         PrepareTermination();
-        try { await Coordinator.BeginTermination().ConfigureAwait(true); }
+        try { await BeginTerminationDrain().ConfigureAwait(true); }
         catch (Exception error) { log.Error($"Shutdown drain failed: {error.GetType().Name}"); }
         FinishQuit(restartForUpdate);
+    }
+
+    internal async Task BeginTerminationDrain()
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        Task[] saves;
+        lock (thoughtSavesGate) { saves = thoughtSaves.ToArray(); }
+        var thoughtDrain = ShutdownWait.WaitAsync(Task.WhenAll(saves), deadline);
+        await Task.WhenAll(Coordinator.BeginTermination(), thoughtDrain).ConfigureAwait(false);
+        if (!await thoughtDrain.ConfigureAwait(false)) { log.Error("Shutdown reached its deadline while saving thoughts."); }
     }
 
     private void PrepareTermination()
     {
         lifetime.Cancel();
+        thoughtEditor.Dismiss();
         hotkeys?.UnregisterAll();
         input?.Dismiss(DismissReason.Quit);
         search?.Dismiss(DismissReason.Quit);
@@ -255,7 +273,7 @@ internal sealed partial class AppController : IDisposable
         if (quitting) { return; }
         quitting = true;
         PrepareTermination();
-        var drain = Coordinator.BeginTermination();
+        var drain = BeginTerminationDrain();
         UiWait.Pump(drain, TimeSpan.FromSeconds(5));
         ApplyReadyUpdate(restart: false, "Applying the update at sign-out failed");
     }
@@ -265,6 +283,8 @@ internal sealed partial class AppController : IDisposable
         if (disposed) { return; }
         disposed = true;
         lifetime.Cancel();
+        if (Coordinator is not null) { Coordinator.ThoughtRequested -= OnThoughtRequested; }
+        thoughtEditor.Dismiss();
         hotkeys?.Dispose();
         tray?.Dispose();
         power?.Dispose();
