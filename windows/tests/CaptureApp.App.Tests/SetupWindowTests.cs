@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using CaptureApp.App;
 using CaptureApp.Overlay;
 using Xunit;
@@ -13,6 +14,7 @@ using Ellipse = System.Windows.Shapes.Ellipse;
 
 namespace CaptureApp.App.Tests;
 
+[Collection("WPF application")]
 public sealed class SetupWindowTests
 {
     [Fact]
@@ -90,7 +92,13 @@ public sealed class SetupWindowTests
                 window.Close();
                 controller.Dispose();
                 app.Shutdown();
-                Directory.Delete(directory, recursive: true);
+                try
+                {
+                    // Shutdown is queued and must complete before the STA exits.
+                    app.Dispatcher.Invoke(DispatcherPriority.ContextIdle, new Action(() => { }));
+                    Assert.Null(Application.Current);
+                }
+                finally { Directory.Delete(directory, recursive: true); }
             }
         });
     }
