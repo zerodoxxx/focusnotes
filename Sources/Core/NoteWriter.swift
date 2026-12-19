@@ -96,6 +96,7 @@ public actor NoteWriter {
     private var beforeMoveRollback: (@Sendable (URL) -> Void)?
     private var moveRecoveryFailure: (@Sendable (URL) -> Void)?
 
+    /// Simulates changes while the displaced source is retained, before final validation.
     @_spi(Checks)
     public func setCaptureMoveRecoveryFailure(_ hook: (@Sendable (URL) -> Void)?) {
         moveRecoveryFailure = hook
@@ -196,7 +197,7 @@ public actor NoteWriter {
                 guard current.fingerprint == targetSnapshot.fingerprint, current.contents == targetSnapshot.contents else {
                     throw POSIXError(.EAGAIN)
                 }
-            })
+            }, retainDisplaced: true)
             if lastSelection?.id == id { lastSelection = (id, movedBody) }
         } catch let recovery as NoteFile.MoveRecoveryRequired {
             throw PartialMoveFailure(recovery, beside: sourceLocation.url)

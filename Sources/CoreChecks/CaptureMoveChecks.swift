@@ -51,6 +51,38 @@ func checkCaptureMoves() async throws {
     await writer.setBeforeCaptureMoveRemoval(nil)
     try verify(try checkRead(duplicateSource.url).contains("duplicate race body"), "identical destination replacement retains source")
 
+    // Successful moves retain the displaced source inode for manual recovery.
+    for identical in [false, true] {
+        let folder = identical ? "Retained duplicate" : "Retained append"
+        let source = note("\(folder)/Source"), target = note("\(folder)/Target")
+        let laterTarget = note("\(folder)/Later")
+        let id = UUID(), body = identical ? "retained duplicate body" : "retained append body"
+        try await save(id, body, to: source)
+        let original = try Data(contentsOf: source.url)
+        var originalStat = stat()
+        try verify(stat(source.url.path, &originalStat) == 0, "retained source identity is available")
+        if identical { try await save(id, body, to: target) }
+        _ = try await service.moveCapture(id: id, from: source, to: target)
+        let sourceAfter = try checkRead(source.url), targetAfter = try checkRead(target.url)
+        try verify(!sourceAfter.contains(body) && targetAfter.contains(body),
+                   "successful move transfers capture")
+        let directory = source.url.deletingLastPathComponent()
+        let pending = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".note-") && $0.lastPathComponent.hasSuffix(".pending") }
+        let originalCopy = pending.first { url in
+            var current = stat()
+            return stat(url.path, &current) == 0 && current.st_dev == originalStat.st_dev && current.st_ino == originalStat.st_ino
+        }
+        guard let originalCopy else { throw CheckFailure.failed("successful move retains original source inode") }
+        try verify(try Data(contentsOf: originalCopy) == original, "retained original preserves exact source bytes")
+        _ = try await service.moveCapture(id: id, from: target, to: laterTarget)
+        var afterMove = stat()
+        let retainedAfterMove = try Data(contentsOf: originalCopy)
+        try verify(stat(originalCopy.path, &afterMove) == 0 && afterMove.st_dev == originalStat.st_dev &&
+                   afterMove.st_ino == originalStat.st_ino && retainedAfterMove == original,
+                   "later move leaves earlier retained original intact")
+    }
+
     // Replacing the destination after validation must leave a discoverable recovery copy.
     for identical in [false, true] {
         let source = note(identical ? "Cleanup duplicate source" : "Cleanup source")
@@ -101,7 +133,7 @@ func checkCaptureMoves() async throws {
     }
 
     for identical in [false, true] {
-        let source = note(identical ? "Fallback duplicate source" : "Fallback source")
+        let source = note(identical ? "Fallback duplicate/Source" : "Fallback/Source")
         let target = note(identical ? "Fallback duplicate target" : "Fallback target")
         let id = UUID()
         let body = identical ? "private duplicate fallback body" : "private fallback body"
@@ -113,6 +145,10 @@ func checkCaptureMoves() async throws {
         if identical { try await save(id, body, to: target) }
         await writer.setCaptureMoveRecoveryFailure { url in
             do {
+                let files = try FileManager.default.contentsOfDirectory(at: source.url.deletingLastPathComponent(),
+                                                                        includingPropertiesForKeys: nil)
+                guard let pending = files.first(where: { $0.lastPathComponent.hasPrefix(".note-") && $0.lastPathComponent.hasSuffix(".pending") }) else { return }
+                try FileManager.default.removeItem(at: pending)
                 try oldTarget.write(to: url, options: .atomic)
                 try Data("reached".utf8).write(to: reached)
             } catch {}

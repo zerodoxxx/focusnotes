@@ -582,7 +582,8 @@ enum NoteFile {
                                 in root: VaultDirectoryAnchor, relativePath: String,
                                 beforeSwap: (() throws -> Void)? = nil, beforeCleanup: (() -> Void)? = nil,
                                 afterCleanupFailure: (() -> Void)? = nil,
-                                confirmDestination: (() throws -> Void)? = nil) throws {
+                                confirmDestination: (() throws -> Void)? = nil,
+                                retainDisplaced: Bool = false) throws {
         let location = try openLocation(root: root, relativePath: relativePath)
         let descriptor = openat(location.parentDescriptor, location.name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw posixError() }
@@ -644,36 +645,36 @@ enum NoteFile {
                 }
                 removeTemporary = false
                 beforeCleanup?()
-                do {
-                    try confirmDestination?()
-                } catch {
-                    throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
+                if retainDisplaced {
+                    // The original remains named beside the source until manually removed.
+                    afterCleanupFailure?()
+                    do {
+                        try confirmDestination?()
+                        let originalFingerprint = try fingerprint(descriptor)
+                        guard try isCurrent(location.directories), try isCurrent(descriptor, at: temporary),
+                              try readAll(descriptor) == snapshot.contents,
+                              try fingerprint(descriptor) == originalFingerprint,
+                              try isCurrent(descriptor, at: temporary),
+                              fsync(location.parentDescriptor) == 0 else { throw POSIXError(.EAGAIN) }
+                    } catch {
+                        throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
+                    }
+                    return
                 }
-                try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot,
-                                     afterCleanupFailure: afterCleanupFailure, confirmDestination: confirmDestination)
+                try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot)
             }
         }
     }
 
-    // Keep the original descriptor and bytes until publication has been confirmed *after*
-    // cleanup. A failed confirmation must never cause the caller to roll back the destination.
-    private static func releaseDisplaced(_ descriptor: Int32, at temporary: FileLocation, snapshot: MoveSnapshot,
-                                         afterCleanupFailure: (() -> Void)? = nil,
-                                         confirmDestination: (() throws -> Void)? = nil) throws {
+    // Preserve intervening writes to a rollback candidate after it is unlinked.
+    private static func releaseDisplaced(_ descriptor: Int32, at temporary: FileLocation, snapshot: MoveSnapshot) throws {
         let parent = temporary.parentDescriptor
         guard (try? isCurrent(descriptor, at: temporary)) == true,
               unlinkat(parent, temporary.name, 0) == 0 else {
             throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
         }
-        afterCleanupFailure?()
         let displaced = (try? readAll(descriptor)) ?? snapshot.contents
-        do {
-            try confirmDestination?()
-            guard displaced == snapshot.contents else { throw POSIXError(.EAGAIN) }
-        } catch {
-            if afterCleanupFailure != nil {
-                throw MoveRecoveryRequired(name: nil, contents: { displaced })
-            }
+        if displaced != snapshot.contents {
             let recovery = openat(parent, temporary.name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard recovery >= 0 else { throw MoveRecoveryRequired(name: nil, contents: { displaced }) }
             defer { close(recovery) }
