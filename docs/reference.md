@@ -1,12 +1,19 @@
 # focusnotes reference
 
-Last Updated: 2026-10-29 (previous commit: `f041974`)
+Last Updated: 2026-12-19 (previous commit: `4f7c760`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
 ## Capture and storage
 
-Pressing a capture shortcut again while its toast is visible chooses the destination note.
+The regular capture shortcut saves in one step. A staged toast says “Added to <session> › <section>” when the active session note has a `## ` subheading, or “Added to <session>” otherwise; without a session it says “Saved to Inbox”. The saved toast says “Saved to <note> › <section>”, or “Added to … · <session> still active” for outside-session captures. Pressing a capture shortcut again while its toast is visible chooses the destination note.
+
+**Move Last Capture…** appears in the macOS menu bar after **Capture Area Outside Session…**. It is enabled after a selection or area capture is saved during this app run and is not remembered after relaunch. It opens a “Move capture to…” picker (choose a note from its list; an unknown typed name shows “Choose a note from the list”). The move carries the capture and following annotations up to the next capture, note, subheading, or section. Headings in the original selection stay with it. If edits make a heading boundary ambiguous, including immediately before a capture or subheading marker, or the source is read-only, the move is refused. The `### source` heading stays in the old note while other captures remain under it. Image links are rewritten for the new note folder, the PNG remains in `assets/`, and image examples inside matched inline code spans, including spans across lines, or fenced code remain unchanged. Escaped or unmatched backticks do not start an inline code span. The active session continues, and section lookup uses the managed note reader. Success says “Moved to <note> › <section>”.
+
+Each successful move to another note keeps the entire source note as it was before the move in a uniquely named hidden `.note-*.pending` file beside the source. These files remain until you remove them. They can contain private or deleted text, consume storage, and sync with your vault. To inspect one, open the source folder in Finder and press **Command-Shift-period** to show hidden files. Copy the intended pending file outside the vault and give the copy a `.md` extension to read it. Check the source note, destination note and recovery copy before removing anything. When no move is in progress, move only the intended pending file to Trash. Avoid deleting pending files in bulk. Synced copies or version history may retain the contents after removal.
+
+The move checks for conflicting edits during cleanup and rollback and preserves notes when it cannot safely undo its changes. If a rollback cannot safely complete, “Couldn’t move capture” asks you to check both notes for copies. When a verified hidden `.note-*.pending` recovery file is available, an alert shows its path and offers **Reveal in Finder**. If the original note is available only in memory, **Save As…** offers a way to save a copy. You can retry after cancellation or a save failure, or explicitly confirm discarding the in-memory copy. While the capture toast is visible, the command opens its existing destination picker instead.
+
 To choose before saving, use **⌃⇧C** for selection or **⌃⇧S** for an area. These outside-session
 shortcuts open **Add to note…** immediately, with note suggestions. A chosen title routes to an
 existing root note, then a matching session title, then Inbox, or a new root note; nested notes
@@ -141,8 +148,7 @@ choice; closing keeps the draft text, and the next quick note or normal capture 
 The caret and selection lines show dimmed syntax; other lines render
 without the syntax. Bullets display as •, and clickable task boxes support undo.
 The stored text stays Markdown. ⌘↩ (including keypad Enter) saves and appends to
-the active session by default. With no session routing or Browse destination, the footer says “Add to note”
-for an existing path or Inbox and “Create note” otherwise. Its name comes
+the active session by default. The footer says “Adding to <note>” for a selected note, active session, or typed title that resolves to an existing note; for a selected note or the active session it appends ` › <latest section>` when that note has a `## ` subheading. A folder quick note otherwise says “Creating a note in <folder>” using the folder's last path component, and other new notes say “Creating a note”. Its name comes
 from the first non-empty line with Markdown removed, or “Note yyyy-MM-dd HH.mm”
 if nothing remains. An unqualified name keeps the 60-character display-title cap
 (then “…”). A path is parsed before display truncation: each component is cleaned

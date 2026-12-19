@@ -15,6 +15,7 @@ All notable changes to focusnotes are recorded here. The format follows
 - On macOS, selection captures from Safari, Chrome, and Edge link to the selected passage, so the Source link scrolls the page to that text. Captures from a PDF in Preview or Skim link to the file, with the page number when the window title shows it. A capture that has only an app or window heading can take a `[Source](<url>)` line pasted under its marker.
 - Passage links preserve the URL path, query, and anchor when replacing a directive. PDF page detection uses the viewer's page indicator rather than the filename. Windows reads macOS PDF-linked image captures with or without a page number as images for search thumbnails and OCR.
 - Shared conformance fixtures (`conformance/`) that both the Swift reference and the Windows port must pass; regenerate with `swift run CoreChecks --write-conformance`.
+- On macOS, **Move Last Capture…** moves the most recently saved selection or area capture to a picked note during the current app run.
 - Folder paths in note names: a quick-note title such as `science/math/trigonometry` saves in that folder inside the notes folder, and a leading `/` (`/Desktop/ideas`) saves relative to your home folder. Missing folders are created. Notes saved in your home folder this way are tracked for search and file changes; the home folder itself is never scanned.
 - Writing outside a session: **Write outside session** in the quick note (⇧⌘N; Ctrl+Shift+N on Windows) and **Quick-note Outside Session** (⌃⇧N; Ctrl+Shift+W) save a one-off note elsewhere, and **Capture Selection/Area Outside Session…** (⌃⇧C and ⌃⇧S; Ctrl+Shift+Q and Ctrl+Shift+G) open **Add to note…** immediately, where Escape saves to Inbox. The active session keeps running, and the menu-bar and tray commands work even when these shortcuts are unavailable.
 - Folder shortcuts: up to 20 global shortcuts that open a quick note in a chosen folder or start or resume a session in `Sessions/<folder>/`. Set them up in **Folder Shortcuts…** on macOS, or in **Settings… → Folder Shortcuts**, Setup or the tray's **Folder Shortcuts** submenu on Windows.
@@ -26,8 +27,9 @@ All notable changes to focusnotes are recorded here. The format follows
 
 ### Changed
 
-- A quick note whose title names an existing note at that exact path (or `Inbox`) now appends to it instead of creating `Title 2.md`, and the toast says "Note added". **Save as New Note** (⌥⌘↩; Ctrl+Alt+Enter on Windows) still creates a numbered note, and the editor footer says **Add to note** when a save will append.
+- A quick note whose title names an existing note at that exact path (or `Inbox`) now appends to it instead of creating `Title 2.md`, and the toast says "Note added". **Save as New Note** (⌥⌘↩; Ctrl+Alt+Enter on Windows) still creates a numbered note, and the editor footer says **Adding to <note>** when a save will append.
 - The **Write a Note…** menu and tray command is now called **Quick-note**.
+- On macOS, the quick-note title and save caption stay visible; the caption says **Adding to <note>** (and the latest section when present), **Creating a note in <folder>** for folder quick notes, or **Creating a note** otherwise. These replace the old **Add to note** and **Create note** footer captions. Capture toasts name their destination and section. Windows is unchanged.
 
 ### Fixed
 

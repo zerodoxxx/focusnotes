@@ -11,6 +11,12 @@ public actor NoteWriter {
     private let afterAppend: (@Sendable (URL) -> Void)?
     private let beforeAppend: (@Sendable (URL) -> Void)?
     private var appendCache = NoteFile.AppendCache()
+    // The file format has no end marker. Keep just the most recent selection for Move Last Capture.
+    private var lastSelection: (id: UUID, body: String)?
+
+    private static func formattedBody(_ block: String) -> String {
+        String(CaptureFormat.splitMarkerLine(block).body.dropFirst().dropLast())
+    }
 
     @_spi(Checks)
     public var appendCacheStatistics: (fullScans: Int, cachedFiles: Int) {
@@ -55,6 +61,9 @@ public actor NoteWriter {
                             to: location.url, cache: &appendCache, identityPrefix: CaptureFormat.identityPrefix(for: capture),
                             sourceHeading: headingSource(capture), equivalentBlocks: legacyBlocks(capture, block: block),
                             calendar: calendar, beforeWrite: beforeAppend, afterWrite: afterAppend)
+        if CaptureFormat.groupsBySource(capture) {
+            lastSelection = (capture.id, Self.formattedBody(block))
+        }
     }
 
     /// Retries keep the original marker and asset path, including after journal replay.
@@ -79,6 +88,192 @@ public actor NoteWriter {
                             savedNoteMarker: savedNoteMarker, sourceHeading: headingSource(capture),
                             equivalentBlocks: legacyBlocks(capture, block: block), calendar: calendar,
                             beforeWrite: beforeAppend, afterWrite: afterAppend)
+        if CaptureFormat.groupsBySource(capture) {
+            lastSelection = (capture.id, Self.formattedBody(block))
+        }
+    }
+
+    private var beforeMoveRemoval: (@Sendable (URL) throws -> Void)?
+    private var beforeMoveSwap: (@Sendable (URL) throws -> Void)?
+    private var beforeMoveReceipt: (@Sendable (URL) -> Void)?
+    private var beforeMoveCleanup: (@Sendable (URL) -> Void)?
+    private var beforeMoveRollback: (@Sendable (URL) -> Void)?
+    private var moveRecoveryFailure: (@Sendable (URL) -> Void)?
+
+    /// Simulates changes while the displaced source is retained, before final validation.
+    @_spi(Checks)
+    public func setCaptureMoveRecoveryFailure(_ hook: (@Sendable (URL) -> Void)?) {
+        moveRecoveryFailure = hook
+    }
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveCleanup(_ hook: (@Sendable (URL) -> Void)?) {
+        beforeMoveCleanup = hook
+    }
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveRollback(_ hook: (@Sendable (URL) -> Void)?) {
+        beforeMoveRollback = hook
+    }
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveReceipt(_ hook: (@Sendable (URL) -> Void)?) {
+        beforeMoveReceipt = hook
+    }
+
+    @_spi(Checks)
+    public func setBeforeCaptureMoveRemoval(_ hook: (@Sendable (URL) throws -> Void)?) {
+        beforeMoveRemoval = hook
+    }
+
+    /// Runs after the source's final identity check, immediately before its atomic swap.
+    @_spi(Checks)
+    public func setBeforeCaptureMoveSwap(_ hook: (@Sendable (URL) throws -> Void)?) {
+        beforeMoveSwap = hook
+    }
+
+    func moveCapture(id: UUID, from source: Destination, to destination: Destination) throws {
+        let sourceLocation: VaultManagedLocation
+        let snapshot: NoteFile.MoveSnapshot
+        do {
+            sourceLocation = try vault.managedLocation(of: source.url)
+            snapshot = try NoteFile.moveSnapshot(in: sourceLocation.anchor, relativePath: sourceLocation.relativePath)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            throw CaptureMoveError.notFound(noteTitle: source.title)
+        } catch {
+            throw CaptureMoveError.writeFailed(noteTitle: source.title)
+        }
+        let originalBody = lastSelection?.id == id ? lastSelection?.body : nil
+        guard let block = CaptureMoveBlock(id: id, contents: snapshot.contents, originalBody: originalBody) else {
+            throw CaptureMoveError.notFound(noteTitle: source.title)
+        }
+        let text = block.rewritingImages(from: source.url, to: destination.url)
+        let movedBody = Self.formattedBody(text)
+        let target: VaultManagedLocation
+        var appended: NoteFile.AppendedBytes?
+        let targetSnapshot: NoteFile.MoveSnapshot
+        do {
+            target = try vault.managedLocation(of: destination.url)
+            try prepareParentDirectory(for: target)
+            // An identical copy completes an interrupted move; a different one must not cost source text.
+            func hasIdenticalCopy() throws -> Bool {
+                let existing: NoteFile.MoveSnapshot
+                do { existing = try NoteFile.moveSnapshot(in: target.anchor, relativePath: target.relativePath) }
+                catch let error as POSIXError where error.code == .ENOENT { return false }
+                guard let copy = CaptureMoveBlock(id: id, contents: existing.contents, originalBody: movedBody) else { return false }
+                guard Self.comparable(copy.text) == Self.comparable(text) else {
+                    throw CaptureMoveError.conflict(noteTitle: destination.title)
+                }
+                return true
+            }
+            if try !hasIdenticalCopy() {
+                let identity = CaptureFormat.markerPrefix + id.uuidString.lowercased()
+                appended = try NoteFile.append(block: text, header: headerLine(title: destination.title), root: target.anchor,
+                                               relativePath: target.relativePath, to: target.url, cache: &appendCache,
+                                               identityPrefix: identity, unlessMarkerExists: identity, markerIsIdentity: true,
+                                               sourceHeading: block.heading, calendar: calendar, trackRollback: true, beforeReceipt: beforeMoveReceipt)
+                // The marker appeared since the check: proceed only if it is an identical copy.
+                if appended == nil, try !hasIdenticalCopy() { throw CaptureMoveError.conflict(noteTitle: destination.title) }
+            }
+            targetSnapshot = try NoteFile.moveSnapshot(in: target.anchor, relativePath: target.relativePath)
+            guard let copy = CaptureMoveBlock(id: id, contents: targetSnapshot.contents, originalBody: movedBody),
+                  Self.comparable(copy.text) == Self.comparable(text) else {
+                throw CaptureMoveError.conflict(noteTitle: destination.title)
+            }
+        } catch {
+            if error is NoteFile.MoveAppendIncomplete { throw PartialMoveFailure() }
+            if appended != nil { throw PartialMoveFailure() }
+            if let failure = error as? CaptureMoveError { throw failure }
+            throw CaptureMoveError.writeFailed(noteTitle: destination.title)
+        }
+        do {
+            try beforeMoveRemoval?(source.url)
+            let swapHook = beforeMoveSwap
+            let cleanupHook = beforeMoveCleanup
+            let failureHook = moveRecoveryFailure
+            try NoteFile.replaceContents(block.remainder, matching: snapshot,
+                                         in: sourceLocation.anchor, relativePath: sourceLocation.relativePath,
+                                         beforeSwap: swapHook.map { hook in { try hook(source.url) } },
+                                         beforeCleanup: { cleanupHook?(destination.url) },
+                                         afterCleanupFailure: failureHook.map { hook in { hook(destination.url) } },
+                                         confirmDestination: {
+                let current = try NoteFile.moveSnapshot(in: target.anchor, relativePath: target.relativePath)
+                guard current.fingerprint == targetSnapshot.fingerprint, current.contents == targetSnapshot.contents else {
+                    throw POSIXError(.EAGAIN)
+                }
+            }, retainDisplaced: true)
+            if lastSelection?.id == id { lastSelection = (id, movedBody) }
+        } catch let recovery as NoteFile.MoveRecoveryRequired {
+            throw PartialMoveFailure(recovery, beside: sourceLocation.url)
+        } catch {
+            let failure: CaptureMoveError
+            if let posix = error as? POSIXError, (posix.code == .EAGAIN || posix.code == .ENOENT) {
+                failure = .sourceChanged(noteTitle: source.title)
+            } else { failure = .writeFailed(noteTitle: source.title) }
+            if let appended {
+                let rollbackHook = beforeMoveRollback
+                do {
+                    guard try NoteFile.removeAppended(appended, in: target.anchor, relativePath: target.relativePath,
+                                                      beforeIsolation: { rollbackHook?(destination.url) }) else {
+                        throw PartialMoveFailure()
+                    }
+                } catch let recovery as NoteFile.MoveRecoveryRequired {
+                    throw PartialMoveFailure(recovery, beside: target.url)
+                } catch { throw PartialMoveFailure() }
+            }
+            throw failure
+        }
+    }
+
+    private struct PartialMoveFailure: LocalizedError, CustomNSError, CustomStringConvertible {
+        let recoveryURL: URL?
+        let recoveryFailed: Bool
+        let validateRecovery: (@Sendable (URL) -> Bool)?
+        let recoveryContents: (@Sendable () -> Data)?
+
+        init() {
+            recoveryURL = nil
+            recoveryFailed = false
+            validateRecovery = nil
+            recoveryContents = nil
+        }
+
+        init(_ recovery: NoteFile.MoveRecoveryRequired, beside note: URL) {
+            let candidate = recovery.name.map { note.deletingLastPathComponent().appendingPathComponent($0) }
+            validateRecovery = recovery.validate
+            recoveryContents = recovery.contents
+            recoveryURL = candidate.flatMap { recovery.validate?($0) == true ? $0 : nil }
+            recoveryFailed = recoveryURL == nil
+        }
+
+        var errorDescription: String? {
+            let message = "The move could not be completed safely. Check both notes for copies."
+            if let recoveryURL, validateRecovery?(recoveryURL) == true {
+                return message + " Recovery file: " + recoveryURL.path
+            }
+            if recoveryFailed || recoveryURL != nil { return message + " A verified recovery file is unavailable." }
+            return message
+        }
+
+        var description: String { "Capture move failed" }
+
+        var errorUserInfo: [String: Any] {
+            var info: [String: Any] = [NSLocalizedDescriptionKey: errorDescription ?? "Move failed"]
+            if let recoveryURL, let validateRecovery, validateRecovery(recoveryURL) {
+                info[NSURLErrorKey] = recoveryURL
+                let validator: (URL) -> Bool = { url in validateRecovery(url) }
+                info["FocusNotesRecoveryValidator"] = validator
+            }
+            if let recoveryContents {
+                let contents: () -> Data = { recoveryContents() }
+                info["FocusNotesRecoveryContents"] = contents
+            }
+            return info
+        }
+    }
+
+    private static func comparable(_ text: String) -> String {
+        text.trimmingCharacters(in: .newlines)
     }
 
     public func setThought(_ text: String?, forCapture id: UUID, inNoteAt url: URL, at date: Date) async throws {

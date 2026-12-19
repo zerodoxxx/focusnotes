@@ -125,7 +125,7 @@ private final class SearchSnapshot {
 }
 
 @MainActor
-final class AppController: NSObject, NSMenuDelegate {
+final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let pipeline: CapturePipeline
     let presentsUI: Bool
     private let onToast: ((Toast) -> Void)?
@@ -174,6 +174,8 @@ final class AppController: NSObject, NSMenuDelegate {
     private var recordingShortcut = false
     private var folderShortcutStore: FolderShortcutStore { pipeline.folderShortcuts }
     private var sessionItem: NSMenuItem?
+    /// Kept in memory: Move Last Capture… targets the capture saved in this launch, so it is not persisted.
+    private var lastCapture: (id: UUID, destination: Destination)?
     private var accessibilityItem: NSMenuItem?
     private var screenRecordingItem: NSMenuItem?
     private var semanticModels: SemanticModelsMenu?
@@ -940,14 +942,16 @@ final class AppController: NSObject, NSMenuDelegate {
                 let initiallyPinned = noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? state.pinOnSave
                 // Persist a shortcut's explicit destination before editing an existing draft.
                 try pipeline.drafts.store(draft, pinOnSave: state.pinOnSave, folder: folder)
+                let initialSection: String?
+                if let destination = state.destination { initialSection = await pipeline.section(of: destination) } else { initialSection = nil }
                 // A folder is not a chosen note: its label only titles the blank editor, so typed names still resolve.
-                editor.present(destination: state.destinationLabel, fallbackTitle: state.folderLabel, isPinned: initiallyPinned, draft: draft, handlers: NoteEditorHandlers(
-                    onDraft: { [weak editor] text in
+                editor.present(destination: state.destinationLabel, fallbackTitle: state.folderLabel, saveLabel: state.saveLabel(section: initialSection), isPinned: initiallyPinned, draft: draft, handlers: NoteEditorHandlers(
+                    onDraft: { [weak controller, weak editor] text in
                         let blank = CaptureFormat.isBlank(text)
                         try pipeline.drafts.flushScheduledStore(text, pinOnSave: state.pinOnSave(forDraft: text), folder: state.folder)
                         if blank {
                             state.dropPinOnSaveForBlankDraft()
-                            editor?.setDestination(state.destinationLabel, isPinned: noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false)
+                            controller?.applyDestination(editor: editor, state: state, isPinned: { noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false })
                         }
                     },
                     onSubmit: { [weak controller] text in
@@ -960,7 +964,7 @@ final class AppController: NSObject, NSMenuDelegate {
                         if CaptureFormat.isBlank(text) {
                             do { try state.restoreSessionDestination(sessionDestination, drafts: pipeline.drafts) }
                             catch { controller?.report(error, title: "Couldn't reset draft pin"); return }
-                            editor?.setDestination(state.destinationLabel, isPinned: noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false)
+                            controller?.applyDestination(editor: editor, state: state, isPinned: { noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false })
                             return
                         }
                         controller?.enqueue(runsDuringQuit: true) { controller in
@@ -1003,7 +1007,7 @@ final class AppController: NSObject, NSMenuDelegate {
                                 state.destination = try pipeline.pickedDestination(noteID: item.id, title: item.title,
                                                                                    kind: state.kinds[item.id] ?? .note)
                             } catch { controller?.report(error, title: "Couldn't select note"); return }
-                            editor?.setDestination(item.title, isPinned: pipeline.pins.isPinned(item.id))
+                            controller?.applyDestination(editor: editor, state: state, isPinned: { pipeline.pins.isPinned(item.id) })
                         case .open:
                             do { controller?.openNote(try pipeline.vault.noteLocation(forID: item.id).url) }
                             catch { controller?.report(error, title: "Couldn't open note") }
@@ -1033,7 +1037,7 @@ final class AppController: NSObject, NSMenuDelegate {
                         }
                         if blank {
                             state.dropPinOnSaveForBlankDraft()
-                            editor?.setDestination(state.destinationLabel, isPinned: noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false)
+                            controller?.applyDestination(editor: editor, state: state, isPinned: { noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false })
                         }
                     },
                     existingTitleForText: { text in
@@ -1049,7 +1053,7 @@ final class AppController: NSObject, NSMenuDelegate {
                         { [weak controller, weak editor] in
                             do { try state.toggleOutsideSession(sessionDestination: sessionDestination, drafts: pipeline.drafts) }
                             catch { controller?.report(error, title: "Couldn't change note destination"); return }
-                            editor?.setDestination(state.destinationLabel, isPinned: noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false)
+                            controller?.applyDestination(editor: editor, state: state, isPinned: { noteID(state.destination).map { pipeline.pins.isPinned($0) } ?? false })
                         }
                     }))
                 Task { @MainActor [weak controller, weak state, weak editor] in
@@ -1060,6 +1064,17 @@ final class AppController: NSObject, NSMenuDelegate {
                     editor?.refreshBrowseItems()
                 }
             } catch { controller.report(error, title: "Couldn't restore draft") }
+        }
+    }
+
+    /// Shows the chosen note's label at once, then again with its section once the note has been read.
+    private func applyDestination(editor: NoteEditorPanel?, state: QuickNoteState, isPinned: @escaping @MainActor () -> Bool) {
+        editor?.setDestination(state.destinationLabel, saveLabel: state.saveLabel(section: nil), isPinned: isPinned())
+        guard let destination = state.destination else { return }
+        Task { @MainActor [weak self, weak state, weak editor] in
+            let section = await self?.pipeline.section(of: destination)
+            guard let state, let editor, state.destination == destination, self?.editor === editor else { return }
+            editor.setDestination(state.destinationLabel, saveLabel: state.saveLabel(section: section), isPinned: isPinned())
         }
     }
 
@@ -1457,6 +1472,7 @@ final class AppController: NSObject, NSMenuDelegate {
         menu.addItem(menuItem("Capture Area", hotkey: .captureRegion, action: #selector(menuCaptureRegion)))
         menu.addItem(menuItem("Capture Selection Outside Session…", hotkey: .captureSelectionOutsideSession, action: #selector(menuCaptureSelectionOutsideSession)))
         menu.addItem(menuItem("Capture Area Outside Session…", hotkey: .captureRegionOutsideSession, action: #selector(menuCaptureRegionOutsideSession)))
+        menu.addItem(menuItem("Move Last Capture…", action: #selector(menuMoveLastCapture)))
         menu.addItem(menuItem("Search Notes…", hotkey: .search, action: #selector(menuSearch)))
         let session = menuItem("Start Session…", hotkey: .toggleSession, action: #selector(menuSession))
         sessionItem = session
@@ -1644,6 +1660,114 @@ final class AppController: NSObject, NSMenuDelegate {
     @objc private func menuCaptureRegionOutsideSession() {
         captureFromMenu { controller, context in controller.capture(.region, outsideSession: true, fromHotkey: false, context: context) }
     }
+    @objc private func menuMoveLastCapture() { afterMenu { [weak self] in self?.moveLastCapture() } }
+
+    /// NSMenu autoenabling would overwrite a manually set isEnabled, so the item is validated on each open.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(menuMoveLastCapture) else { return true }
+        return lastCapture != nil
+    }
+
+    /// A pending capture is still in its toast, so it takes the choose-note flow instead of a move.
+    private func moveLastCapture() {
+        if let pending = captures.pending {
+            showTitlePicker(for: pending.id)
+            return
+        }
+        guard let last = lastCapture else { return }
+        enqueue { controller in
+            guard await controller.closePanels() else { return }
+            let suggestions = await controller.suggestionSnapshot(sessionsOnly: false)
+            guard await controller.waitForAcquisition() else { return }
+            controller.presentInput(placeholder: "Move capture to…", suggestions: suggestions, suggestionValue: { $0.path },
+                                    onAccept: { [weak controller] text in
+                guard let controller else { return }
+                guard let picked = suggestions.first(where: { $0.path == text }) else {
+                    // Typed titles resolve only inside CaptureService.route, which needs a Capture, so a move takes a picked note.
+                    controller.showToast(Toast(style: .warning, title: "Choose a note from the list"))
+                    return
+                }
+                controller.performMove(of: last, toNoteID: picked.path, noteTitle: picked.title, kind: picked.kind)
+            }, onSubmit: { _ in }, onCancel: {})
+        }
+    }
+
+    /// The picker callback returns before the move finishes, so the move runs in its own task.
+    /// A failed move leaves the capture and `lastCapture` where they were.
+    private func performMove(of last: (id: UUID, destination: Destination), toNoteID noteID: String, noteTitle: String, kind: NoteKind) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let destination = try pipeline.pickedDestination(noteID: noteID, title: noteTitle, kind: kind)
+                let moved = try await pipeline.moveCapture(id: last.id, from: last.destination, to: destination)
+                try? await pipeline.index.reindex(note: last.destination.url)
+                try? await pipeline.index.reindex(note: moved.destination.url)
+                if lastCapture?.id == last.id { lastCapture = (last.id, moved.destination) }
+                let session = await pipeline.currentSession()
+                let title = "Moved to \(moved.destination.title)" + (moved.section.map { " › \($0)" } ?? "")
+                    + (session.map { " · " + Self.stillActive($0.name) } ?? "")
+                showToast(Toast(style: .success, title: title, duration: 1.6))
+            } catch {
+                logger.error("Move capture failed (\(AppErrorLog.summary(error), privacy: .public))")
+                let recoveryContents = (error as NSError).userInfo["FocusNotesRecoveryContents"] as? () -> Data
+                if let recovery = (error as NSError).userInfo[NSURLErrorKey] as? URL,
+                   recovery.isFileURL, recovery.lastPathComponent.hasPrefix(".note-"),
+                   recovery.lastPathComponent.hasSuffix(".pending"),
+                   let validate = (error as NSError).userInfo["FocusNotesRecoveryValidator"] as? (URL) -> Bool,
+                   validate(recovery) {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn't move capture"
+                    alert.informativeText = "A recovery copy is available at:\n\(recovery.path)\nCheck both notes for copies."
+                    alert.addButton(withTitle: "Reveal in Finder")
+                    alert.addButton(withTitle: "Close")
+                    let reveal = alert.runModal() == .alertFirstButtonReturn
+                    if validate(recovery) {
+                        if reveal { revealNote(recovery) }
+                        return
+                    }
+                }
+                if let recoveryContents {
+                    saveCaptureRecovery(recoveryContents)
+                    return
+                }
+                showToast(Toast(style: .warning, title: "Couldn't move capture",
+                                subtitle: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            }
+        }
+    }
+
+    private func saveCaptureRecovery(_ contents: () -> Data) {
+        while true {
+            let alert = NSAlert()
+            alert.messageText = "Save the recovery copy"
+            alert.informativeText = "The original note is still in memory. Save a copy to keep its contents."
+            alert.addButton(withTitle: "Save As…")
+            alert.addButton(withTitle: "Discard…")
+            if alert.runModal() != .alertFirstButtonReturn {
+                let confirm = NSAlert()
+                confirm.messageText = "Discard the recovery copy?"
+                confirm.informativeText = "The original note contents held in memory will be lost."
+                confirm.addButton(withTitle: "Keep Recovery Copy")
+                confirm.addButton(withTitle: "Discard")
+                if confirm.runModal() == .alertSecondButtonReturn { return }
+                continue
+            }
+            let panel = NSSavePanel()
+            panel.title = "Save Recovery Copy"
+            panel.nameFieldStringValue = "Recovered Note.md"
+            guard panel.runModal() == .OK, let url = panel.url else { continue }
+            do {
+                try contents().write(to: url, options: .withoutOverwriting)
+                return
+            } catch {
+                let failure = NSAlert()
+                failure.messageText = "Couldn't save recovery copy"
+                failure.informativeText = "Choose a new file name and try again."
+                failure.addButton(withTitle: "OK")
+                failure.runModal()
+            }
+        }
+    }
     @objc private func menuSearch() { afterMenu { [weak self] in self?.openSearch() } }
     @objc private func menuWriteNote() { afterMenu { [weak self] in self?.openNoteEditor() } }
     @objc private func menuWriteNoteOutsideSession() { afterMenu { [weak self] in self?.openNoteEditor(outsideSession: true) } }
@@ -1698,6 +1822,11 @@ final class AppController: NSObject, NSMenuDelegate {
 extension AppController: CaptureQueueHost {
     func captureStaged(_ capture: PendingCapture, outsideSession: Bool, previousNotice: String?) async {
         let session = await pipeline.currentSession()
+        var sectionSuffix = ""
+        if session != nil, let destination = try? await pipeline.sessionDestination(),
+           let section = await pipeline.section(of: destination) {
+            sectionSuffix = " › \(section)"
+        }
         guard presentsUI, captures.isPending(capture.id), !isTerminating else { return }
         if outsideSession {
             showTitlePicker(for: capture.id)
@@ -1708,7 +1837,7 @@ extension AppController: CaptureQueueHost {
         // Fold the notice into this toast so it cannot hide it.
         let subtitle = [capture.subtitle, previousNotice].compactMap { $0 }.joined(separator: " · ")
         let saved = Toast(style: .success,
-                          title: session.map { "Added to \($0.name)" } ?? "Saved to \(Vault.inboxTitle)",
+                          title: session.map { "Added to \($0.name)\(sectionSuffix)" } ?? "Saved to \(Vault.inboxTitle)",
                           subtitle: subtitle, hint: .init(key: capture.trigger.hotkey.displayString, label: "choose note"),
                           action: .init(title: "Add a thought") { [weak self] in self?.openThought(for: capture) })
         if previousNotice != nil { onToast?(saved) }
@@ -1725,9 +1854,14 @@ extension AppController: CaptureQueueHost {
         }
     }
 
+    func captureCommitted(_ saved: SavedCapture) async {
+        lastCapture = (saved.captureID, saved.destination)
+    }
+
     func captureSaved(_ saved: SavedCapture, outsideSession: Bool) async {
         let session = outsideSession ? await pipeline.currentSession() : nil
         let title = "\(outsideSession ? "Added" : "Saved") to \(saved.destination.title)"
+            + (saved.section.map { " › \($0)" } ?? "")
             + (session.map { " · " + Self.stillActive($0.name) } ?? "")
         if captures.pending == nil { showToast(Toast(style: .success, title: title, duration: 1.6)) }
     }

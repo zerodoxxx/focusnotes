@@ -17,6 +17,18 @@ func checkCaptureService() async throws {
     let service = CaptureService(vault: vault, sessions: sessions, writer: writer, now: clock, makeID: makeID)
     let png = Data([0x89, 0x50, 0x4E, 0x47])
 
+    let sectionStore = SessionStore(stateDirectory: base.appendingPathComponent("SectionState"), vault: vault, calendar: calendar, now: clock)
+    let sectionService = CaptureService(vault: vault, sessions: sectionStore, writer: writer, now: clock)
+    _ = try await sectionStore.start(name: "Section Safety")
+    let sectionURL = vault.sessionsURL.appendingPathComponent("Section Safety.md")
+    let externalURL = base.appendingPathComponent("external-section.md")
+    try checkWrite("## Outside\n", to: externalURL)
+    try FileManager.default.removeItem(at: sectionURL)
+    try FileManager.default.createSymbolicLink(at: sectionURL, withDestinationURL: externalURL)
+    let sectionDestination = try await sectionService.sessionDestination()!
+    let exposed = try? await sectionService.section(of: sectionDestination)
+    try require(exposed == nil, "section lookup must not follow a substituted symlink")
+
     let unavailableRoot = base.appendingPathComponent("UnavailableVault", isDirectory: true)
     let unavailableVault = Vault(root: unavailableRoot)
     let unavailableSessions = SessionStore(stateDirectory: base.appendingPathComponent("UnavailableState"),
