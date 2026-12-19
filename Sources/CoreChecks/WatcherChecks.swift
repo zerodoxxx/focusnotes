@@ -196,6 +196,31 @@ func checkVaultWatcherEventClassification() throws {
     // FSEvents reports the /private spelling of a /var temp root, which is the form that stops resolving once the leaf is gone.
     let fsEventsRealPath = realPath.hasPrefix("/var/") ? "/private" + realPath : realPath
 
+    let destination = realRoot.appendingPathComponent("B.md")
+    let replaced = realRoot.appendingPathComponent("A.md")
+    try checkWrite("# A\n\nolduniqueword\n", to: replaced)
+    try checkWrite("# B\n\notherword\n", to: destination)
+    for eventPath in [fsEventsRealPath + "/A.md", linkedRoot.appendingPathComponent("A.md").path] {
+        let regular = VaultWatcher.changeForChecks(
+            events: [watcherCheckEvent(eventPath,
+                                       kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)],
+            vault: linkedVault
+        )
+        try require(regular.notesChanged == ["A.md"] && !regular.needsFullSync,
+                    "an ordinary note under an aliased root must remain scoped, got \(regular)")
+    }
+    try FileManager.default.removeItem(at: replaced)
+    try FileManager.default.createSymbolicLink(at: replaced, withDestinationURL: destination)
+    for eventPath in [fsEventsRealPath + "/A.md", linkedRoot.appendingPathComponent("A.md").path] {
+        let replacement = VaultWatcher.changeForChecks(
+            events: [watcherCheckEvent(eventPath,
+                                       kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)],
+            vault: linkedVault
+        )
+        try require(replacement.needsFullSync,
+                    "a note replaced by an in-vault symlink must request a full sync, got \(replacement)")
+    }
+
     let deletedNote = VaultWatcher.changeForChecks(
         events: [watcherCheckEvent(fsEventsRealPath + "/Deleted.md",
                                    kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)],

@@ -1,4 +1,5 @@
 @_spi(Checks) import Core
+import Darwin
 import Foundation
 
 func checkTargetedSyncUpdatesOnlyChangedNote() async throws {
@@ -159,6 +160,49 @@ func checkTargetedSyncFallsBackWhenAmbiguous() async throws {
 
     let unregistered = try await index.sync(noteIDs: ["file:///nonexistent/unregistered.md"])
     try require(unregistered.fullScan, "an unreadable note id must fall back to a full scan instead of throwing")
+
+    try await checkTargetedSyncUnicodeDeletion()
+}
+
+private func checkTargetedSyncUnicodeDeletion() async throws {
+    let base = try checkMakeDirectory("targeted-sync-unicode")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let composed = "\u{00E9}.md"
+    let decomposed = "e\u{0301}.md"
+    let path = vault.root.path + "/" + composed
+    // Use POSIX directly so Foundation does not normalize the filename before creation.
+    let descriptor = path.withCString { open($0, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+    try require(descriptor >= 0, "create Unicode note with composed UTF-8 bytes")
+    let contents = "# Unicode\n\nunicodedeletionword\n"
+    let written = contents.withCString { write(descriptor, $0, strlen($0)) }
+    let closed = close(descriptor)
+    try require(written == contents.utf8.count && closed == 0, "write Unicode note")
+
+    let ordinary = vault.root.appendingPathComponent("Ordinary.md")
+    try checkWrite("# Ordinary\n\nordinarydeletionword\n", to: ordinary)
+    let index = try SearchIndex(vault: vault, databaseURL: base.appendingPathComponent("index.sqlite"), calendar: checkCalendar())
+    _ = try await index.sync()
+    let initial = try await index.search("unicodedeletionword")
+    try require(initial.count == 1, "Unicode note should initially be indexed")
+    let storedComposed = initial[0].notePath.utf8.elementsEqual(composed.utf8)
+    let removed = path.withCString { unlink($0) }
+    try require(removed == 0, "delete Unicode note")
+    let result = try await index.sync(noteIDs: [decomposed])
+    if storedComposed {
+        try require(result.fullScan, "different Unicode byte spellings must force a full scan")
+    } else {
+        try require(!result.fullScan, "a filesystem-normalized spelling should remain targeted")
+    }
+    let unicodeHits = try await index.search("unicodedeletionword")
+    try require(unicodeHits.isEmpty, "deleted Unicode note must not remain searchable")
+
+    try FileManager.default.removeItem(at: ordinary)
+    let ordinaryResult = try await index.sync(noteIDs: ["Ordinary.md"])
+    let ordinaryHits = try await index.search("ordinarydeletionword")
+    try require(!ordinaryResult.fullScan && ordinaryResult.stats.removed == 1 && ordinaryHits.isEmpty,
+                "a matching deletion should remain targeted and remove its search results")
 }
 
 private func targetedSyncCaptureService(vault: Vault, stateDirectory: URL, now: Date, calendar: Calendar) -> CaptureService {

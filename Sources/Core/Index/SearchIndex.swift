@@ -208,7 +208,9 @@ public actor SearchIndex {
             if try storedFingerprint(notePath: id) != nil { continue }
             if storedPaths == nil { storedPaths = try allStoredPaths() }
             let key = Self.comparisonKey(id)
-            if storedPaths?.contains(where: { $0 != id && Self.comparisonKey($0) == key }) == true {
+            // The exact database lookup missed. Swift string equality treats different
+            // Unicode spellings as equal, but SQLite stores their bytes separately.
+            if storedPaths?.contains(where: { Self.comparisonKey($0) == key }) == true {
                 throw TargetedSyncFallback()
             }
         }

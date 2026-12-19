@@ -1201,6 +1201,8 @@ public final class VaultWatcher: @unchecked Sendable {
         var notesChanged = Set<String>()
         var assetsChanged = Set<String>()
         var needsFullSync = false
+        let root = vault.root.standardizedFileURL.resolvingSymlinksInPath()
+        let rootComponents = root.pathComponents
         for event in events {
             let flags = event.flags
             if hasFlag(flags, kFSEventStreamEventFlagMustScanSubDirs)
@@ -1221,6 +1223,25 @@ public final class VaultWatcher: @unchecked Sendable {
                 }
                 continue
             }
+            // An event can arrive after its original note has been replaced by a symlink.
+            // In that case the resolved path names the destination, leaving the old row stale.
+            let eventComponents = eventURL.pathComponents
+            let originalPath: String?
+            if eventComponents.count > rootComponents.count,
+               Array(eventComponents.prefix(rootComponents.count)) == rootComponents {
+                originalPath = eventComponents.dropFirst(rootComponents.count).joined(separator: "/")
+            } else {
+                // The event may use a different spelling of a symlinked vault root.
+                var ancestor = eventURL.deletingLastPathComponent()
+                var suffix = [eventURL.lastPathComponent]
+                while ancestor.path != "/", ancestor.resolvingSymlinksInPath().pathComponents != rootComponents {
+                    suffix.insert(ancestor.lastPathComponent, at: 0)
+                    ancestor.deleteLastPathComponent()
+                }
+                originalPath = ancestor.resolvingSymlinksInPath().pathComponents == rootComponents
+                    ? suffix.joined(separator: "/") : nil
+            }
+            if originalPath != relativePath { needsFullSync = true }
             let components = relativePath.split(separator: "/").map(String.init)
             guard let name = components.last else { continue }
 
