@@ -11,6 +11,7 @@ using Xunit;
 
 namespace CaptureApp.App.Tests;
 
+[Collection("WPF application")]
 public sealed class SearchPanelTests
 {
     [Fact]
