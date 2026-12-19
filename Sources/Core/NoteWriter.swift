@@ -1,5 +1,9 @@
 import Foundation
 
+public enum ThoughtWriteError: Error, Equatable {
+    case captureNotFound
+}
+
 /// Serializes capture and asset writes. Captures append; SessionStore owns safe heading rewrites during renames.
 public actor NoteWriter {
     private let vault: Vault
@@ -270,6 +274,18 @@ public actor NoteWriter {
 
     private static func comparable(_ text: String) -> String {
         text.trimmingCharacters(in: .newlines)
+    }
+
+    public func setThought(_ text: String?, forCapture id: UUID, inNoteAt url: URL, at date: Date) async throws {
+        let location = try vault.managedLocation(of: url)
+        try NoteFile.rewrite(root: location.anchor, relativePath: location.relativePath, at: location.url,
+                             beforeWrite: beforeAppend, afterWrite: afterAppend) { contents in
+            guard let updated = try CaptureFormat.checkedSettingThought(text, forCapture: id, in: contents,
+                                                                         at: date, calendar: calendar) else {
+                throw ThoughtWriteError.captureNotFound
+            }
+            return updated
+        }
     }
 
     private func prepareParentDirectory(for location: VaultManagedLocation) throws {

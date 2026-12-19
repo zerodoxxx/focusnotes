@@ -168,11 +168,16 @@ public static partial class NoteFile
             return;
         }
         if (!OperatingSystem.IsWindows()) { File.Delete(path); return; }
+        DeleteByHandle(stream.SafeFileHandle);
+    }
+
+    private static void DeleteByHandle(SafeFileHandle handle)
+    {
         var disposition = Marshal.AllocHGlobal(1);
         try
         {
             Marshal.WriteByte(disposition, 1);
-            if (!RenameNative.SetInformation(stream.SafeFileHandle, 4, disposition, 1)) throw RenameError();
+            if (!RenameNative.SetInformation(handle, 4, disposition, 1)) throw RenameError();
         }
         finally { Marshal.FreeHGlobal(disposition); }
     }
@@ -222,7 +227,14 @@ public static partial class NoteFile
     {
         if (!OperatingSystem.IsWindows()) { return OpenExclusive(path, FileMode.Open, FileAccess.Read); }
         var handle = RenameNative.CreateFile(FileMetadata.ExtendedPath(path), 0x80010000, 5, 0, 3, 0x00200000, 0);
-        if (handle.IsInvalid) { handle.Dispose(); throw RenameError(); }
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            var message = new Win32Exception(error).Message;
+            if (error == 2) { throw new FileNotFoundException(message, path); }
+            throw new IOException(message);
+        }
         return new FileStream(handle, FileAccess.Read);
     }
 

@@ -92,8 +92,13 @@ final class CaptureCommitQueue {
         }
     }
 
+    private var stagingCount = 0
+    var isStagingCapture: Bool { stagingCount > 0 }
+
     func stage(_ capture: PendingCapture, outsideSession: Bool = false) async {
         guard !isClosed else { return }
+        // A retry can suspend between releasing the old capture and staging its successor.
+        stagingCount += 1
         _ = commitPending()
         // A newer capture saves a retry-pending one to its staged default, then says so.
         var previousNotice: String?
@@ -123,6 +128,7 @@ final class CaptureCommitQueue {
         }
         stagedJob = (capture.id, preparation, persistence)
         pending = capture
+        stagingCount -= 1
         pendingOutsideSession = outsideSession
         // Persist the default job before showing the toast or accepting a note title.
         do { try await persistence.value }

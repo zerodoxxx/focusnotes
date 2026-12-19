@@ -185,7 +185,9 @@ public sealed class IndexTests
     {
         using var e = new CheckVault();
         e.Vault.Prepare();
-        e.Write("Note.md", "# Note\n\ncachecandidate\n");
+        const string captureId = "00000000-0000-4000-8000-000000000001";
+        const string thoughtMarker = "<!-- thought:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 -->";
+        e.Write("Note.md", $"# Note\n\n### Unknown source\n<!-- capture:{captureId} at=2026-10-13T14:30:42+05:30 app=\"\" -->\n\ncachecandidate\n\n{thoughtMarker}\n**My thought**\n\nupgrade thought\n");
         var databasePath = Path.Combine(e.Base, "Cache", "index.sqlite");
         using (var index = new SearchIndex(e.Vault, databasePath, CheckVault.Zone))
         {
@@ -210,6 +212,22 @@ public sealed class IndexTests
         using (var index = new SearchIndex(e.Vault, databasePath, CheckVault.Zone))
         {
             Assert.Equal(2, index.Sync().Added);
+        }
+
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE blocks SET body = body || char(10) || $thought WHERE capture_id = $id";
+            command.Parameters.AddWithValue("$thought", thoughtMarker + "\n**My thought**\n\nupgrade thought");
+            command.Parameters.AddWithValue("$id", captureId);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        SetSchemaVersion(databasePath, 4);
+        using (var index = new SearchIndex(e.Vault, databasePath, CheckVault.Zone))
+        {
+            Assert.Equal(2, index.Sync().Added);
+            Assert.Equal("cachecandidate", Assert.Single(index.Search("cachecandidate")).Body);
         }
     }
 

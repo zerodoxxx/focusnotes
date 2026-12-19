@@ -31,12 +31,16 @@ internal sealed class UiHost : ICaptureHost, IDisposable
     public void StatusChanged() => dispatcher.BeginInvoke(statusChanged);
 
     public Action? OnExpire { get => toast.OnExpire; set => toast.OnExpire = value; }
+    internal event Action? StagedToastDismissed;
 
-    public void ShowToast(AppToast value) => dispatcher.BeginInvoke(() =>
+    public void ShowToast(AppToast value) => dispatcher.BeginInvoke(() => ShowToastNow(value));
+
+    internal void ShowToastNow(AppToast value)
     {
+        dispatcher.VerifyAccess();
         stagedVisible = false;
         toast.Show(Map(value));
-    });
+    }
 
     public void ShowStagedToast(AppToast value) => dispatcher.BeginInvoke(() =>
     {
@@ -48,6 +52,7 @@ internal sealed class UiHost : ICaptureHost, IDisposable
     {
         stagedVisible = false;
         toast.Dismiss(false);
+        StagedToastDismissed?.Invoke();
     });
 
     public void Dispose() => dispatcher.Invoke(() => toast.Dispose());
@@ -60,7 +65,8 @@ internal sealed class UiHost : ICaptureHost, IDisposable
             AppToastStyle.Copied => ToastStyle.Copied,
             _ => ToastStyle.Success
         },
-        value.Title, value.Subtitle, value.HintKey is { } key ? new ToastHint(key, value.HintLabel ?? "") : null, value.Duration);
+        value.Title, value.Subtitle, value.HintKey is { } key ? new ToastHint(key, value.HintLabel ?? "") : null, value.Duration,
+        value.Action is { } action ? new ToastAction(action.Title, action.Invoke) : null);
 }
 
 /// Panel positions persist in the settings.json "panels" section as screen fractions.

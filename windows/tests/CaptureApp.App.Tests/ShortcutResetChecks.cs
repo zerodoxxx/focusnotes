@@ -16,7 +16,7 @@ internal static class ShortcutResetChecks
         Directory.CreateDirectory(directory);
         try
         {
-            var controller = new AppController(app, directory, firstRun: false);
+            using var controller = new AppController(app, directory, firstRun: false);
             var panel = new ShortcutsPanel(controller, () => { });
             const string unreadable = "{\"shortcuts\":\"not an object\"}";
             File.WriteAllText(controller.SettingsPath, unreadable);
