@@ -88,24 +88,42 @@ public final class VectorStore: @unchecked Sendable {
     deinit { sqlite3_close(db) }
 
     public func upsert(key: String, vector: [Float], fingerprint: String? = nil) throws {
-        guard !key.isEmpty, !key.contains("\0"), vector.count == dimensions,
-              fingerprint?.contains("\0") != true else {
-            throw EmbeddingError.invalid("Invalid vector key or dimensions")
-        }
-        let data = try Float16Vectors.encode(normalized(vector))
-        try lock.withLock {
-            let statement = try prepare("INSERT INTO embeddings(key,model_id,dims,vector,fingerprint) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET model_id=excluded.model_id,dims=excluded.dims,vector=excluded.vector,fingerprint=excluded.fingerprint")
-            defer { sqlite3_finalize(statement) }
-            try bind(key, to: statement, at: 1)
-            try bind(modelID, to: statement, at: 2)
-            try check(sqlite3_bind_int(statement, 3, Int32(dimensions)))
-            try data.withUnsafeBytes {
-                try check(sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32($0.count), transient))
+        try upsertBatch([(key, vector, fingerprint)])
+    }
+
+    package func upsertBatch(_ entries: [(key: String, vector: [Float], fingerprint: String?)]) throws {
+        let rows = try entries.map { entry in
+            guard !entry.key.isEmpty, !entry.key.contains("\0"), entry.vector.count == dimensions,
+                  entry.fingerprint?.contains("\0") != true else {
+                throw EmbeddingError.invalid("Invalid vector key or dimensions")
             }
-            if let fingerprint { try bind(fingerprint, to: statement, at: 5) }
-            else { try check(sqlite3_bind_null(statement, 5)) }
-            try check(sqlite3_step(statement), expecting: SQLITE_DONE)
-            cache = nil
+            return (key: entry.key, data: try Float16Vectors.encode(normalized(entry.vector)), fingerprint: entry.fingerprint)
+        }
+        guard !rows.isEmpty else { return }
+        try lock.withLock {
+            let needsTransaction = rows.count > 1
+            if needsTransaction { try exec("BEGIN IMMEDIATE") }
+            do {
+                let statement = try prepare("INSERT INTO embeddings(key,model_id,dims,vector,fingerprint) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET model_id=excluded.model_id,dims=excluded.dims,vector=excluded.vector,fingerprint=excluded.fingerprint")
+                defer { sqlite3_finalize(statement) }
+                try bind(modelID, to: statement, at: 2)
+                try check(sqlite3_bind_int(statement, 3, Int32(dimensions)))
+                for row in rows {
+                    try check(sqlite3_reset(statement))
+                    try bind(row.key, to: statement, at: 1)
+                    try row.data.withUnsafeBytes {
+                        try check(sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32($0.count), transient))
+                    }
+                    if let fingerprint = row.fingerprint { try bind(fingerprint, to: statement, at: 5) }
+                    else { try check(sqlite3_bind_null(statement, 5)) }
+                    try check(sqlite3_step(statement), expecting: SQLITE_DONE)
+                }
+                if needsTransaction { try exec("COMMIT") }
+                cache = nil
+            } catch {
+                if needsTransaction { try? exec("ROLLBACK") }
+                throw error
+            }
         }
     }
 
@@ -129,6 +147,27 @@ public final class VectorStore: @unchecked Sendable {
     }
 
     public func keys() throws -> [String] { try lock.withLock { try loadCache(); return cache!.keys } }
+
+    package func metadataSnapshot() throws -> [String: String?] {
+        try lock.withLock {
+            let statement = try prepare("SELECT key,fingerprint FROM embeddings WHERE model_id=? AND dims=? ORDER BY key")
+            defer { sqlite3_finalize(statement) }
+            try bind(modelID, to: statement, at: 1)
+            try check(sqlite3_bind_int(statement, 2, Int32(dimensions)))
+            var result: [String: String?] = [:]
+            while true {
+                try Task.checkCancellation()
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { return result }
+                try check(code, expecting: SQLITE_ROW)
+                guard let key = sqlite3_column_text(statement, 0) else {
+                    throw EmbeddingError.database("Corrupt fingerprint row")
+                }
+                let fingerprint = sqlite3_column_text(statement, 1).map { String(cString: $0) }
+                result.updateValue(fingerprint, forKey: String(cString: key))
+            }
+        }
+    }
 
     /// Missing fingerprints are deliberately omitted: old vectors remain usable
     /// for search until reconciliation replaces them with a known input.

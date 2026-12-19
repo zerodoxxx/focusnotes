@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
+
+[assembly: InternalsVisibleTo("CaptureApp.AppCore")]
 
 namespace CaptureApp.Embed;
 
@@ -17,6 +20,28 @@ public interface IVectorStore
 
     /// Missing fingerprints are omitted: old vectors stay searchable until reconciliation replaces them.
     IReadOnlyDictionary<string, string> Fingerprints();
+
+    internal IReadOnlyDictionary<string, string?> MetadataSnapshot(CancellationToken cancellationToken)
+    {
+        var keys = Keys();
+        var fingerprints = Fingerprints();
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result[key] = fingerprints.TryGetValue(key, out var fingerprint) ? fingerprint : null;
+        }
+
+        return result;
+    }
+
+    internal void UpsertBatch(IReadOnlyList<(string Key, float[] Vector, string? Fingerprint)> entries)
+    {
+        foreach (var (key, vector, fingerprint) in entries)
+        {
+            Upsert(key, vector, fingerprint);
+        }
+    }
 
     IReadOnlyList<(string Key, float Score)> Nearest(float[] query, int limit, CancellationToken cancellationToken = default);
 }
@@ -134,24 +159,71 @@ public sealed class VectorStore : IVectorStore, IDisposable
 
     public void Dispose() => connection.Dispose();
 
-    public void Upsert(string key, float[] vector, string? fingerprint = null)
+    public void Upsert(string key, float[] vector, string? fingerprint = null) =>
+        UpsertBatch([(key, vector, fingerprint)]);
+
+    void IVectorStore.UpsertBatch(IReadOnlyList<(string Key, float[] Vector, string? Fingerprint)> entries) =>
+        UpsertBatch(entries);
+
+    private void UpsertBatch(IReadOnlyList<(string Key, float[] Vector, string? Fingerprint)> entries)
     {
-        if (key.Length == 0 || key.Contains('\0') || vector.Length != Dimensions || fingerprint?.Contains('\0') == true)
+        var encoded = new List<(string Key, byte[] Data, string? Fingerprint)>(entries.Count);
+        foreach (var (key, vector, fingerprint) in entries)
         {
-            throw EmbeddingException.Invalid("Invalid vector key or dimensions");
+            if (key.Length == 0 || key.Contains('\0') || vector.Length != Dimensions || fingerprint?.Contains('\0') == true)
+            {
+                throw EmbeddingException.Invalid("Invalid vector key or dimensions");
+            }
+
+            encoded.Add((key, Float16Vectors.Encode(VectorMath.Normalized(vector)), fingerprint));
         }
 
-        var data = Float16Vectors.Encode(VectorMath.Normalized(vector));
+        if (encoded.Count == 0)
+        {
+            return;
+        }
+
         Locked(() =>
         {
-            using var command = Command("INSERT INTO embeddings(key,model_id,dims,vector,fingerprint) VALUES($key,$model,$dims,$vector,$fingerprint) ON CONFLICT(key) DO UPDATE SET model_id=excluded.model_id,dims=excluded.dims,vector=excluded.vector,fingerprint=excluded.fingerprint");
-            command.Parameters.AddWithValue("$key", key);
-            command.Parameters.AddWithValue("$model", ModelId);
-            command.Parameters.AddWithValue("$dims", Dimensions);
-            command.Parameters.AddWithValue("$vector", data);
-            command.Parameters.AddWithValue("$fingerprint", (object?)fingerprint ?? DBNull.Value);
-            command.ExecuteNonQuery();
-            cache = null;
+            var transactional = encoded.Count > 1;
+            if (transactional)
+            {
+                Exec("BEGIN IMMEDIATE");
+            }
+
+            try
+            {
+                using var command = Command("INSERT INTO embeddings(key,model_id,dims,vector,fingerprint) VALUES($key,$model,$dims,$vector,$fingerprint) ON CONFLICT(key) DO UPDATE SET model_id=excluded.model_id,dims=excluded.dims,vector=excluded.vector,fingerprint=excluded.fingerprint");
+                var key = command.Parameters.Add("$key", SqliteType.Text);
+                command.Parameters.AddWithValue("$model", ModelId);
+                command.Parameters.AddWithValue("$dims", Dimensions);
+                var vector = command.Parameters.Add("$vector", SqliteType.Blob);
+                var fingerprint = command.Parameters.Add("$fingerprint", SqliteType.Text);
+                command.Prepare();
+                foreach (var entry in encoded)
+                {
+                    key.Value = entry.Key;
+                    vector.Value = entry.Data;
+                    fingerprint.Value = (object?)entry.Fingerprint ?? DBNull.Value;
+                    command.ExecuteNonQuery();
+                }
+
+                if (transactional)
+                {
+                    Exec("COMMIT");
+                }
+
+                cache = null;
+            }
+            catch
+            {
+                if (transactional)
+                {
+                    TryExec("ROLLBACK");
+                }
+
+                throw;
+            }
         });
     }
 
@@ -211,6 +283,22 @@ public sealed class VectorStore : IVectorStore, IDisposable
         }
 
         return (IReadOnlyDictionary<string, string>)result;
+    });
+
+    IReadOnlyDictionary<string, string?> IVectorStore.MetadataSnapshot(CancellationToken cancellationToken) => Locked(() =>
+    {
+        using var command = Command("SELECT key,fingerprint FROM embeddings WHERE model_id=$model AND dims=$dims ORDER BY key");
+        command.Parameters.AddWithValue("$model", ModelId);
+        command.Parameters.AddWithValue("$dims", Dimensions);
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetString(1);
+        }
+
+        return (IReadOnlyDictionary<string, string?>)result;
     });
 
     public IReadOnlyList<(string Key, float Score)> Nearest(float[] query, int limit, CancellationToken cancellationToken = default)

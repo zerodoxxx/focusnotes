@@ -199,13 +199,12 @@ actor SemanticIndexer {
         guard await isEnabled() else { return }
         let blocks = try await index.embeddableBlocks()
         guard let (client, store) = try await activeResources() else { return }
-        let existing = Set(try store.keys())
-        let fingerprints = try store.fingerprints()
+        let fingerprints = try store.metadataSnapshot()
         var expected = Set(blocks.map(\.key))
         for block in blocks where block.kind == .image && !CaptureFormat.isBlank(block.ocrText) {
             expected.insert(Self.ocrKey(for: block.key))
         }
-        try store.remove(keys: Array(existing.subtracting(expected)))
+        try store.remove(keys: fingerprints.keys.filter { !expected.contains($0) })
         // Each request has one title, so batch within a note (at most 16).
         var batch: [(key: String, body: String, title: String, fingerprint: String)] = []
         for block in blocks {
@@ -214,14 +213,14 @@ actor SemanticIndexer {
             if block.kind == .image {
                 guard Self.imagesAllowed else { continue }
                 if !CaptureFormat.isBlank(block.ocrText),
-                   fingerprints[Self.ocrKey(for: block.key)] != EmbeddingFingerprint.document(block.ocrText, title: block.noteTitle) {
+                   (fingerprints[Self.ocrKey(for: block.key)] ?? nil) != EmbeddingFingerprint.document(block.ocrText, title: block.noteTitle) {
                     if Self.needsFlush(batch, before: block.noteTitle) {
                         try await embedBatch(batch, client: client, store: store); batch.removeAll()
                     }
                     batch.append((Self.ocrKey(for: block.key), block.ocrText, block.noteTitle,
                                   EmbeddingFingerprint.document(block.ocrText, title: block.noteTitle)))
                 }
-            } else if fingerprints[block.key] != EmbeddingFingerprint.document(block.body, title: block.noteTitle) {
+            } else if (fingerprints[block.key] ?? nil) != EmbeddingFingerprint.document(block.body, title: block.noteTitle) {
                 if Self.needsFlush(batch, before: block.noteTitle) {
                     try await embedBatch(batch, client: client, store: store); batch.removeAll()
                 }
@@ -241,12 +240,12 @@ actor SemanticIndexer {
                 }
                 let assetURL = vault.url(forRelativePath: path).standardizedFileURL
                 let fingerprint = EmbeddingFingerprint.image(path: assetURL.path, size: metadata.size, modifiedAt: metadata.modifiedAt)
-                guard fingerprints[block.key] != fingerprint else { continue }
+                guard (fingerprints[block.key] ?? nil) != fingerprint else { continue }
                 guard let snapshot = try vault.fileSnapshot(relativePath: path), let png = snapshot.contents else {
                     throw CocoaError(.fileReadNoSuchFile)
                 }
                 let snapshotFingerprint = EmbeddingFingerprint.image(path: assetURL.path, size: snapshot.size, modifiedAt: snapshot.modifiedAt)
-                guard fingerprints[block.key] != snapshotFingerprint else { continue }
+                guard (fingerprints[block.key] ?? nil) != snapshotFingerprint else { continue }
                 let vector = try await client.embedImage(png)
                 try Task.checkCancellation()
                 try store.upsert(key: block.key, vector: vector, fingerprint: snapshotFingerprint)
@@ -266,9 +265,7 @@ actor SemanticIndexer {
         try Task.checkCancellation()
         let vectors = try await client.embedDocuments(batch.map(\.body), title: batch[0].title)
         try Task.checkCancellation()
-        for (block, vector) in zip(batch, vectors) {
-            try store.upsert(key: block.key, vector: vector, fingerprint: block.fingerprint)
-        }
+        try store.upsertBatch(zip(batch, vectors).map { (key: $0.0.key, vector: $0.1, fingerprint: $0.0.fingerprint) })
     }
 
     nonisolated static var imagesAllowed: Bool {
