@@ -627,18 +627,36 @@ public actor SearchIndex {
             throw CocoaError(.fileReadUnknown)
         }
         if FileManager.default.fileExists(atPath: url.path) {
+            var validCache: (SQLiteDatabase, Int64)?
             do {
                 let candidate = try SQLiteDatabase(url: url)
                 let version = try candidate.prepare("PRAGMA user_version")
-                guard try version.step(), version.int(0) == Int64(Self.cacheVersion) else { throw IndexError.invalidCache }
+                guard try version.step() else { throw IndexError.invalidCache }
+                let cacheVersion = version.int(0)
+                guard cacheVersion == Int64(Self.cacheVersion) || cacheVersion == 5 else { throw IndexError.invalidCache }
                 let integrity = try candidate.prepare("PRAGMA quick_check")
                 guard try integrity.step(), integrity.text(0) == "ok" else { throw IndexError.invalidCache }
                 // Catch incomplete schemas even if the version number claims compatibility.
                 _ = try candidate.prepare("SELECT n.title_key, b.ord, i.text, i.fingerprint FROM notes n, blocks b, image_text i LIMIT 0")
                 _ = try candidate.prepare("SELECT title, body, ocr FROM blocks_fts LIMIT 0")
-                return candidate
+                validCache = (candidate, cacheVersion)
             } catch {
                 // The candidate and its statements have closed before deleting the disposable cache.
+            }
+            if let (candidate, version) = validCache {
+                if version == 5 {
+                    try candidate.transaction {
+                        try candidate.exec("""
+                            UPDATE notes SET size = -1 WHERE id IN (
+                                SELECT note_id FROM blocks
+                                WHERE (kind = 'text' AND instr(body, '![') > 0)
+                                   OR (kind = 'image' AND (instr(asset_path, ')') > 0 OR instr(asset_path, '(') > 0))
+                            )
+                            """)
+                        try candidate.exec("PRAGMA user_version = \(Self.cacheVersion)")
+                    }
+                }
+                return candidate
             }
         }
         for suffix in ["", "-wal", "-shm"] {
@@ -653,7 +671,7 @@ public actor SearchIndex {
         return fresh
     }
 
-    private static let cacheVersion = 5
+    private static let cacheVersion = 6
 
     private static let schema = """
         BEGIN IMMEDIATE;

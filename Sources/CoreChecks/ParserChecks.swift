@@ -70,6 +70,24 @@ func checkNoteParser() throws {
         }
     }
 
+    for alt in ["", "Screenshot"] {
+        for suffix in [" (annotated)", " extra)"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](assets/shot.png)\(suffix)")
+            try require(block.kind == .text && block.assetPath == nil,
+                        "trailing prose must not be treated as an image destination")
+        }
+        for path in ["assets/shot(one.png", "assets/shot)one.png"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](\(path))")
+            try require(block.kind == .text && block.assetPath == nil,
+                        "unbalanced image destinations must remain text")
+        }
+        for path in ["assets/shot(one(two)).png", "assets/shot%28one%29.png"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](\(path))")
+            try require(block.kind == .image && block.assetPath == path.removingPercentEncoding,
+                        "balanced and encoded parentheses must remain valid in image paths")
+        }
+    }
+
     for line in ["[Source](<https://example.test/a>) trailing", "[Source](<https://example.test/<nested>>)"] {
         let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n\(line)\n\n![](assets/shot.png)")
         try require(block.kind == .text && block.assetPath == nil,

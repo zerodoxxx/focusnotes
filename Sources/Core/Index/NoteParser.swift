@@ -318,6 +318,15 @@ public enum NoteParser {
         guard !alt.contains("["), !alt.contains("]"), !alt.contains("\\") else { return nil }
         let link = imageBody[altEnd.upperBound..<imageBody.index(before: imageBody.endIndex)]
         guard alt.isEmpty || (!link.contains("![") && !link.contains("](")) else { return nil }
+        var parenthesesDepth = 0
+        for character in link {
+            if character == "(" { parenthesesDepth += 1 }
+            if character == ")" {
+                guard parenthesesDepth > 0 else { return nil }
+                parenthesesDepth -= 1
+            }
+        }
+        guard parenthesesDepth == 0 else { return nil }
         let encodedLink = String(link)
         guard !encodedLink.isEmpty, !encodedLink.hasPrefix("/"), !encodedLink.contains(":"),
               !encodedLink.contains("\\"), !encodedLink.contains("?"), !encodedLink.contains("#"),
