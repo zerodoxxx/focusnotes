@@ -6,30 +6,44 @@ struct CaptureMoveBlock {
     let heading: String?
     let remainder: Data
 
-    init?(id: UUID, contents: Data) {
+    init?(id: UUID, contents: Data, originalBody: String? = nil) {
         guard let contents = String(data: contents, encoding: .utf8) else { return nil }
-        var lines = contents.components(separatedBy: "\n")
+        var rawLines = contents.components(separatedBy: "\n")
+        let lines = rawLines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
         let identity = CaptureFormat.markerPrefix + id.uuidString.lowercased()
         let visible = Set(CaptureFormat.unfencedLines(lines))
         func blank(_ line: String) -> Bool { line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         func headingLevel(_ line: String) -> Int? {
-            let count = line.prefix(while: { $0 == "#" }).count
-            return (1...6).contains(count) && line.dropFirst(count).hasPrefix(" ") ? count : nil
+            CaptureFormat.atxHeading(line)?.level
         }
         func marker(_ line: String) -> Bool {
             ["<!-- capture:", "<!-- note:", "<!-- subheading:"].contains { line.hasPrefix($0) }
         }
-        func blockEnd(_ start: Int) -> Int {
-            ((start + 1)..<lines.count).first { visible.contains($0) && (marker(lines[$0]) || headingLevel(lines[$0]) != nil) } ?? lines.count
-        }
-        // Matches the parser's dedupe (NoteParser.swift:61-68): a fragment without the closing suffix is not an occurrence, and a bodiless one is a failed append.
+        // Ignore incomplete replay fragments. Never move a marker without a body.
         let occurrences = lines.indices.filter {
             visible.contains($0) && lines[$0].hasPrefix(identity + " ") && lines[$0].hasSuffix(CaptureFormat.markerSuffix)
         }
         guard let start = occurrences.last(where: { candidate in
-            lines[(candidate + 1)..<blockEnd(candidate)].contains { !blank($0) }
-        }) ?? occurrences.last else { return nil }
-        let end = blockEnd(start)
+            guard let first = ((candidate + 1)..<lines.count).first(where: { !blank(lines[$0]) }) else { return false }
+            return !marker(lines[first])
+        }) else { return nil }
+
+        // Only the exact saved body distinguishes a selected heading from a later user section.
+        let body = originalBody?.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let known = body.map { lines[(start + 1)...].starts(with: $0) } ?? false
+        let scanStart = start + 1 + (known ? body?.count ?? 0 : 0)
+        var end = lines.count
+        for index in scanStart..<lines.count where visible.contains(index) {
+            if marker(lines[index]) { end = index; break }
+            guard let level = headingLevel(lines[index]) else { continue }
+            let structural = index + 1 < lines.count &&
+                ((level == 3 && lines[index + 1].hasPrefix(CaptureFormat.markerPrefix)) ||
+                 (level == 2 && lines[index + 1].hasPrefix("<!-- subheading:")))
+            guard known || structural else { return nil }
+            end = index
+            break
+        }
+        guard lines[(start + 1)..<end].contains(where: { !blank($0) }) else { return nil }
         var textEnd = end
         while textEnd > start && blank(lines[textEnd - 1]) { textEnd -= 1 }
         text = lines[start..<textEnd].joined(separator: "\n") + "\n"
@@ -42,28 +56,48 @@ struct CaptureMoveBlock {
                 }
             }
         }
-        heading = headingIndex.map { String(lines[$0].dropFirst(4)).trimmingCharacters(in: .newlines) }
+        heading = headingIndex.flatMap { CaptureFormat.atxHeading(lines[$0])?.text }
         var lower = start
         if let h = headingIndex, lines[(h + 1)..<start].allSatisfy(blank) {
             // Later captures under the same heading may sit past note blocks or user text.
             let sectionEnd = (end..<lines.count).first { visible.contains($0) && headingLevel(lines[$0]) != nil } ?? lines.count
             if !(end..<sectionEnd).contains(where: { visible.contains($0) && lines[$0].hasPrefix(CaptureFormat.markerPrefix) }) { lower = h }
         }
-        var upper = end
+        var upper = end == lines.count ? textEnd : end
         while lower > 0 && blank(lines[lower - 1]) { lower -= 1 }
-        while upper < lines.count && blank(lines[upper]) { upper += 1 }
-        lines.replaceSubrange(lower..<upper, with: lower > 0 && upper < lines.count ? [""] : [])
-        while lines.last.map(blank) == true { lines.removeLast() }
-        remainder = Data((lines.joined(separator: "\n") + "\n").utf8)
+        if end < lines.count {
+            while upper < lines.count && blank(lines[upper]) { upper += 1 }
+        }
+        let separator = lower > 0 && rawLines[lower - 1].hasSuffix("\r") ? "\r" : ""
+        rawLines.replaceSubrange(lower..<upper, with: lower > 0 && upper < lines.count ? [separator] : [])
+        remainder = Data(rawLines.joined(separator: "\n").utf8)
     }
 
     func rewritingImages(from source: URL, to destination: URL) -> String {
         let regex = try! NSRegularExpression(pattern: #"!\[(?:\\.|[^\]\\])*\]\("#)
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var result = text
+        let textLines = text.components(separatedBy: "\n")
+        let visibleLines = Set(CaptureFormat.unfencedLines(textLines))
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
         for match in matches.reversed() {
-            guard let opening = Range(match.range, in: result) else { continue }
+            guard let originalOpening = Range(match.range, in: text) else { continue }
+            let prefix = text[..<originalOpening.lowerBound]
+            let lineNumber = prefix.filter { $0 == "\n" }.count
+            guard visibleLines.contains(lineNumber) else { continue }
+            let linePrefix = prefix.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+            var openTicks = 0
+            var i = linePrefix.startIndex
+            while i < linePrefix.endIndex {
+                if linePrefix[i] == "`" {
+                    var end = i
+                    while end < linePrefix.endIndex && linePrefix[end] == "`" { end = linePrefix.index(after: end) }
+                    let count = linePrefix.distance(from: i, to: end)
+                    if openTicks == 0 { openTicks = count } else if openTicks == count { openTicks = 0 }
+                    i = end
+                } else { i = linePrefix.index(after: i) }
+            }
+            guard openTicks == 0, let opening = Range(match.range, in: result) else { continue }
             let start = opening.upperBound
             guard start < result.endIndex else { continue }
             let angle = result[start] == "<"

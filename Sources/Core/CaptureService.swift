@@ -175,8 +175,13 @@ public actor CaptureService {
 
     /// Returns the last level-two heading outside fenced code blocks.
     public nonisolated func section(of destination: Destination) async throws -> String? {
-        guard FileManager.default.fileExists(atPath: destination.url.path) else { return nil }
-        let text = try String(contentsOf: destination.url, encoding: .utf8)
+        let location = try vault.managedLocation(of: destination.url)
+        guard let snapshot = try NoteFile.readManagedSnapshot(in: location.anchor, relativePath: location.relativePath,
+                                                              includingContents: true),
+              let contents = snapshot.contents else { return nil }
+        guard let text = String(data: contents, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
         var fence: (marker: Character, length: Int)?
         var latest: String?
         for line in text.components(separatedBy: .newlines) {

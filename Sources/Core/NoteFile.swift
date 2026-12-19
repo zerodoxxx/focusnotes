@@ -514,6 +514,8 @@ enum NoteFile {
         let fingerprint: Fingerprint
     }
 
+    struct MoveRecoveryRequired: Error {}
+
     static func moveSnapshot(in root: VaultDirectoryAnchor, relativePath: String) throws -> MoveSnapshot {
         let location = try openLocation(root: root, relativePath: relativePath)
         let descriptor = openat(location.parentDescriptor, location.name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
@@ -534,12 +536,13 @@ enum NoteFile {
     /// then its file is swapped back into place, never deleted, and the replace fails with EAGAIN.
     static func replaceContents(_ contents: Data, matching snapshot: MoveSnapshot,
                                 in root: VaultDirectoryAnchor, relativePath: String,
-                                beforeSwap: (() throws -> Void)? = nil) throws {
+                                beforeSwap: (() throws -> Void)? = nil, afterSwap: (() throws -> Void)? = nil) throws {
         let location = try openLocation(root: root, relativePath: relativePath)
-        let descriptor = openat(location.parentDescriptor, location.name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        let descriptor = openat(location.parentDescriptor, location.name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw posixError() }
         try withLockedDescriptor(descriptor) {
-            _ = try validateManagedFile(descriptor)
+            let attributes = try validateManagedFile(descriptor)
+            guard attributes.st_mode & 0o222 != 0 else { throw POSIXError(.EACCES) }
             guard try isCurrent(descriptor, at: location), try fingerprint(descriptor) == snapshot.fingerprint,
                   try readAll(descriptor) == snapshot.contents else { throw POSIXError(.EAGAIN) }
             let name = ".note-\(UUID().uuidString).pending"
@@ -551,6 +554,8 @@ enum NoteFile {
             defer { if removeTemporary { _ = unlinkat(location.parentDescriptor, name, 0) } }
             try withLockedDescriptor(staged) {
                 try writeAll(contents, to: staged)
+                guard fchmod(staged, attributes.st_mode & 0o7777) == 0,
+                      fcopyfile(descriptor, staged, nil, copyfile_flags_t(COPYFILE_XATTR)) == 0 else { throw posixError() }
                 guard fsync(staged) == 0 else { throw posixError() }
                 _ = try validateManagedFile(staged)
                 _ = try validateManagedFile(descriptor)
@@ -558,8 +563,21 @@ enum NoteFile {
                       try isCurrent(location.directories), try fingerprint(descriptor) == snapshot.fingerprint,
                       try readAll(descriptor) == snapshot.contents else { throw POSIXError(.EAGAIN) }
                 try beforeSwap?()
+                let stagedFingerprint = try fingerprint(staged)
                 guard renameatx_np(location.parentDescriptor, name, location.parentDescriptor, location.name,
                                    UInt32(RENAME_SWAP)) == 0 else { throw posixError() }
+                func restoreDisplaced() -> Bool {
+                    guard (try? isCurrent(staged, at: location)) == true,
+                          let current = try? fingerprint(staged),
+                          current.size == stagedFingerprint.size,
+                          current.modified.tv_sec == stagedFingerprint.modified.tv_sec,
+                          current.modified.tv_nsec == stagedFingerprint.modified.tv_nsec,
+                          (try? readAll(staged)) == contents,
+                          renameatx_np(location.parentDescriptor, name, location.parentDescriptor, location.name,
+                                       UInt32(RENAME_SWAP)) == 0 else { return false }
+                    removeTemporary = (try? isCurrent(staged, at: temporary)) == true
+                    return true
+                }
                 let displaced = try? fingerprint(descriptor)
                 let displacedIsOriginal = (try? isCurrent(descriptor, at: temporary)) == true && displaced.map {
                     $0.size == snapshot.fingerprint.size && $0.modified.tv_sec == snapshot.fingerprint.modified.tv_sec &&
@@ -568,12 +586,15 @@ enum NoteFile {
                 guard displacedIsOriginal else {
                     // Restore whatever we displaced; keep the temporary name unless it is our staged copy.
                     removeTemporary = false
-                    if (try? isCurrent(staged, at: location)) == true,
-                       renameatx_np(location.parentDescriptor, name, location.parentDescriptor, location.name,
-                                    UInt32(RENAME_SWAP)) == 0 {
-                        removeTemporary = (try? isCurrent(staged, at: temporary)) == true
-                    }
+                    guard restoreDisplaced() else { throw MoveRecoveryRequired() }
                     throw POSIXError(.EAGAIN)
+                }
+                do {
+                    try afterSwap?()
+                } catch {
+                    removeTemporary = false
+                    guard restoreDisplaced() else { throw MoveRecoveryRequired() }
+                    throw error
                 }
                 _ = fsync(location.parentDescriptor)
             }
@@ -588,7 +609,7 @@ enum NoteFile {
         if descriptor < 0, errno == ENOENT { return false }
         guard descriptor >= 0 else { throw posixError() }
         return try withLockedDescriptor(descriptor) {
-            guard try isCurrent(descriptor, at: location), try fingerprint(descriptor) == appended.fingerprint else { return false }
+            guard appended.safeToRollback, try isCurrent(descriptor, at: location), try fingerprint(descriptor) == appended.fingerprint else { return false }
             _ = try validateManagedFile(descriptor)
             if appended.created {
                 guard unlinkat(location.parentDescriptor, location.name, 0) == 0 else { throw posixError() }
@@ -732,6 +753,7 @@ enum NoteFile {
         let offset: UInt64
         let created: Bool
         let fingerprint: Fingerprint
+        let safeToRollback: Bool
     }
 
     /// Returns nil when the block was already saved and nothing was written.
@@ -740,7 +762,9 @@ enum NoteFile {
                        unlessMarkerExists marker: String? = nil, markerIsIdentity: Bool = false,
                        savedNoteMarker: String? = nil, sourceHeading: String? = nil, equivalentBlocks: [String] = [], calendar: Calendar = .current,
                        beforeWrite: (@Sendable (URL) -> Void)? = nil,
-                       afterWrite: (@Sendable (URL) -> Void)? = nil) throws -> AppendedBytes? {
+                       afterWrite: (@Sendable (URL) -> Void)? = nil,
+                       trackRollback: Bool = false,
+                       beforeReceipt: (@Sendable (URL) -> Void)? = nil) throws -> AppendedBytes? {
         if savedNoteMarker != nil { try createCompleteNote(Data((header + block).utf8), root: root, relativePath: relativePath) }
         let blockData = Data(block.utf8)
         // Once a locked inode was replaced or unlinked, never recreate the path: a rename
@@ -837,6 +861,8 @@ enum NoteFile {
                     sawReplacement = true
                     return false
                 }
+                let originalBytes = trackRollback ? try readAll(descriptor) : Data()
+                if trackRollback, try fingerprint(descriptor) != initial { return false }
                 do {
                     try writeAll(appended, to: descriptor)
                 } catch {
@@ -852,8 +878,10 @@ enum NoteFile {
                     }
                     throw error
                 }
+                beforeReceipt?(url)
                 let written = try fingerprint(descriptor)
-                appendedBytes = AppendedBytes(offset: end, created: created, fingerprint: written)
+                let safeToRollback = try trackRollback && (readAll(descriptor) == originalBytes + appended && fingerprint(descriptor) == written)
+                appendedBytes = AppendedBytes(offset: end, created: created, fingerprint: written, safeToRollback: safeToRollback)
                 afterWrite?(url)
                 let current = try isCurrent(descriptor, at: location)
                 if current, var state, written.size == initial.size + off_t(appended.count),

@@ -1,5 +1,6 @@
 @_spi(Checks) import Core
 import Foundation
+import Darwin
 
 func checkCaptureMoves() async throws {
     func verify(_ value: Bool, _ message: String) throws { try require(value, message) }
@@ -19,6 +20,78 @@ func checkCaptureMoves() async throws {
         let capture = Capture(id: id, createdAt: now, content: .text(body), source: CaptureSource(appName: "Safari"))
         _ = try await service.save(PreparedCapture(capture: capture, destination: destination))
     }
+    let raceSource = note("Race source"), raceTarget = note("Race target")
+    let raceID = UUID()
+    try await save(raceID, "race body", to: raceSource)
+    try checkWrite("# Race target\n", to: raceTarget.url)
+    let oldTarget = try Data(contentsOf: raceTarget.url)
+    await writer.setBeforeCaptureMoveRemoval { _ in try oldTarget.write(to: raceTarget.url, options: .atomic) }
+    do {
+        _ = try await service.moveCapture(id: raceID, from: raceSource, to: raceTarget)
+        throw CheckFailure.failed("destination replacement must fail")
+    } catch {
+        if error is CheckFailure { throw error }
+    }
+    await writer.setBeforeCaptureMoveRemoval(nil)
+    try verify(try checkRead(raceSource.url).contains("race body"), "destination replacement retains source")
+
+    let duplicateSource = note("Duplicate race source"), duplicateTarget = note("Duplicate race target")
+    let duplicateID = UUID()
+    try await save(duplicateID, "duplicate race body", to: duplicateSource)
+    try checkWrite("# Duplicate race target\n", to: duplicateTarget.url)
+    let duplicateOldTarget = try Data(contentsOf: duplicateTarget.url)
+    try await save(duplicateID, "duplicate race body", to: duplicateTarget)
+    await writer.setBeforeCaptureMoveRemoval { _ in try duplicateOldTarget.write(to: duplicateTarget.url, options: .atomic) }
+    do {
+        _ = try await service.moveCapture(id: duplicateID, from: duplicateSource, to: duplicateTarget)
+        throw CheckFailure.failed("replacement of identical destination must fail")
+    } catch {
+        if error is CheckFailure { throw error }
+    }
+    await writer.setBeforeCaptureMoveRemoval(nil)
+    try verify(try checkRead(duplicateSource.url).contains("duplicate race body"), "identical destination replacement retains source")
+
+    let metadataSource = note("Metadata source"), metadataTarget = note("Metadata target")
+    let metadataID = UUID()
+    try await save(metadataID, "metadata body", to: metadataSource)
+    try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: metadataSource.url.path)
+    let attribute = "com.focusnotes.check"
+    let value = Data("retained tag".utf8)
+    let setResult = metadataSource.url.path.withCString { path in
+        attribute.withCString { name in value.withUnsafeBytes { setxattr(path, name, $0.baseAddress, value.count, 0, 0) } }
+    }
+    try verify(setResult == 0, "test extended attribute was set")
+    _ = try await service.moveCapture(id: metadataID, from: metadataSource, to: metadataTarget)
+    let mode = (try FileManager.default.attributesOfItem(atPath: metadataSource.url.path)[.posixPermissions] as? NSNumber)?.intValue
+    try verify(mode == 0o640, "source permissions survive move")
+    var copied = Data(count: value.count)
+    let bytesRead = metadataSource.url.path.withCString { path in
+        attribute.withCString { name in copied.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, value.count, 0, 0) } }
+    }
+    try verify(bytesRead == value.count && copied == value, "source extended attribute survives move")
+
+    let readOnlySource = note("Read only source"), readOnlyTarget = note("Read only target")
+    let readOnlyID = UUID()
+    try await save(readOnlyID, "read only body", to: readOnlySource)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: readOnlySource.url.path)
+    do {
+        _ = try await service.moveCapture(id: readOnlyID, from: readOnlySource, to: readOnlyTarget)
+        throw CheckFailure.failed("read only source must not be changed")
+    } catch {
+        if error is CheckFailure { throw error }
+    }
+    try verify(try checkRead(readOnlySource.url).contains("read only body"), "read only source retains body")
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: readOnlySource.url.path)
+
+    let whitespaceSource = note("Whitespace source"), whitespaceTarget = note("Whitespace target")
+    let whitespaceID = UUID()
+    try await save(whitespaceID, "line one\nline two", to: whitespaceSource)
+    try await save(whitespaceID, "line one\nline two", to: whitespaceTarget)
+    try checkWrite(try checkRead(whitespaceSource.url).replacingOccurrences(of: "line one\n", with: "line one  \n"), to: whitespaceSource.url)
+    do {
+        _ = try await service.moveCapture(id: whitespaceID, from: whitespaceSource, to: whitespaceTarget)
+        throw CheckFailure.failed("different hard break must conflict")
+    } catch is CaptureMoveError {}
     let a = note("A"), b = note("B")
     let first = UUID(), second = UUID()
     try await save(first, "first body", to: a)
@@ -162,6 +235,34 @@ func checkCaptureMoves() async throws {
     try verify(try !checkRead(resumeSource.url).contains(checkCaptureMarker(resumeID)), "identical copy removes the source block")
     try verify(try checkRead(resumeTarget.url).components(separatedBy: checkCaptureMarker(resumeID)).count == 2, "identical copy is kept once")
 
+    // A non-cooperating append before the receipt must survive rollback.
+    let receiptSource = note("Receipt source"), receiptTarget = note("Receipt target")
+    let receiptID = UUID()
+    let receiptReached = base.appendingPathComponent("receipt-removal-reached")
+    try await save(receiptID, "receipt body", to: receiptSource)
+    try checkWrite("# Receipt target\n", to: receiptTarget.url)
+    await writer.setBeforeCaptureMoveReceipt { url in
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data("\n<!-- note:00000000-0000-0000-0000-000000000001 -->\nexternal receipt edit\n".utf8))
+    }
+    await writer.setBeforeCaptureMoveRemoval { _ in
+        try Data("reached".utf8).write(to: receiptReached)
+        throw CocoaError(.fileWriteNoPermission)
+    }
+    do {
+        _ = try await service.moveCapture(id: receiptID, from: receiptSource, to: receiptTarget)
+        throw CheckFailure.failed("forced failure succeeded")
+    } catch {
+        if error is CheckFailure { throw error }
+    }
+    await writer.setBeforeCaptureMoveReceipt(nil)
+    await writer.setBeforeCaptureMoveRemoval(nil)
+    try verify(FileManager.default.fileExists(atPath: receiptReached.path), "receipt test reached source removal")
+    try verify(try checkRead(receiptSource.url).contains("receipt body"), "receipt failure retains source")
+    try verify(try checkRead(receiptTarget.url).contains("external receipt edit"), "receipt failure retains external edit")
+
     // Rollback never touches a destination edited after our append.
     let editSource = note("Edit source"), editTarget = note("Edit target")
     let editID = UUID()
@@ -176,8 +277,9 @@ func checkCaptureMoves() async throws {
     do {
         _ = try await service.moveCapture(id: editID, from: editSource, to: editTarget)
         throw CheckFailure.failed("injected removal failure succeeded")
-    } catch let error as CaptureMoveError {
-        try verify(error == .writeFailed(noteTitle: editSource.title), "removal failure after destination edit identifies source")
+    } catch {
+        if error is CheckFailure { throw error }
+        try verify(error.localizedDescription.contains("Check both notes"), "partial failure identifies retained copy")
     }
     await writer.setBeforeCaptureMoveRemoval(nil)
     try verify(try checkRead(editTarget.url).contains("edited meanwhile"), "rollback keeps intervening destination edit")
