@@ -65,7 +65,7 @@ internal sealed class TargetForm : Form
             finally { _ = Native.CloseClipboard(); }
             return;
         }
-        _ = Publish(box.SelectedText);
+        _ = Publish(box.SelectedText, retryOpen: true);
     }
 
     protected override void WndProc(ref Message message)
@@ -177,9 +177,9 @@ internal sealed class TargetForm : Form
         return false;
     }
 
-    private bool Publish(string text)
+    private bool Publish(string text, bool retryOpen = false)
     {
-        if (!Native.OpenClipboard(clipboardWindow)) return false;
+        if (!(retryOpen ? Open() : Native.OpenClipboard(clipboardWindow))) return false;
         try
         {
             if (!Native.EmptyClipboard()) return false;
