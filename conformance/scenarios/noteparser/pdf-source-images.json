@@ -1,0 +1,93 @@
+{
+  "area" : "noteparser",
+  "description" : "Image captures retain their assets with PDF sources, web sources, or no source.",
+  "expected" : {
+    "files" : {
+
+    },
+    "results" : [
+      {
+        "blocks" : [
+          {
+            "assetPath" : "assets/shot.png",
+            "body" : "![](assets/shot.png)",
+            "createdAt" : "2026-10-13T09:00:42Z",
+            "id" : "00000000-0000-4000-8000-000000000001",
+            "kind" : "image",
+            "sourceApp" : "Reader",
+            "windowTitle" : "Page"
+          }
+        ],
+        "title" : "Fallback"
+      },
+      {
+        "blocks" : [
+          {
+            "assetPath" : "assets/shot.png",
+            "body" : "[Source](<https://example.test/page>)\n\n![](assets/shot.png)",
+            "createdAt" : "2026-10-13T09:00:42Z",
+            "id" : "00000000-0000-4000-8000-000000000001",
+            "kind" : "image",
+            "sourceApp" : "Reader",
+            "windowTitle" : "Page"
+          }
+        ],
+        "title" : "Fallback"
+      },
+      {
+        "blocks" : [
+          {
+            "assetPath" : "assets/shot.png",
+            "body" : "[Source](<file:///tmp/Paper.pdf>)\n\n![](assets/shot.png)",
+            "createdAt" : "2026-10-13T09:00:42Z",
+            "id" : "00000000-0000-4000-8000-000000000001",
+            "kind" : "image",
+            "sourceApp" : "Reader",
+            "windowTitle" : "Page"
+          }
+        ],
+        "title" : "Fallback"
+      },
+      {
+        "blocks" : [
+          {
+            "assetPath" : "assets/shot.png",
+            "body" : "[Source](<file:///tmp/Paper.pdf>) · page 12\n\n![](assets/shot.png)",
+            "createdAt" : "2026-10-13T09:00:42Z",
+            "id" : "00000000-0000-4000-8000-000000000001",
+            "kind" : "image",
+            "sourceApp" : "Reader",
+            "windowTitle" : "Page"
+          }
+        ],
+        "title" : "Fallback"
+      }
+    ]
+  },
+  "id" : "pdf-source-images",
+  "input" : {
+    "clock" : "2026-10-13T09:00:42Z",
+    "files" : {
+
+    },
+    "ops" : [
+      {
+        "op" : "parse",
+        "text" : "### Page\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"Reader\" -->\n\n![](assets/shot.png)\n"
+      },
+      {
+        "op" : "parse",
+        "text" : "### Page\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"Reader\" -->\n\n[Source](<https://example.test/page>)\n\n![](assets/shot.png)\n"
+      },
+      {
+        "op" : "parse",
+        "text" : "### Page\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"Reader\" -->\n\n[Source](<file:///tmp/Paper.pdf>)\n\n![](assets/shot.png)\n"
+      },
+      {
+        "op" : "parse",
+        "text" : "### Page\n<!-- capture:00000000-0000-4000-8000-000000000001 at=2026-10-13T14:30:42+05:30 app=\"Reader\" -->\n\n[Source](<file:///tmp/Paper.pdf>) · page 12\n\n![](assets/shot.png)\n"
+      }
+    ],
+    "timeZone" : "Asia/Kolkata"
+  }
+}

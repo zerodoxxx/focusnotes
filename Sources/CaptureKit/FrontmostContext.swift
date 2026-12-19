@@ -38,7 +38,7 @@ public struct FrontmostContext: Equatable, Sendable {
 
     @_spi(Testing)
     public static func pdfPage(inWindowTitle title: String?) -> Int? {
-        guard let title, let regex = try? NSRegularExpression(pattern: #"\bpage\s+(\d{1,6})(?:\s+of\s+\d{1,6})?\b"#,
+        guard let title, let regex = try? NSRegularExpression(pattern: #"(?:\(\s*|[–—-]\s*)page\s+(\d{1,6})(?:\s+of\s+\d{1,6})?\s*\)?\s*$"#,
                                                               options: [.caseInsensitive]),
               let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
               let range = Range(match.range(at: 1), in: title),

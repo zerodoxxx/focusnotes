@@ -36,6 +36,8 @@ func checkCaptureFormat() throws {
     let oldJSON = try JSONDecoder().decode(CaptureSource.self, from: Data(#"{"appName":"Safari","windowTitle":"T","url":"https://e.com"}"#.utf8))
     try require(oldJSON.documentURL == nil && oldJSON.page == nil, "old capture source JSON must decode with nil document fields")
     try require(CaptureFormat.passageSourceURL("https://e.com/a#intro", selectedText: "Use well-known keys") == "https://e.com/a#intro:~:text=Use%20well%2Dknown%20keys", "short passage link must encode hyphens")
+    try require(CaptureFormat.passageSourceURL("https://example.test/articles?filter=tag:~:news#results", selectedText: "New words") == "https://example.test/articles?filter=tag:~:news#results:~:text=New%20words", "query delimiter must remain intact")
+    try require(CaptureFormat.passageSourceURL("https://example.test/part:~:two#intro:~:text=old", selectedText: "New words") == "https://example.test/part:~:two#intro:~:text=New%20words", "path delimiter and anchor must remain intact")
     try require(CaptureFormat.passageSourceURL("https://e.com/a", selectedText: "— …") == "https://e.com/a", "text without letters or digits must not add a directive")
     for url in ["file:///x.pdf", "not a url"] { try require(CaptureFormat.passageSourceURL(url, selectedText: "New words") == url, "non-web URL must remain unchanged") }
     try require(CaptureFormat.passageSourceURL("https://e.com/a#intro:~:text=old", selectedText: "New words") == "https://e.com/a#intro:~:text=New%20words", "replace stale fragment directive")

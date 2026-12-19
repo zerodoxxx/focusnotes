@@ -407,6 +407,8 @@ func checkPDFSource() throws {
     }
 
     try require(FrontmostContext.pdfPage(inWindowTitle: "Paper.pdf (page 12 of 40)") == 12, "Page with total missed")
+    try require(FrontmostContext.pdfPage(inWindowTitle: "Worksheet page 2.pdf (page 12 of 40)") == 12, "Filename page must not override viewer page")
+    try require(FrontmostContext.pdfPage(inWindowTitle: "Worksheet page 2.pdf") == nil, "Filename page must not be a viewer page")
     try require(FrontmostContext.pdfPage(inWindowTitle: "Paper.pdf – Page 3") == 3, "Case-insensitive page missed")
     for title in ["Paper.pdf", "page0.pdf", "Paper.pdf (page 0 of 4)"] {
         try require(FrontmostContext.pdfPage(inWindowTitle: title) == nil, "Invalid page accepted: \(title)")

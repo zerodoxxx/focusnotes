@@ -242,7 +242,7 @@ public enum CaptureFormat {
         guard let directive = textDirective(selectedText), let parsed = URL(string: url),
               let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme), parsed.host != nil else { return url }
         let base: String
-        if let range = url.range(of: ":~:") { base = String(url[..<range.lowerBound]) }
+        if let fragment = url.firstIndex(of: "#"), let range = url[fragment...].range(of: ":~:") { base = String(url[..<range.lowerBound]) }
         else { base = url }
         return base + (base.contains("#") ? ":~:" : "#:~:") + directive
     }

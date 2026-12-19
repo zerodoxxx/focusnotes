@@ -80,6 +80,22 @@ public sealed class ParserTests
         }
     }
 
+    [Theory]
+    [InlineData("[Source](<file://remote/tmp/Paper.pdf>)")]
+    [InlineData("[Source](<file:///tmp/Paper.txt>)")]
+    [InlineData("[Source](<file:///tmp/Paper.pdf>) · page 0")]
+    [InlineData("[Source](<file:///tmp/Paper.pdf>) · page 1234567")]
+    [InlineData("[Source](<file:///tmp/Paper%GG.pdf>)")]
+    [InlineData("[Source](<https://example.test/Paper.pdf>) · page 12")]
+    public void InvalidPdfSourceLinesRemainText(string sourceLine)
+    {
+        var body = $"{sourceLine}\n\n![](assets/shot.png)";
+        var capture = new Capture(Id, CheckVault.Now, CaptureContent.Text(body), new());
+        var parsed = Assert.Single(NoteParser.Parse(CaptureFormat.Block(capture, "", CheckVault.Zone), "Root.md", "Root", CheckVault.Zone).Blocks);
+        Assert.Equal(BlockKind.Text, parsed.Kind);
+        Assert.Null(parsed.AssetPath);
+    }
+
     [Fact]
     public void LooseBlocksTitlesBOMChunkingAndMalformedBoundaries()
     {
