@@ -15,8 +15,12 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     private readonly TextBlock spinner = Ui.Icon("arrow.triangle.2.circlepath", "Secondary", Tokens.SpinnerSize);
     private readonly RotateTransform rotation = new();
     private readonly List<ChoiceRowView> resultRows = [];
+    private readonly List<SearchRowKind> resultKinds = [];
     private CancellationTokenSource? thumbnails;
     private ChoiceRowView? selectedRow;
+    private WrapPanel? footer;
+    private KeycapView? thoughtHint;
+    private double baseHeight;
     private bool loading;
     public event Action<int>? Selected;
     public event Action<int>? Primary;
@@ -44,7 +48,14 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
             next?.SetSearchSelected(true);
             selectedRow = next;
         }
-        next?.BringIntoView();
+        UpdateThoughtHint(value);
+        ScrollToSelection();
+    }
+    private void ScrollToSelection()
+    {
+        if (selectedRow is null) return;
+        if (selectedRow == resultRows[0]) scroll.ScrollToTop();
+        else selectedRow.BringIntoView();
     }
     public void Update(IReadOnlyList<SearchSection> value, int? selected)
     {
@@ -59,6 +70,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     private void Rebuild(IReadOnlyList<SearchSection> sections, int? selected)
     {
         resultRows.Clear();
+        resultKinds.Clear();
         selectedRow = null;
         thumbnailTasks.Clear(); Body.Children.Clear();
         var width = Width - Tokens.Padding * 2;
@@ -70,10 +82,8 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
             listHeight += Tokens.HeaderHeight + count * Tokens.ResultHeight;
         }
         if (listHeight == 0) listHeight = Tokens.NoResultsHeight;
-        var selectedModel = selection is { } selectedIndex && selectedIndex >= 0
-            ? sections.SelectMany(s => s.Rows).ElementAtOrDefault(selectedIndex) : null;
-        var showThoughtHint = hasThought && selectedModel is { Kind: SearchRowKind.Text or SearchRowKind.Image };
-        Height = Tokens.Padding * 2 + Tokens.SearchFieldHeight + Tokens.BorderWidth * 2 + listHeight + (showThoughtHint ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
+        baseHeight = Tokens.Padding * 2 + Tokens.SearchFieldHeight + Tokens.BorderWidth * 2 + listHeight + Tokens.FooterHeight;
+        Height = baseHeight;
         Ui.Place(Body, Ui.Icon("magnifyingglass"), Tokens.Padding, Tokens.Padding + (Tokens.SearchFieldHeight - Tokens.IconSize) / 2, Tokens.IconSize, Tokens.IconSize);
         var fieldX = Tokens.Padding + Tokens.IconSize + Tokens.IconGap;
         Ui.Place(Body, fieldHost, fieldX, Tokens.Padding, Width - fieldX - Tokens.Padding - Tokens.SpinnerSize - Tokens.IconGap, Tokens.SearchFieldHeight);
@@ -96,6 +106,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
                 row.MouseDoubleClick += (_, e) => { Primary?.Invoke(rowIndex); e.Handled = true; };
                 document.Children.Add(row);
                 resultRows.Add(row);
+                resultKinds.Add(model.Kind);
                 if (selected == rowIndex) selectedRow = row;
                 if (model.ThumbnailLoader is { } loader && row.Thumbnail is { } image && thumbnails is not null)
                     thumbnailTasks.Add(LoadThumbnail(loader, image, thumbnails.Token));
@@ -105,7 +116,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         {
             scroll.Content = document;
             Ui.Place(Body, scroll, Tokens.Padding, top, width, listHeight);
-            if (selectedRow is not null) { scroll.UpdateLayout(); selectedRow.BringIntoView(); }
+            if (selectedRow is not null) { scroll.UpdateLayout(); ScrollToSelection(); }
         }
         else
         {
@@ -117,15 +128,34 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         }
         top += listHeight;
         Ui.Place(Body, Ui.Separator(), Tokens.Padding, top, width, Tokens.BorderWidth);
-        var footer = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        footer = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        thoughtHint = null;
         var hints = new List<(string, string)> { ("Enter", "Copy"), ("Ctrl+Enter", "Open"), ("Alt+Enter", "Show in File Explorer") };
-        if (showThoughtHint) hints.Add(("Shift+Enter", "Thought"));
         hints.Add(("Esc", "Close"));
         foreach (var (key, label) in hints)
         {
             var hint = new KeycapView(key, label) { Margin = new Thickness(Tokens.Zero, Tokens.Zero, Tokens.FooterHintGap, Tokens.Zero) }; footer.Children.Add(hint);
         }
-        Ui.Place(Body, footer, Tokens.Padding, top + Tokens.BorderWidth, width, showThoughtHint ? Tokens.FooterHeight * 2 : Tokens.FooterHeight);
+        Ui.Place(Body, footer, Tokens.Padding, top + Tokens.BorderWidth, width, Tokens.FooterHeight);
+        UpdateThoughtHint(selected);
+    }
+    private void UpdateThoughtHint(int? selection)
+    {
+        var show = hasThought && selection is { } index && index >= 0 && index < resultKinds.Count
+            && resultKinds[index] is SearchRowKind.Text or SearchRowKind.Image;
+        if (footer is null || show == (thoughtHint is not null)) return;
+        if (show)
+        {
+            thoughtHint = new KeycapView("Shift+Enter", "Thought") { Margin = new Thickness(Tokens.Zero, Tokens.Zero, Tokens.FooterHintGap, Tokens.Zero) };
+            footer.Children.Insert(footer.Children.Count - 1, thoughtHint);
+        }
+        else
+        {
+            if (thoughtHint is { } hint) footer.Children.Remove(hint);
+            thoughtHint = null;
+        }
+        footer.Height = show ? Tokens.FooterHeight * 2 : Tokens.FooterHeight;
+        Height = baseHeight + (show ? Tokens.FooterHeight : Tokens.Zero);
     }
     private static async Task LoadThumbnail(Func<CancellationToken, Task<ImageSource?>> loader, Image image, CancellationToken token)
     {

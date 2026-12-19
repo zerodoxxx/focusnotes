@@ -15,6 +15,52 @@ namespace CaptureApp.App.Tests;
 public sealed class SearchPanelTests
 {
     [Fact]
+    public void SelectionUpdatesThoughtFooterAndKeepsRowsAndThumbnails()
+    {
+        OnSta(() =>
+        {
+            using var view = new SearchPanelView(hasThought: true);
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
+            });
+            var thumbnail = new DrawingImage();
+            var loads = 0;
+            var rows = new SearchRow[]
+            {
+                new("image", "Image", Kind: SearchRowKind.Image, ThumbnailLoader: _ =>
+                {
+                    loads++;
+                    return Task.FromResult<ImageSource?>(thumbnail);
+                }),
+                new("note", "Note", Kind: SearchRowKind.Note),
+                new("text", "Text", Kind: SearchRowKind.Text)
+            };
+            view.Update([new("Recent", rows)], 0);
+            view.Measure(view.SurfaceSize);
+            view.Arrange(new Rect(view.SurfaceSize));
+            view.UpdateLayout();
+            var buttons = Descendants(view).OfType<Button>().ToArray();
+            var expandedHeight = view.SurfaceSize.Height;
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
+            Assert.Same(thumbnail, Assert.Single(Descendants(buttons[0]).OfType<Image>()).Source);
+
+            view.Select(1);
+            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
+            Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
+            view.Select(2);
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
+            Assert.Equal(expandedHeight, view.SurfaceSize.Height);
+            view.Select(null);
+            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
+            Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
+            Assert.Equal(buttons, Descendants(view).OfType<Button>().ToArray());
+            Assert.Same(thumbnail, Assert.Single(Descendants(buttons[0]).OfType<Image>()).Source);
+            Assert.Equal(1, loads);
+        });
+    }
+
+    [Fact]
     public void SelectingAnotherResultKeepsRowsAndLoadedThumbnails()
     {
         OnSta(() =>
