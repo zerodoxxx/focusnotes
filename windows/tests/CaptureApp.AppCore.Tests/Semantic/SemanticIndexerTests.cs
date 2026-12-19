@@ -89,7 +89,7 @@ public sealed class SemanticIndexerTests : IDisposable
         source.Blocks.Add(FakeSource.Text("a.md#2", "A", "beta"));
         using var inspect = Inspect();
         using var writer = Inspect();
-        using var connection = new SqliteConnection($"Data Source={Path.Combine(temp.Path, VectorsFile)}");
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(temp.Path, VectorsFile), Pooling = false }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "CREATE TRIGGER reject_second BEFORE INSERT ON embeddings WHEN NEW.key = 'a.md#2' BEGIN SELECT RAISE(ABORT, 'test failure'); END";

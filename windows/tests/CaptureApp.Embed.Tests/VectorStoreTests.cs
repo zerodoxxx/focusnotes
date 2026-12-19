@@ -76,7 +76,7 @@ public sealed class VectorStoreTests
         using var store = new VectorStore(path);
         store.Upsert("legacy", Basis(0));
         store.Upsert("known", Basis(1), "fp");
-        using var connection = new SqliteConnection($"Data Source={path}");
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE embeddings SET vector = zeroblob(dims * 2) WHERE key = 'legacy'";
