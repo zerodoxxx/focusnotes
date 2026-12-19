@@ -333,12 +333,18 @@ public static class NoteParser
             {
                 var sourceLine = body[..separator];
                 var candidate = body[(separator + 2)..];
-                if (!sourceLine.Contains('\n') && !candidate.Contains('\n') && sourceLine.EndsWith(sourceSuffix, StringComparison.Ordinal))
+                if (!sourceLine.Contains('\n') && !candidate.Contains('\n'))
                 {
-                    var sourceUrl = sourceLine[sourcePrefix.Length..^sourceSuffix.Length];
-                    if (CaptureFormat.SourceLink(new(Url: sourceUrl)) == sourceLine)
+                    var closing = sourceLine.IndexOf(sourceSuffix, sourcePrefix.Length, StringComparison.Ordinal);
+                    if (closing >= 0)
                     {
-                        imageBody = candidate;
+                        var sourceUrl = sourceLine[sourcePrefix.Length..closing];
+                        var suffix = sourceLine[(closing + sourceSuffix.Length)..];
+                        if ((suffix.Length == 0 && CaptureFormat.SourceLink(new(Url: sourceUrl)) == sourceLine)
+                            || IsPdfSource(sourceUrl, suffix))
+                        {
+                            imageBody = candidate;
+                        }
                     }
                 }
             }
@@ -399,6 +405,19 @@ public static class NoteParser
         }
 
         return components.Count > 1 && components[0] == Vault.AssetsDirectoryName ? string.Join('/', components) : null;
+    }
+
+    private static bool IsPdfSource(string sourceUrl, string suffix)
+    {
+        if (suffix.Length != 0 && !Regex.IsMatch(suffix, @"^ · page [1-9][0-9]{0,5}$")) return false;
+        if (!sourceUrl.StartsWith("file://", StringComparison.Ordinal)
+            || sourceUrl.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format)
+            || sourceUrl.IndexOfAny(['(', ')', '<', '>', '\\']) >= 0
+            || Regex.IsMatch(sourceUrl, @"%(?![0-9a-fA-F]{2})")
+            || !Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri)
+            || !uri.IsFile || (uri.Host.Length != 0 && !uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            || !uri.AbsolutePath.StartsWith('/') || !Uri.UnescapeDataString(uri.AbsolutePath).EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
     }
 
     private static List<ParsedBlock> LooseBlocks(IEnumerable<string> lines)
