@@ -263,6 +263,8 @@ private func checkVersionFiveImageUpgrade() async throws {
     try checkWrite("# Upgrade image\n\n### 2026-10-13 10:04\n\(marker)\n\n[Source](<https://example.test/a_(film)>)\n\n![](assets/shot.png)\n", to: vault.root.appendingPathComponent("Upgrade.md"))
     let otherMarker = checkMarker(UUID(uuidString: "0B3C0000-0000-4000-8000-000000000002")!)
     try checkWrite("# Annotated\n\n### 2026-10-13 10:04\n\(otherMarker)\n\n![](assets/shot.png) (annotated)\n", to: vault.root.appendingPathComponent("Annotated.md"))
+    let normalizedMarker = checkMarker(UUID(uuidString: "0B3C0000-0000-4000-8000-000000000003")!)
+    try checkWrite("# Normalized\n\n### 2026-10-13 10:04\n\(normalizedMarker)\n\n![](assets/foo)/../shot.png)\n", to: vault.root.appendingPathComponent("Normalized.md"))
     try checkWrite("# Unrelated\n\nordinary plain text\n", to: vault.root.appendingPathComponent("Unrelated.md"))
     let databaseURL = base.appendingPathComponent("index.sqlite")
     do {
@@ -272,19 +274,22 @@ private func checkVersionFiveImageUpgrade() async throws {
     }
     var handle: OpaquePointer?
     try require(sqlite3_open(databaseURL.path, &handle) == SQLITE_OK, "could not open version 5 fixture")
-    let result = sqlite3_exec(handle, "UPDATE blocks SET kind='text', asset_path=NULL WHERE capture_id='0b3c0000-0000-4000-8000-000000000001'; UPDATE blocks SET kind='image', asset_path='assets/shot.png) (annotated' WHERE capture_id='0b3c0000-0000-4000-8000-000000000002'; PRAGMA user_version=5", nil, nil, nil)
+    let result = sqlite3_exec(handle, "UPDATE blocks SET kind='text', asset_path=NULL WHERE capture_id='0b3c0000-0000-4000-8000-000000000001'; UPDATE blocks SET kind='image', asset_path='assets/shot.png) (annotated' WHERE capture_id='0b3c0000-0000-4000-8000-000000000002'; UPDATE blocks SET kind='image', asset_path='assets/shot.png' WHERE capture_id='0b3c0000-0000-4000-8000-000000000003'; PRAGMA user_version=5", nil, nil, nil)
     sqlite3_close(handle)
     try require(result == SQLITE_OK, "could not seed stale image block")
     let upgraded = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: checkCalendar())
     let first = try await upgraded.sync()
     let hits = try await upgraded.search("retainedupgradeocr")
-    try require(first.updated == 2 && first.unchanged >= 1 && hits.count == 1 && hits[0].blockKind == .image && hits[0].assetPath == assetPath,
+    try require(first.updated == 3 && first.unchanged >= 1 && hits.count == 1 && hits[0].blockKind == .image && hits[0].assetPath == assetPath,
                 "version 5 upgrade should reindex the unchanged image and preserve OCR")
     let annotated = try await upgraded.search("annotated")
     try require(annotated.contains { $0.notePath == "Annotated.md" && $0.blockKind == .text && $0.assetPath == nil },
                 "version 5 upgrade should repair images with trailing text")
+    let normalized = try await upgraded.search("foo")
+    try require(normalized.contains { $0.notePath == "Normalized.md" && $0.blockKind == .text && $0.assetPath == nil },
+                "version 5 upgrade should repair images whose normalized path hides parentheses")
     let second = try await upgraded.sync()
-    try require(second.unchanged >= 3 && second.updated == 0, "upgraded cache should not reindex again")
+    try require(second.unchanged >= 4 && second.updated == 0, "upgraded cache should not reindex again")
 }
 
 private func checkIndexSkipsUnreadableNote() async throws {

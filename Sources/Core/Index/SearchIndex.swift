@@ -650,7 +650,10 @@ public actor SearchIndex {
                             UPDATE notes SET size = -1 WHERE id IN (
                                 SELECT note_id FROM blocks
                                 WHERE (kind = 'text' AND instr(body, '![') > 0)
-                                   OR (kind = 'image' AND (instr(asset_path, ')') > 0 OR instr(asset_path, '(') > 0))
+                                   OR (kind = 'image' AND (
+                                       instr(asset_path, ')') > 0 OR instr(asset_path, '(') > 0
+                                       OR body LIKE '%![](%(%' OR body LIKE '%![](%)%_'
+                                   ))
                             )
                             """)
                         try candidate.exec("PRAGMA user_version = \(Self.cacheVersion)")

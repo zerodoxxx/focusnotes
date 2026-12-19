@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-20 (previous commit: `63776fc`)
+Last Updated: 2026-12-20 (previous commit: `d951d24`)
 
 ## Runtime and package boundaries
 
@@ -100,7 +100,7 @@ Its schema stores note metadata, parsed blocks, and image OCR text, then indexes
 
 Image destinations require balanced literal parentheses. A capture with prose after its image link remains text. ([Sources/Core/Index/NoteParser.swift](Sources/Core/Index/NoteParser.swift#L315-L329))
 
-Upgrading a version 5 search cache to version 6 marks notes with potentially affected image links for a one-time reparse on sync while preserving cached OCR. ([Sources/Core/Index/SearchIndex.swift](Sources/Core/Index/SearchIndex.swift#L644-L663))
+Upgrading a version 5 search cache to version 6 marks notes with potentially affected image links for a one-time reparse on sync while preserving cached OCR. The migration checks the original Markdown because resolving `..` can remove parentheses from stored asset paths. ([Sources/Core/Index/SearchIndex.swift](Sources/Core/Index/SearchIndex.swift#L644-L663))
 
 Index synchronization recursively scans visible Markdown below the vault root, excluding the root `assets` entry case-insensitively, and adds only exact external paths from the registry. It validates each file through its vault or HOME descriptor anchor, compares modification-time/size fingerprints, reparses changed files, and deletes cached rows for notes no longer present. A note that keeps changing while it is listed or read (EAGAIN, including an inode replaced mid-read) is retried twice, then skipped: its existing row is kept, `SyncStats.skipped` counts it, and the rest of the sync, including deletions, continues. The watcher's event for that write triggers the next sync, which picks it up. That full scan runs at launch and whenever the watcher can't be trusted. For ordinary edits, `SearchIndex.sync(noteIDs:)` refreshes only the note ids the watcher reported (vault-relative paths or registered HOME file URLs): it rereads each through the same descriptor anchors, reindexes changed fingerprints, deletes rows for ids no longer on disk (so both sides of a rename are handled), and reports the image assets those notes reference. If an exact database lookup misses but a stored path matches after lowercasing and Unicode normalization, the index runs a full scan. It also runs a full scan for unregistered notes and read errors other than EAGAIN. Ids still changing after the immediate retries keep their rows and are returned as pending; `VaultMonitor` retries them after 250 ms, up to five times, then runs a full sync. ([Sources/Core/Vault.swift](Sources/Core/Vault.swift#L272-L291), [Sources/Core/Vault.swift](Sources/Core/Vault.swift#L554-L559), [Sources/Core/Vault.swift](Sources/Core/Vault.swift#L761-L792), [Sources/Core/Index/SearchIndex.swift](Sources/Core/Index/SearchIndex.swift#L77-L127), [Sources/Core/Index/SearchIndex.swift](Sources/Core/Index/SearchIndex.swift#L131-L138))
 
