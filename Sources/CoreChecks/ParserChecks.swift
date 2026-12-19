@@ -62,6 +62,38 @@ func checkNoteParser() throws {
     try require(legacyImageBlock.kind == .image && legacyImageBlock.assetPath == "assets/x.png",
                 "a hand-written legacy source link must not hide the following image asset")
 
+    for url in ["https://en.wikipedia.org/wiki/Example_(film)", "https://en.wikipedia.org/wiki/Example_%28film%29"] {
+        for alt in ["", "Screenshot"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n[Source](<\(url)>)\n\n![\(alt)](assets/shot.png)")
+            try require(block.sourceURL == url && block.kind == .image && block.assetPath == "assets/shot.png",
+                        "source \(url) must preserve the image asset with alt text '\(alt)'")
+        }
+    }
+
+    for alt in ["", "Screenshot"] {
+        for suffix in [" (annotated)", " extra)"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](assets/shot.png)\(suffix)")
+            try require(block.kind == .text && block.assetPath == nil,
+                        "trailing prose must not be treated as an image destination")
+        }
+        for path in ["assets/shot(one.png", "assets/shot)one.png"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](\(path))")
+            try require(block.kind == .text && block.assetPath == nil,
+                        "unbalanced image destinations must remain text")
+        }
+        for path in ["assets/shot(one(two)).png", "assets/shot%28one%29.png"] {
+            let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n![\(alt)](\(path))")
+            try require(block.kind == .image && block.assetPath == path.removingPercentEncoding,
+                        "balanced and encoded parentheses must remain valid in image paths")
+        }
+    }
+
+    for line in ["[Source](<https://example.test/a>) trailing", "[Source](<https://example.test/<nested>>)"] {
+        let block = sourceBlock("### 2026-10-13 10:04\n\(checkMarker(id))\n\n\(line)\n\n![](assets/shot.png)")
+        try require(block.kind == .text && block.assetPath == nil,
+                    "a malformed source line must not classify the following image")
+    }
+
     let literalLink = "[Source](<\(sourceURL)>)"
     let linkedSelection = Capture(id: id, createdAt: minute, content: .text(literalLink), source: CaptureSource(url: sourceURL))
     let selectionBlock = NoteParser.parse(

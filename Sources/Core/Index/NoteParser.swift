@@ -291,23 +291,43 @@ public enum NoteParser {
         return components.path.lowercased().hasSuffix(".pdf")
     }
 
+    private static func isImageSourceLine(_ line: String) -> Bool {
+        guard let source = sourceLink(in: [line][...]),
+              !source.url.contains("<"), !source.url.contains(">"), !source.url.contains("\\") else { return false }
+        let isPDF = isPDFFileURL(source.url)
+        guard isPDF || source.page == nil else { return false }
+        let suffix = source.page.map { " \(CaptureFormat.headerSeparator) page \($0)" } ?? ""
+        guard line == "\(CaptureFormat.sourceLinkPrefix)\(source.url)\(CaptureFormat.sourceLinkSuffix)\(suffix)" else { return false }
+        let validated = isPDF ? CaptureSource(documentURL: source.url, page: source.page) : CaptureSource(url: source.url)
+        return CaptureFormat.sourceLink(for: validated) != nil
+    }
+
     private static func imagePath(_ body: String, notePath: String, assetRootURL: URL?) -> String? {
         var imageBody = body
         let sourcePrefix = CaptureFormat.sourceLinkPrefix
         if body.hasPrefix(sourcePrefix), let separator = body.range(of: "\n\n") {
             let sourceLine = String(body[..<separator.lowerBound])
             let candidate = body[separator.upperBound...]
-            if !sourceLine.contains("\n"), !candidate.contains("\n"), let source = sourceLink(in: [sourceLine][...]) {
-                // The formatter writes file links only for PDF documents, so only those rebuild as document sources.
-                let canonicalSource = isPDFFileURL(source.url) ? CaptureSource(documentURL: source.url, page: source.page) : CaptureSource(url: source.url)
-                if let canonicalSourceLine = CaptureFormat.sourceLink(for: canonicalSource), canonicalSourceLine == sourceLine {
-                    imageBody = String(candidate)
-                }
+            if !sourceLine.contains("\n"), !candidate.contains("\n"), isImageSourceLine(sourceLine) {
+                imageBody = String(candidate)
             }
         }
-        guard !imageBody.contains("\n"), imageBody.hasPrefix(CaptureFormat.imageLinkPrefix),
-              imageBody.hasSuffix(CaptureFormat.imageLinkSuffix) else { return nil }
-        let encodedLink = String(imageBody.dropFirst(CaptureFormat.imageLinkPrefix.count).dropLast(CaptureFormat.imageLinkSuffix.count))
+        guard !imageBody.contains("\n"), imageBody.hasPrefix("!["),
+              let altEnd = imageBody.range(of: "]("), imageBody.hasSuffix(CaptureFormat.imageLinkSuffix) else { return nil }
+        let alt = imageBody[imageBody.index(imageBody.startIndex, offsetBy: 2)..<altEnd.lowerBound]
+        guard !alt.contains("["), !alt.contains("]"), !alt.contains("\\") else { return nil }
+        let link = imageBody[altEnd.upperBound..<imageBody.index(before: imageBody.endIndex)]
+        guard alt.isEmpty || (!link.contains("![") && !link.contains("](")) else { return nil }
+        var parenthesesDepth = 0
+        for character in link {
+            if character == "(" { parenthesesDepth += 1 }
+            if character == ")" {
+                guard parenthesesDepth > 0 else { return nil }
+                parenthesesDepth -= 1
+            }
+        }
+        guard parenthesesDepth == 0 else { return nil }
+        let encodedLink = String(link)
         guard !encodedLink.isEmpty, !encodedLink.hasPrefix("/"), !encodedLink.contains(":"),
               !encodedLink.contains("\\"), !encodedLink.contains("?"), !encodedLink.contains("#"),
               !encodedLink.contains("\n") else { return nil }
