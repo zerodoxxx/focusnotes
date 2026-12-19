@@ -77,9 +77,12 @@ public actor SearchIndex {
     public func sync() throws -> SyncStats {
         let refs = try vault.listNoteFiles() // Note IDs, kinds, and managed metadata; titles are read only for changed files.
         let rows = try database.prepare("SELECT path, mtime, size FROM notes")
-        var previous: [String: Fingerprint] = [:]
+        // SQLite distinguishes UTF-8 spellings that Swift String equality folds together.
+        var previous: [Data: (path: String, fingerprint: Fingerprint)] = [:]
         while try rows.step() {
-            if let path = rows.text(0) { previous[path] = Fingerprint(mtime: rows.double(1), size: rows.int(2)) }
+            if let path = rows.text(0) {
+                previous[Data(path.utf8)] = (path, Fingerprint(mtime: rows.double(1), size: rows.int(2)))
+            }
         }
         var added = 0
         var updated = 0
@@ -87,10 +90,11 @@ public actor SearchIndex {
         var skipped = 0
         for ref in refs {
             let path = ref.id
+            let key = Data(path.utf8)
             guard ref.snapshot != nil || ref.isChanging else { continue }
-            let old = previous[path]
+            let old = previous[key]?.fingerprint
             if let metadata = ref.snapshot, old == Self.fingerprint(metadata) {
-                previous.removeValue(forKey: path)
+                previous.removeValue(forKey: key)
                 unchanged += 1
             } else {
                 // EAGAIN means the note is mid-change. Retry briefly, then keep its old row
@@ -107,7 +111,10 @@ public actor SearchIndex {
                     }
                 }
                 if changing {
-                    previous.removeValue(forKey: path)
+                    // A changing note may have been indexed under a canonically
+                    // equivalent spelling. Keep all such rows until it settles.
+                    let equivalent = previous.filter { Self.comparisonKey($0.value.path) == Self.comparisonKey(path) }.map(\.key)
+                    for oldKey in equivalent { previous.removeValue(forKey: oldKey) }
                     skipped += 1
                     continue
                 }
@@ -116,12 +123,12 @@ public actor SearchIndex {
                 try index(contents: contents, path: path, kind: ref.kind,
                           titleFallback: ref.url.deletingPathExtension().lastPathComponent,
                           fingerprint: fingerprint)
-                previous.removeValue(forKey: path)
+                previous.removeValue(forKey: key)
                 if old == nil { added += 1 } else { updated += 1 }
             }
         }
-        for path in previous.keys {
-            try deleteNote(path: path)
+        for entry in previous.values {
+            try deleteNote(path: entry.path)
         }
         return SyncStats(added: added, updated: updated, removed: previous.count, unchanged: unchanged, skipped: skipped)
     }
@@ -206,6 +213,12 @@ public actor SearchIndex {
         var storedPaths: [String]?
         for id in noteIDs {
             if try storedFingerprint(notePath: id) != nil { continue }
+            // A new Unicode path (including an escaped external URL) can resolve
+            // to a differently spelled directory entry on a normalizing filesystem.
+            // Enumeration supplies the spelling used by the full scan.
+            if id.utf8.contains(where: { $0 >= 0x80 }) || id.contains("%") {
+                throw TargetedSyncFallback()
+            }
             if storedPaths == nil { storedPaths = try allStoredPaths() }
             let key = Self.comparisonKey(id)
             // The exact database lookup missed. Swift string equality treats different

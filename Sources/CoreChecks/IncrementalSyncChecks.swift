@@ -1,6 +1,7 @@
 @_spi(Checks) import Core
 import Darwin
 import Foundation
+import SQLite3
 
 func checkTargetedSyncUpdatesOnlyChangedNote() async throws {
     let base = try checkMakeDirectory("targeted-sync-update")
@@ -162,6 +163,63 @@ func checkTargetedSyncFallsBackWhenAmbiguous() async throws {
     try require(unregistered.fullScan, "an unreadable note id must fall back to a full scan instead of throwing")
 
     try await checkTargetedSyncUnicodeDeletion()
+    try await checkTargetedSyncUnicodeInsertion()
+}
+
+private func checkTargetedSyncUnicodeInsertion() async throws {
+    let base = try checkMakeDirectory("targeted-sync-unicode-insertion")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let databaseURL = base.appendingPathComponent("index.sqlite")
+    let index = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: checkCalendar())
+    _ = try await index.sync()
+    let composed = "\u{00E9}.md", decomposed = "e\u{0301}.md"
+    let path = vault.root.path + "/" + composed
+    let descriptor = path.withCString { open($0, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+    try require(descriptor >= 0, "create Unicode insertion fixture")
+    let contents = "# Unicode\n\noldunicodeinsertionword\n"
+    let written = contents.withCString { write(descriptor, $0, strlen($0)) }
+    try require(written == contents.utf8.count && close(descriptor) == 0, "write Unicode fixture")
+    // The requested deletion spelling can be dequeued before this file is recreated.
+    let alternate = try await index.sync(noteIDs: [decomposed])
+    try require(alternate.fullScan, "a new Unicode spelling should be resolved by enumeration")
+    let initial = try await index.search("oldunicodeinsertionword")
+    try require(initial.count == 1, "one Unicode note should be indexed")
+
+    // Seed a preexisting byte-distinct duplicate as left by older versions.
+    let stored = initial[0].notePath
+    let twin = stored.utf8.elementsEqual(composed.utf8) ? decomposed : composed
+    var database: OpaquePointer?
+    try require(sqlite3_open(databaseURL.path, &database) == SQLITE_OK, "open fixture cache")
+    defer { sqlite3_close(database) }
+    var statement: OpaquePointer?
+    let sql = "UPDATE notes SET path = ? WHERE path = ?"
+    try require(sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, "prepare legacy duplicate")
+    defer { sqlite3_finalize(statement) }
+    let bindTwin = twin.withCString { sqlite3_bind_text(statement, 1, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+    let bindStored = stored.withCString { sqlite3_bind_text(statement, 2, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+    try require(bindTwin == SQLITE_OK && bindStored == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE, "seed stale spelling")
+    sqlite3_finalize(statement)
+    statement = nil
+    let insert = "INSERT INTO notes(path,title,title_key,kind,mtime,size) SELECT ?,title,title_key,kind,mtime,size FROM notes WHERE path = ?"
+    try require(sqlite3_prepare_v2(database, insert, -1, &statement, nil) == SQLITE_OK, "prepare legacy duplicate")
+    let bindCurrent = stored.withCString { sqlite3_bind_text(statement, 1, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+    let bindOld = twin.withCString { sqlite3_bind_text(statement, 2, $0, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) }
+    try require(bindCurrent == SQLITE_OK && bindOld == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE, "seed legacy duplicate")
+    try checkWrite("# Unicode\n\nnewunicodeinsertionwordlonger\n", to: vault.root.appendingPathComponent(composed))
+    _ = try await index.sync()
+    let fresh = try await index.search("newunicodeinsertionwordlonger")
+    let stale = try await index.search("oldunicodeinsertionword")
+    try require(fresh.count == 1 && stale.isEmpty, "full sync keeps one current result and removes stale content")
+    let rows = try await index.titleSuggestions(prefix: "Unicode")
+    try require(rows.filter { $0.path == composed }.count == 1, "full sync removes legacy duplicate spellings")
+    let ordinary = vault.root.appendingPathComponent("Ordinary.md")
+    try checkWrite("# Ordinary\n\nordinarybefore\n", to: ordinary)
+    _ = try await index.sync(noteIDs: ["Ordinary.md"])
+    try checkWrite("# Ordinary\n\nordinaryafterlonger\n", to: ordinary)
+    let edit = try await index.sync(noteIDs: ["Ordinary.md"])
+    try require(!edit.fullScan && edit.stats.updated == 1, "ordinary edits stay targeted")
 }
 
 private func checkTargetedSyncUnicodeDeletion() async throws {
