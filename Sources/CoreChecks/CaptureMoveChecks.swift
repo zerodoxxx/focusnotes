@@ -59,6 +59,8 @@ func checkCaptureMoves() async throws {
         let body = identical ? "cleanup duplicate body" : "cleanup body"
         let reached = base.appendingPathComponent(identical ? "cleanup-duplicate-reached" : "cleanup-reached")
         try await save(id, body, to: source)
+        var originalStat = stat()
+        try verify(stat(source.url.path, &originalStat) == 0, "cleanup source identity is available")
         try checkWrite("# Cleanup target\n", to: target.url)
         let old = try Data(contentsOf: target.url)
         if identical { try await save(id, body, to: target) }
@@ -69,12 +71,14 @@ func checkCaptureMoves() async throws {
             } catch {}
         }
         var message = ""
+        var recoveryURL: URL?
         do {
             _ = try await service.moveCapture(id: id, from: source, to: target)
             throw CheckFailure.failed("destination replacement during cleanup must fail")
         } catch {
             if error is CheckFailure { throw error }
             message = error.localizedDescription
+            recoveryURL = (error as NSError).userInfo[NSURLErrorKey] as? URL
         }
         await writer.setBeforeCaptureMoveCleanup(nil)
         try verify(FileManager.default.fileExists(atPath: reached.path), "cleanup replacement was performed")
@@ -88,6 +92,113 @@ func checkCaptureMoves() async throws {
         if !sourceStillHasBody, let recovery {
             try verify(message.contains(recovery.path) || message.contains(recovery.lastPathComponent),
                        "cleanup error identifies the retained recovery file")
+        }
+        guard let recoveryURL else { throw CheckFailure.failed("cleanup must identify the retained original") }
+        var recoveryStat = stat()
+        try verify(stat(recoveryURL.path, &recoveryStat) == 0 && recoveryStat.st_dev == originalStat.st_dev &&
+                   recoveryStat.st_ino == originalStat.st_ino, "cleanup recovery is the original file")
+        try verify(try String(contentsOf: recoveryURL, encoding: .utf8).contains(body), "cleanup recovery retains the capture")
+    }
+
+    for identical in [false, true] {
+        let source = note(identical ? "Fallback duplicate source" : "Fallback source")
+        let target = note(identical ? "Fallback duplicate target" : "Fallback target")
+        let id = UUID()
+        let body = identical ? "private duplicate fallback body" : "private fallback body"
+        let reached = base.appendingPathComponent(identical ? "fallback-duplicate-reached" : "fallback-reached")
+        try await save(id, body, to: source)
+        let original = try Data(contentsOf: source.url)
+        try checkWrite("# Fallback target\n", to: target.url)
+        let oldTarget = try Data(contentsOf: target.url)
+        if identical { try await save(id, body, to: target) }
+        await writer.setCaptureMoveRecoveryFailure { url in
+            do {
+                try oldTarget.write(to: url, options: .atomic)
+                try Data("reached".utf8).write(to: reached)
+            } catch {}
+        }
+        do {
+            _ = try await service.moveCapture(id: id, from: source, to: target)
+            throw CheckFailure.failed("failed recovery write must not report success")
+        } catch {
+            if error is CheckFailure { throw error }
+            let info = (error as NSError).userInfo
+            try verify(info[NSURLErrorKey] == nil, "failed recovery write has no stale URL")
+            guard let contents = info["FocusNotesRecoveryContents"] as? () -> Data else {
+                throw CheckFailure.failed("failed recovery write exposes original bytes for recovery")
+            }
+            try verify(contents() == original, "recovery retains the exact original note")
+            try verify(!error.localizedDescription.contains(body) && !String(describing: error).contains(body),
+                       "recovery error does not disclose note contents")
+        }
+        await writer.setCaptureMoveRecoveryFailure(nil)
+        try verify(FileManager.default.fileExists(atPath: reached.path), "post-cleanup replacement was performed")
+        try verify(try Data(contentsOf: target.url) == oldTarget, "post-cleanup replacement survives")
+    }
+
+    // A recovery URL must resolve to the original, even if a pending path or parent changes.
+    for scenario in ["missing", "replaced", "renamed-parent"] {
+        let source = note("Recovery \(scenario)/Source"), target = note("Recovery target \(scenario)")
+        let id = UUID(), body = "original recovery \(scenario)"
+        let sourceDirectory = source.url.deletingLastPathComponent()
+        let renamedDirectory = vault.root.appendingPathComponent("Recovery relocated \(scenario)")
+        let backup = base.appendingPathComponent("recovery-backup-\(scenario)")
+        let reached = base.appendingPathComponent("recovery-reached-\(scenario)")
+        try await save(id, body, to: source)
+        var originalStat = stat()
+        try verify(stat(source.url.path, &originalStat) == 0, "\(scenario) original identity is available")
+        try checkWrite("# Recovery target\n", to: target.url)
+        let oldTarget = try Data(contentsOf: target.url)
+        await writer.setBeforeCaptureMoveCleanup { url in
+            do {
+                let files = try FileManager.default.contentsOfDirectory(at: sourceDirectory, includingPropertiesForKeys: nil)
+                guard let pending = files.first(where: { $0.lastPathComponent.hasPrefix(".note-") && $0.lastPathComponent.hasSuffix(".pending") }) else { return }
+                if scenario == "renamed-parent" {
+                    try FileManager.default.moveItem(at: sourceDirectory, to: renamedDirectory)
+                } else {
+                    try FileManager.default.moveItem(at: pending, to: backup)
+                    if scenario == "replaced" {
+                        try Data("unrelated replacement".utf8).write(to: pending)
+                    }
+                }
+                try oldTarget.write(to: url, options: .atomic)
+                try Data(pending.path.utf8).write(to: reached)
+            } catch {}
+        }
+        var recoveryURL: URL?
+        var errorMessage = ""
+        do {
+            _ = try await service.moveCapture(id: id, from: source, to: target)
+            throw CheckFailure.failed("\(scenario) recovery must fail")
+        } catch {
+            if error is CheckFailure { throw error }
+            recoveryURL = (error as NSError).userInfo[NSURLErrorKey] as? URL
+            errorMessage = error.localizedDescription
+        }
+        await writer.setBeforeCaptureMoveCleanup(nil)
+        try verify(FileManager.default.fileExists(atPath: reached.path), "\(scenario) recovery race was performed")
+        try verify(try Data(contentsOf: target.url) == oldTarget, "\(scenario) preserves the destination edit")
+        if let recoveryURL {
+            let recovered = try? String(contentsOf: recoveryURL, encoding: .utf8)
+            try verify(recovered?.contains(body) == true, "\(scenario) advertises only a recoverable original")
+            var recoveryStat = stat()
+            try verify(stat(recoveryURL.path, &recoveryStat) == 0 && recoveryStat.st_dev == originalStat.st_dev &&
+                       recoveryStat.st_ino == originalStat.st_ino, "\(scenario) URL identifies the original file")
+        } else {
+            let oldPath = try String(contentsOf: reached, encoding: .utf8)
+            try verify(!errorMessage.contains(oldPath), "\(scenario) does not advertise an invalid recovery path")
+        }
+        if scenario == "renamed-parent" {
+            let files = try FileManager.default.contentsOfDirectory(at: renamedDirectory, includingPropertiesForKeys: nil)
+            try verify(files.contains { (try? String(contentsOf: $0, encoding: .utf8).contains(body)) == true },
+                       "renamed parent retains the original")
+        } else {
+            try verify(try String(contentsOf: backup, encoding: .utf8).contains(body), "\(scenario) retains the original")
+            if scenario == "replaced" {
+                let oldPath = try String(contentsOf: reached, encoding: .utf8)
+                try verify(try String(contentsOfFile: oldPath, encoding: .utf8) == "unrelated replacement",
+                           "replacement at the pending name is preserved")
+            }
         }
     }
 

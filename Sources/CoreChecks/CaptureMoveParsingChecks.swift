@@ -144,5 +144,34 @@ func checkCaptureMoveParsing() async throws {
     let multilineText = try checkRead(multilineTarget.url)
     try verify(multilineText.contains("`first line\n![example](assets/example.png)`") &&
                multilineText.contains("![real](../assets/real.png)"), "multiline inline code keeps literal images")
+
+    let nested = note("Nested code"), nestedTarget = note("Sessions/Nested code")
+    let nestedID = UUID()
+    let nestedBody = "> Example `first line\n> ![quote](assets/quote.png)` closes ![realQuote](assets/real.png)\n\n- Example `first line\n  ![list](assets/list.png)` closes ![realList](assets/list.png)"
+    try await save(nestedID, nestedBody, to: nested)
+    _ = try await service.moveCapture(id: nestedID, from: nested, to: nestedTarget)
+    let nestedText = try checkRead(nestedTarget.url)
+    try verify(nestedText.contains("`first line\n> ![quote](assets/quote.png)`") &&
+               nestedText.contains("`first line\n  ![list](assets/list.png)`") &&
+               nestedText.contains("![realQuote](../assets/real.png)") &&
+               nestedText.contains("![realList](../assets/list.png)"), "multiline code in blockquotes and list items keeps literal images")
+
+    let listBoundary = note("List boundary"), listBoundaryTarget = note("Sessions/List boundary")
+    let listBoundaryID = UUID()
+    try await save(listBoundaryID, "- Unmatched ` tick\n- ![real](assets/real.png) `another unmatched tick", to: listBoundary)
+    _ = try await service.moveCapture(id: listBoundaryID, from: listBoundary, to: listBoundaryTarget)
+    try verify(try checkRead(listBoundaryTarget.url).contains("![real](../assets/real.png)"), "code spans do not cross list items")
+
+    let ticks = note("Unmatched ticks"), ticksTarget = note("Sessions/Unmatched ticks")
+    let ticksID = UUID()
+    try await save(ticksID, "Escaped \\` marker\n![escaped](assets/escaped.png)\n\nUnmatched ` marker\n![same](assets/same.png)\n\n![later](assets/later.png)\n\n``different` width\n![width](assets/width.png)\n\n``literal `![literal](assets/literal.png)` still code`` ![outside](assets/outside.png)", to: ticks)
+    _ = try await service.moveCapture(id: ticksID, from: ticks, to: ticksTarget)
+    let ticksText = try checkRead(ticksTarget.url)
+    try verify(ticksText.contains("![escaped](../assets/escaped.png)") &&
+               ticksText.contains("![same](../assets/same.png)") &&
+               ticksText.contains("![later](../assets/later.png)") &&
+               ticksText.contains("![width](../assets/width.png)") &&
+               ticksText.contains("``literal `![literal](assets/literal.png)` still code``") &&
+               ticksText.contains("![outside](../assets/outside.png)"), "escaped and unmatched backticks do not suppress image rewriting")
     print("Capture move parsing checks passed.")
 }

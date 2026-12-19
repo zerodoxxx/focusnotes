@@ -94,6 +94,12 @@ public actor NoteWriter {
     private var beforeMoveReceipt: (@Sendable (URL) -> Void)?
     private var beforeMoveCleanup: (@Sendable (URL) -> Void)?
     private var beforeMoveRollback: (@Sendable (URL) -> Void)?
+    private var moveRecoveryFailure: (@Sendable (URL) -> Void)?
+
+    @_spi(Checks)
+    public func setCaptureMoveRecoveryFailure(_ hook: (@Sendable (URL) -> Void)?) {
+        moveRecoveryFailure = hook
+    }
 
     @_spi(Checks)
     public func setBeforeCaptureMoveCleanup(_ hook: (@Sendable (URL) -> Void)?) {
@@ -179,10 +185,12 @@ public actor NoteWriter {
             try beforeMoveRemoval?(source.url)
             let swapHook = beforeMoveSwap
             let cleanupHook = beforeMoveCleanup
+            let failureHook = moveRecoveryFailure
             try NoteFile.replaceContents(block.remainder, matching: snapshot,
                                          in: sourceLocation.anchor, relativePath: sourceLocation.relativePath,
                                          beforeSwap: swapHook.map { hook in { try hook(source.url) } },
                                          beforeCleanup: { cleanupHook?(destination.url) },
+                                         afterCleanupFailure: failureHook.map { hook in { hook(destination.url) } },
                                          confirmDestination: {
                 let current = try NoteFile.moveSnapshot(in: target.anchor, relativePath: target.relativePath)
                 guard current.fingerprint == targetSnapshot.fingerprint, current.contents == targetSnapshot.contents else {
@@ -212,30 +220,49 @@ public actor NoteWriter {
         }
     }
 
-    private struct PartialMoveFailure: LocalizedError, CustomNSError {
+    private struct PartialMoveFailure: LocalizedError, CustomNSError, CustomStringConvertible {
         let recoveryURL: URL?
         let recoveryFailed: Bool
+        let validateRecovery: (@Sendable (URL) -> Bool)?
+        let recoveryContents: (@Sendable () -> Data)?
 
         init() {
             recoveryURL = nil
             recoveryFailed = false
+            validateRecovery = nil
+            recoveryContents = nil
         }
 
         init(_ recovery: NoteFile.MoveRecoveryRequired, beside note: URL) {
-            recoveryURL = recovery.name.map { note.deletingLastPathComponent().appendingPathComponent($0) }
-            recoveryFailed = recovery.name == nil
+            let candidate = recovery.name.map { note.deletingLastPathComponent().appendingPathComponent($0) }
+            validateRecovery = recovery.validate
+            recoveryContents = recovery.contents
+            recoveryURL = candidate.flatMap { recovery.validate?($0) == true ? $0 : nil }
+            recoveryFailed = recoveryURL == nil
         }
 
         var errorDescription: String? {
             let message = "The move could not be completed safely. Check both notes for copies."
-            if let recoveryURL { return message + " Recovery file: " + recoveryURL.path }
-            if recoveryFailed { return message + " The recovery file could not be saved." }
+            if let recoveryURL, validateRecovery?(recoveryURL) == true {
+                return message + " Recovery file: " + recoveryURL.path
+            }
+            if recoveryFailed || recoveryURL != nil { return message + " A verified recovery file is unavailable." }
             return message
         }
 
+        var description: String { "Capture move failed" }
+
         var errorUserInfo: [String: Any] {
             var info: [String: Any] = [NSLocalizedDescriptionKey: errorDescription ?? "Move failed"]
-            if let recoveryURL { info[NSURLErrorKey] = recoveryURL }
+            if let recoveryURL, let validateRecovery, validateRecovery(recoveryURL) {
+                info[NSURLErrorKey] = recoveryURL
+                let validator: (URL) -> Bool = { url in validateRecovery(url) }
+                info["FocusNotesRecoveryValidator"] = validator
+            }
+            if let recoveryContents {
+                let contents: () -> Data = { recoveryContents() }
+                info["FocusNotesRecoveryContents"] = contents
+            }
             return info
         }
     }

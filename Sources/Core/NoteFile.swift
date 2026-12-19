@@ -15,7 +15,7 @@ enum NoteFile {
         let noteIsChanging: Bool
     }
 
-    private struct FileIdentity: Equatable {
+    private struct FileIdentity: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
 
@@ -27,7 +27,7 @@ enum NoteFile {
 
     /// Keeps every directory descriptor in the path open so writes stay anchored
     /// even if a path component is replaced while the operation is in progress.
-    private final class DirectoryChain {
+    private final class DirectoryChain: Sendable {
         let descriptors: [Int32]
         let names: [String?]
         let identities: [FileIdentity]
@@ -45,7 +45,7 @@ enum NoteFile {
         var descriptor: Int32 { descriptors[descriptors.count - 1] }
     }
 
-    private struct FileLocation {
+    private struct FileLocation: Sendable {
         let directories: DirectoryChain
         let name: String
 
@@ -514,8 +514,49 @@ enum NoteFile {
         let fingerprint: Fingerprint
     }
 
-    struct MoveRecoveryRequired: Error {
+    struct MoveRecoveryRequired: Error, CustomStringConvertible {
         let name: String?
+        let validate: (@Sendable (URL) -> Bool)?
+        let contents: @Sendable () -> Data
+
+        init(name: String?, validate: (@Sendable (URL) -> Bool)? = nil, contents: @escaping @Sendable () -> Data) {
+            self.name = name
+            self.validate = validate
+            self.contents = contents
+        }
+
+        var description: String { "Move recovery required" }
+    }
+
+    private static func recoveryRequired(at location: FileLocation, descriptor: Int32,
+                                         expected: Data) -> MoveRecoveryRequired {
+        guard let identity = try? fingerprint(descriptor),
+              (try? isCurrent(descriptor, at: location)) == true,
+              (try? readAll(descriptor)) == expected else {
+            return MoveRecoveryRequired(name: nil, contents: { expected })
+        }
+        let device = identity.device
+        let inode = identity.inode
+        let validate: @Sendable (URL) -> Bool = { url in
+            guard url.isFileURL, url.lastPathComponent == location.name,
+                  (try? isCurrent(location.directories)) == true else { return false }
+            let opened = openat(location.parentDescriptor, location.name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard opened >= 0 else { return false }
+            defer { close(opened) }
+            guard let actual = try? fingerprint(opened), actual.device == device,
+                  actual.inode == inode,
+                  (try? validateManagedFile(opened)) != nil,
+                  (try? isCurrent(opened, at: location)) == true,
+                  (try? readAll(opened)) == expected,
+                  (try? fingerprint(opened)) == actual else { return false }
+            var pathAttributes = stat()
+            guard lstat(url.path, &pathAttributes) == 0,
+                  pathAttributes.st_mode & S_IFMT == S_IFREG,
+                  pathAttributes.st_dev == device, pathAttributes.st_ino == inode,
+                  (try? isCurrent(opened, at: location)) == true else { return false }
+            return true
+        }
+        return MoveRecoveryRequired(name: location.name, validate: validate, contents: { expected })
     }
     struct MoveAppendIncomplete: Error {}
 
@@ -540,6 +581,7 @@ enum NoteFile {
     static func replaceContents(_ contents: Data, matching snapshot: MoveSnapshot,
                                 in root: VaultDirectoryAnchor, relativePath: String,
                                 beforeSwap: (() throws -> Void)? = nil, beforeCleanup: (() -> Void)? = nil,
+                                afterCleanupFailure: (() -> Void)? = nil,
                                 confirmDestination: (() throws -> Void)? = nil) throws {
         let location = try openLocation(root: root, relativePath: relativePath)
         let descriptor = openat(location.parentDescriptor, location.name, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
@@ -590,19 +632,25 @@ enum NoteFile {
                 guard displacedIsOriginal, (try? readAll(descriptor)) == snapshot.contents else {
                     // Restore whatever we displaced; keep the temporary name unless it is our staged copy.
                     removeTemporary = false
-                    guard restoreDisplaced() else { throw MoveRecoveryRequired(name: name) }
+                    guard restoreDisplaced() else { throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents) }
                     throw POSIXError(.EAGAIN)
                 }
                 do {
                     try confirmDestination?()
                 } catch {
                     removeTemporary = false
-                    guard restoreDisplaced() else { throw MoveRecoveryRequired(name: name) }
+                    guard restoreDisplaced() else { throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents) }
                     throw error
                 }
                 removeTemporary = false
                 beforeCleanup?()
-                try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot, confirmDestination: confirmDestination)
+                do {
+                    try confirmDestination?()
+                } catch {
+                    throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
+                }
+                try releaseDisplaced(descriptor, at: temporary, snapshot: snapshot,
+                                     afterCleanupFailure: afterCleanupFailure, confirmDestination: confirmDestination)
             }
         }
     }
@@ -610,26 +658,31 @@ enum NoteFile {
     // Keep the original descriptor and bytes until publication has been confirmed *after*
     // cleanup. A failed confirmation must never cause the caller to roll back the destination.
     private static func releaseDisplaced(_ descriptor: Int32, at temporary: FileLocation, snapshot: MoveSnapshot,
+                                         afterCleanupFailure: (() -> Void)? = nil,
                                          confirmDestination: (() throws -> Void)? = nil) throws {
         let parent = temporary.parentDescriptor
         guard (try? isCurrent(descriptor, at: temporary)) == true,
               unlinkat(parent, temporary.name, 0) == 0 else {
-            throw MoveRecoveryRequired(name: temporary.name)
+            throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
         }
+        afterCleanupFailure?()
         let displaced = (try? readAll(descriptor)) ?? snapshot.contents
         do {
             try confirmDestination?()
             guard displaced == snapshot.contents else { throw POSIXError(.EAGAIN) }
         } catch {
-            let recovery = openat(parent, temporary.name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard recovery >= 0 else { throw MoveRecoveryRequired(name: nil) }
+            if afterCleanupFailure != nil {
+                throw MoveRecoveryRequired(name: nil, contents: { displaced })
+            }
+            let recovery = openat(parent, temporary.name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard recovery >= 0 else { throw MoveRecoveryRequired(name: nil, contents: { displaced }) }
             defer { close(recovery) }
             do {
                 try writeAll(displaced, to: recovery)
                 _ = fsync(recovery)
-            } catch { throw MoveRecoveryRequired(name: nil) }
+            } catch { throw MoveRecoveryRequired(name: nil, contents: { displaced }) }
             _ = fsync(parent)
-            throw MoveRecoveryRequired(name: temporary.name)
+            throw recoveryRequired(at: temporary, descriptor: recovery, expected: displaced)
         }
         _ = fsync(parent)
     }
@@ -661,7 +714,7 @@ enum NoteFile {
             guard (try? isCurrent(descriptor, at: temporary)) == true,
                   (try? readAll(descriptor)) == snapshot.contents else {
                 guard renameatx_np(parent, name, parent, location.name, UInt32(RENAME_EXCL)) == 0 else {
-                    throw MoveRecoveryRequired(name: name)
+                    throw recoveryRequired(at: temporary, descriptor: descriptor, expected: snapshot.contents)
                 }
                 return false
             }

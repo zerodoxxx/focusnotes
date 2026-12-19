@@ -77,26 +77,76 @@ struct CaptureMoveBlock {
         var result = text
         let textLines = text.components(separatedBy: "\n")
         let visibleLines = Set(CaptureFormat.unfencedLines(textLines))
+        var paragraphs: [Range<String.Index>] = []
+        var paragraphStart: String.Index?
+        var paragraphQuoteDepth: Int?
+        var lineStart = text.startIndex
+        for (number, line) in textLines.enumerated() {
+            let lineEnd = text.index(lineStart, offsetBy: line.count)
+            var content = line.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+            var quoteDepth = 0
+            while content.first == ">" {
+                quoteDepth += 1
+                content = content.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+            }
+            let body = String(content)
+            let standalone = CaptureFormat.atxHeading(body) != nil || body.hasPrefix("<!--")
+            let listItem = body.range(of: #"^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"#, options: .regularExpression) != nil
+            if !visibleLines.contains(number) || body.isEmpty || standalone {
+                if let start = paragraphStart { paragraphs.append(start..<lineStart) }
+                paragraphStart = nil
+                paragraphQuoteDepth = nil
+                if visibleLines.contains(number), !body.isEmpty, standalone { paragraphs.append(lineStart..<lineEnd) }
+            } else {
+                if let start = paragraphStart, paragraphQuoteDepth != quoteDepth || listItem {
+                    paragraphs.append(start..<lineStart)
+                    paragraphStart = nil
+                }
+                if paragraphStart == nil {
+                    paragraphStart = lineStart
+                    paragraphQuoteDepth = quoteDepth
+                }
+            }
+            lineStart = lineEnd < text.endIndex ? text.index(after: lineEnd) : lineEnd
+        }
+        if let start = paragraphStart { paragraphs.append(start..<text.endIndex) }
+
+        // Only a matching run closes a code span. Unmatched and escaped backticks are text.
+        var codeSpans: [Range<String.Index>] = []
+        for paragraph in paragraphs {
+            var cursor = paragraph.lowerBound
+            while cursor < paragraph.upperBound {
+                if text[cursor] == "\\" {
+                    cursor = text.index(after: cursor)
+                    if cursor < paragraph.upperBound { cursor = text.index(after: cursor) }
+                    continue
+                }
+                guard text[cursor] == "`" else { cursor = text.index(after: cursor); continue }
+                let opening = cursor
+                while cursor < paragraph.upperBound, text[cursor] == "`" { cursor = text.index(after: cursor) }
+                let count = text.distance(from: opening, to: cursor)
+                var search = cursor
+                var closing: String.Index?
+                while search < paragraph.upperBound {
+                    guard text[search] == "`" else { search = text.index(after: search); continue }
+                    let runStart = search
+                    while search < paragraph.upperBound, text[search] == "`" { search = text.index(after: search) }
+                    if text.distance(from: runStart, to: search) == count { closing = search; break }
+                }
+                if let closing {
+                    codeSpans.append(opening..<closing)
+                    cursor = closing
+                }
+            }
+        }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
         for match in matches.reversed() {
             guard let originalOpening = Range(match.range, in: text) else { continue }
             let prefix = text[..<originalOpening.lowerBound]
             let lineNumber = prefix.filter { $0 == "\n" }.count
             guard visibleLines.contains(lineNumber) else { continue }
-            var openTicks = 0
-            for (number, line) in prefix.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where visibleLines.contains(number) {
-                var i = line.startIndex
-                while i < line.endIndex {
-                    if line[i] == "`" {
-                        var end = i
-                        while end < line.endIndex && line[end] == "`" { end = line.index(after: end) }
-                        let count = line.distance(from: i, to: end)
-                        if openTicks == 0 { openTicks = count } else if openTicks == count { openTicks = 0 }
-                        i = end
-                    } else { i = line.index(after: i) }
-                }
-            }
-            guard openTicks == 0, let opening = Range(match.range, in: result) else { continue }
+            guard !codeSpans.contains(where: { $0.contains(originalOpening.lowerBound) }),
+                  let opening = Range(match.range, in: result) else { continue }
             let start = opening.upperBound
             guard start < result.endIndex else { continue }
             let angle = result[start] == "<"

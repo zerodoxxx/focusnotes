@@ -1581,20 +1581,63 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                     + (session.map { " · " + Self.stillActive($0.name) } ?? "")
                 showToast(Toast(style: .success, title: title, duration: 1.6))
             } catch {
-                logger.error("Move capture failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+                logger.error("Move capture failed (\(AppErrorLog.summary(error), privacy: .public))")
+                let recoveryContents = (error as NSError).userInfo["FocusNotesRecoveryContents"] as? () -> Data
                 if let recovery = (error as NSError).userInfo[NSURLErrorKey] as? URL,
                    recovery.isFileURL, recovery.lastPathComponent.hasPrefix(".note-"),
-                   recovery.lastPathComponent.hasSuffix(".pending") {
+                   recovery.lastPathComponent.hasSuffix(".pending"),
+                   let validate = (error as NSError).userInfo["FocusNotesRecoveryValidator"] as? (URL) -> Bool,
+                   validate(recovery) {
                     let alert = NSAlert()
                     alert.messageText = "Couldn't move capture"
                     alert.informativeText = "A recovery copy is available at:\n\(recovery.path)\nCheck both notes for copies."
                     alert.addButton(withTitle: "Reveal in Finder")
                     alert.addButton(withTitle: "Close")
-                    if alert.runModal() == .alertFirstButtonReturn { revealNote(recovery) }
+                    let reveal = alert.runModal() == .alertFirstButtonReturn
+                    if validate(recovery) {
+                        if reveal { revealNote(recovery) }
+                        return
+                    }
+                }
+                if let recoveryContents {
+                    saveCaptureRecovery(recoveryContents)
                     return
                 }
                 showToast(Toast(style: .warning, title: "Couldn't move capture",
                                 subtitle: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            }
+        }
+    }
+
+    private func saveCaptureRecovery(_ contents: () -> Data) {
+        while true {
+            let alert = NSAlert()
+            alert.messageText = "Save the recovery copy"
+            alert.informativeText = "The original note is still in memory. Save a copy to keep its contents."
+            alert.addButton(withTitle: "Save As…")
+            alert.addButton(withTitle: "Discard…")
+            if alert.runModal() != .alertFirstButtonReturn {
+                let confirm = NSAlert()
+                confirm.messageText = "Discard the recovery copy?"
+                confirm.informativeText = "The original note contents held in memory will be lost."
+                confirm.addButton(withTitle: "Keep Recovery Copy")
+                confirm.addButton(withTitle: "Discard")
+                if confirm.runModal() == .alertSecondButtonReturn { return }
+                continue
+            }
+            let panel = NSSavePanel()
+            panel.title = "Save Recovery Copy"
+            panel.nameFieldStringValue = "Recovered Note.md"
+            guard panel.runModal() == .OK, let url = panel.url else { continue }
+            do {
+                try contents().write(to: url, options: .withoutOverwriting)
+                return
+            } catch {
+                let failure = NSAlert()
+                failure.messageText = "Couldn't save recovery copy"
+                failure.informativeText = "Choose a new file name and try again."
+                failure.addButton(withTitle: "OK")
+                failure.runModal()
             }
         }
     }
