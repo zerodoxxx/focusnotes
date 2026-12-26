@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-27 (previous commit: `81e65d7`)
+Last Updated: 2026-12-27 (previous commit: `20203a4`)
 
 ## Runtime and package boundaries
 
@@ -126,9 +126,9 @@ The menu asks before downloading or removing models; downloads use HTTPS, resume
 
 The app launches `EmbedHelper` as a child process and exchanges one JSON request/response per line through standard pipes; the helper loads the local ONNX models, and `ONNXRuntime` verifies the runtime library digest before `dlopen`. ([Sources/EmbedKit/EmbedClient.swift](Sources/EmbedKit/EmbedClient.swift#L5-L22), [Sources/EmbedKit/EmbedClient.swift](Sources/EmbedKit/EmbedClient.swift#L208-L232), [Sources/EmbedKit/EmbedProtocol.swift](Sources/EmbedKit/EmbedProtocol.swift#L13-L45), [Sources/EmbedHelper/main.swift](Sources/EmbedHelper/main.swift#L41-L79), [Sources/EmbedKit/ONNXRuntime.swift](Sources/EmbedKit/ONNXRuntime.swift#L12-L29))
 
-For a non-empty search query, the app requests keyword and semantic results concurrently and combines their rankings; the semantic branch returns an empty result after its 350 ms deadline, and image embedding work runs only when thermal state is nominal or fair, Low Power Mode is off, and AC power is reported or unavailable. ([Sources/App/AppController.swift](Sources/App/AppController.swift#L1118-L1120), [Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L288-L323), [Sources/EmbedKit/SemanticDeadline.swift](Sources/EmbedKit/SemanticDeadline.swift#L3-L25), [Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L274-L280), [Sources/App/SemanticIndexer.swift](Sources/App/SemanticIndexer.swift#L333-L348))
+For a non-empty query both editions show actionable keyword hits as soon as they are ready. macOS starts semantic and keyword work concurrently. Windows reads the keyword rows first, then starts the optional semantic lookup after publishing any hits. Semantic search keeps its 350 ms deadline. Only a changed combined ranking triggers a second update. An empty keyword result waits for semantic search before showing “No matches”. Blank queries show Recent only. On macOS, image embedding still requires nominal or fair thermal state, Low Power Mode off, and AC power reported or unavailable. ([macOS query](Sources/App/SearchQuery.swift), [Windows query](windows/src/CaptureApp.AppCore/Semantic/ProgressiveSearch.cs), [semantic indexer](Sources/App/SemanticIndexer.swift))
 
-`SearchPanelController` awaits the query provider and applies returned sections only if that query remains current; existing rows can remain visible while the provider runs. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L270-L305))
+The search panel accepts results only for its current query. Navigating to a result keeps that capture selected during refinement. If the 40-result limit would remove the selected row, the panel keeps the earlier list. Dismissal cancels outstanding work and each action captures the displayed hit before closing. ([macOS panel](Sources/OverlayKit/SearchPanel.swift), [Windows panel](windows/src/CaptureApp.Overlay/SearchPanel.cs))
 
 Selection changes update existing macOS search and suggestion rows in place. Query and result changes rebuild the rows. The Thought shortcut appears for text and image captures, and its visibility change updates the footer layout. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L136-L157), [Sources/OverlayKit/InputPanel.swift](Sources/OverlayKit/InputPanel.swift#L58-L91))
 
