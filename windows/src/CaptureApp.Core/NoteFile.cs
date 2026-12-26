@@ -241,7 +241,7 @@ public static partial class NoteFile
         _ = path;
     }
 
-    internal static FileStream OpenExclusive(string path, FileMode mode, FileAccess access)
+    internal static FileStream OpenExclusive(string path, FileMode mode, FileAccess access, bool retrySharing = true)
     {
         var until = Environment.TickCount64 + FileRetry.LockedRetryBudgetMs;
         while (true)
@@ -280,7 +280,7 @@ public static partial class NoteFile
                     throw;
                 }
             }
-            catch (IOException error) when (error is not VaultFileException && Environment.TickCount64 < until && FileErrors.IsSharingViolation(error))
+            catch (IOException error) when (retrySharing && error is not VaultFileException && Environment.TickCount64 < until && FileErrors.IsSharingViolation(error))
             {
                 Thread.Sleep(FileRetry.LockedRetryPollMs);
             }
@@ -288,6 +288,9 @@ public static partial class NoteFile
     }
 
     public static VaultFileSnapshot? ReadManagedSnapshot(string root, string relativePath, bool includingContents = true)
+        => ReadManagedSnapshot(root, relativePath, includingContents, retrySharing: true);
+
+    internal static VaultFileSnapshot? ReadManagedSnapshot(string root, string relativePath, bool includingContents, bool retrySharing)
     {
         string path;
         try
@@ -306,7 +309,7 @@ public static partial class NoteFile
                 return null;
             }
 
-            using var stream = OpenExclusive(path, FileMode.Open, FileAccess.Read);
+            using var stream = OpenExclusive(path, FileMode.Open, FileAccess.Read, retrySharing);
             var initial = FileMetadata.Of(stream);
             byte[]? contents = null;
             if (includingContents)

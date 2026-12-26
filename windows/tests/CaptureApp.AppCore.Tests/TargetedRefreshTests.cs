@@ -111,6 +111,109 @@ public sealed class TargetedRefreshTests
     }
 
     [Fact]
+    public async Task OneExactEventReconcilesAnAlreadyIndexedCaseTwin()
+    {
+        using var temp = new TempDirectory();
+        var (root, state, vault, index) = TestPipeline.OpenIndexedVault(temp);
+        using (index)
+        using (var monitor = new VaultMonitor(vault, index, state))
+        {
+            var original = Path.Combine(root, "Mixed.md");
+            var renamed = Path.Combine(root, "mixed.md");
+            File.WriteAllText(original, "# Mixed\n\ntwinneedle\n");
+            await monitor.SyncAsync();
+            await Change(monitor, new VaultChange(["Mixed.md"], [], false));
+            File.Move(original, original + ".tmp");
+            File.Move(original + ".tmp", renamed);
+            index.Reindex(renamed);
+            Assert.Equal(2, index.Search("twinneedle").Count);
+
+            await Change(monitor, new VaultChange(["mixed.md"], [], false));
+            Assert.Equal("mixed.md", Assert.Single(index.Search("twinneedle")).NotePath);
+        }
+    }
+
+    [Fact]
+    public async Task WatcherEchoKeepsTheBlocksAlreadyIndexedByCapture()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var saved = pipeline.Commit(pipeline.PrepareText("echoedcapture", new()));
+        var hit = Assert.Single(pipeline.Index.Search("echoedcapture"));
+        // Keep a higher rowid in use so a delete and reinsert cannot reuse the original id.
+        pipeline.Commit(pipeline.PrepareText("othercapture", new(), "Other"));
+        await Change(pipeline.Monitor, new VaultChange([hit.NotePath], [], false));
+        Assert.Equal(hit.BlockID, pipeline.Index.Capture(saved.CaptureId)?.BlockID);
+    }
+
+    [Fact]
+    public async Task LockedNoteRetriesWithoutAnotherEventAndDoesNotBlockOtherNotes()
+    {
+        using var temp = new TempDirectory();
+        var (root, state, vault, index) = TestPipeline.OpenIndexedVault(temp);
+        var clock = new Semantic.ManualTime();
+        using (index)
+        using (var monitor = new VaultMonitor(vault, index, state) { RetryClock = clock })
+        {
+            var first = Path.Combine(root, "First.md");
+            File.WriteAllText(first, "# First\n\noldlocked\n");
+            await monitor.SyncAsync();
+            File.WriteAllText(first, "# First\n\nupdatedafterunlock\n");
+            File.WriteAllText(Path.Combine(root, "Other.md"), "# Other\n\notherready\n");
+            using (new FileStream(first, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Change(monitor, new VaultChange(["First.md", "Other.md"], [], false));
+                Assert.Single(index.Search("oldlocked"));
+                Assert.Single(index.Search("otherready"));
+                Assert.Equal(1, clock.PendingTimers);
+                await monitor.SyncAsync();
+                Assert.Single(index.Search("oldlocked"));
+                Assert.Equal(1, clock.PendingTimers);
+            }
+
+            var retried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            monitor.RefreshRequested += _ => retried.TrySetResult();
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await retried.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Single(index.Search("updatedafterunlock"));
+            Assert.Empty(index.Search("oldlocked"));
+            Assert.Equal(0, clock.PendingTimers);
+        }
+    }
+
+    [Fact]
+    public async Task PersistentLockStopsAfterFiveRetriesAndOneReconciliation()
+    {
+        using var temp = new TempDirectory();
+        var (root, state, vault, index) = TestPipeline.OpenIndexedVault(temp);
+        var clock = new Semantic.ManualTime();
+        using var passes = new SemaphoreSlim(0);
+        using (index)
+        using (var monitor = new VaultMonitor(vault, index, state) { RetryClock = clock })
+        {
+            var file = Path.Combine(root, "Locked.md");
+            File.WriteAllText(file, "# Locked\n\nkeepme\n");
+            await monitor.SyncAsync();
+            File.WriteAllText(file, "# Locked\n\nchangedwhilelocked\n");
+            using var held = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            await Change(monitor, new VaultChange(["Locked.md"], [], false));
+            File.WriteAllText(Path.Combine(root, "Other.md"), "# Other\n\nfinalscan\n");
+            monitor.RefreshRequested += _ => passes.Release();
+            for (var i = 0; i < 5; i++)
+            {
+                Assert.Equal(1, clock.PendingTimers);
+                clock.Advance(TimeSpan.FromSeconds(5));
+                Assert.True(await passes.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            }
+
+            Assert.True(await passes.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            Assert.Single(index.Search("finalscan"));
+            Assert.Single(index.Search("keepme"));
+            Assert.Equal(0, clock.PendingTimers);
+        }
+    }
+
+    [Fact]
     public async Task RegisteredHomeNoteIsRefreshedAtItsExactPath()
     {
         using var temp = new TempDirectory();

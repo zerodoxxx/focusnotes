@@ -291,7 +291,7 @@ public sealed class VaultWatcher : IDisposable
                         result[relative] = value;
                         if (!Path.GetFileName(path).StartsWith('.') && !value.IsPlaceholder) { Visit(path); }
                     }
-                    else if (IsReportable(relative)) { result[relative] = value; }
+                    else if (IsReportable(relative) || value.Metadata is { IsRegular: true, Links: > 1 }) { result[relative] = value; }
                 }
             }
             catch (Exception error) when (IsWatchFailure(error))
@@ -397,6 +397,12 @@ public sealed class VaultWatcher : IDisposable
                         after is not { CanTraverse: true } || !before.SameDirectory(after) ||
                         !pendingRoot.Keys.Any(child => child.StartsWith(path + "/", StringComparison.Ordinal))) { return false; }
                     continue;
+                }
+                // Changing one link can make a different path eligible or ineligible for indexing.
+                if (before?.Metadata is { IsRegular: true, Links: > 1 } || after?.Metadata is { IsRegular: true, Links: > 1 })
+                {
+                    rootRescanPending = true;
+                    return false;
                 }
                 if (IsReportable(path)) { updated[path] = after is { IsLink: false } ? after : null; }
             }

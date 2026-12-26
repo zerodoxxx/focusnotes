@@ -44,6 +44,30 @@ public sealed class WatcherTests
         Assert.Equal(["First.md"], change.NotesChanged);
     }
 
+    [Fact]
+    public async Task RemovingAHardLinkReconcilesTheNewlyEligibleSurvivor()
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var original = e.Write("Original.md", "survivingnote");
+        var alias = e.Vault.UrlForRelativePath("Alias.md");
+        CheckVault.HardLink(alias, original);
+        using var index = new CaptureApp.Core.Index.SearchIndex(e.Vault, Path.Combine(e.Base, "index.sqlite"), CheckVault.Zone);
+        index.Sync();
+        Assert.Empty(index.Search("survivingnote"));
+        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
+        watcher.Start();
+        watcher.SetNativeEventsEnabledForChecks(false);
+        File.Delete(alias);
+        watcher.SimulateRootChangesForChecks("Alias.md");
+        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(change.NeedsFullSync);
+        Assert.Contains("Original.md", change.NotesChanged);
+        index.Sync();
+        Assert.Equal("Original.md", Assert.Single(index.Search("survivingnote")).NotePath);
+    }
+
     private sealed class Recorder
     {
         private readonly object gate = new();

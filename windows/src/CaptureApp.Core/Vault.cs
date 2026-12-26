@@ -173,21 +173,24 @@ public sealed class Vault
         return result;
     }
 
-    public IReadOnlyList<VaultNoteFile> ListNoteFiles()
+    public IReadOnlyList<VaultNoteFile> ListNoteFiles() => ListNoteFiles(null);
+
+    internal IReadOnlyList<VaultNoteFile> ListNoteFiles(ISet<string>? pending)
     {
-        var result = MarkdownFiles(true).Where(x => x.Snapshot is not null).ToList();
+        var result = MarkdownFiles(true, ListingScope.All, pending).Where(x => x.Snapshot is not null).ToList();
         foreach (var location in ExternalNoteLocations())
         {
             try
             {
-                var snapshot = FileSnapshotForNoteId(location.Id, false);
+                var snapshot = FileSnapshotForNoteId(location.Id, includingContents: false, retrySharing: pending is null);
                 if (snapshot is not null)
                 {
                     result.Add(new(location.Id, location.Url, NoteKind.Note, snapshot));
                 }
             }
-            catch (IOException)
+            catch (IOException error)
             {
+                if (FileErrors.IsTransientRead(error)) { pending?.Add(location.Id); }
             }
             catch (UnauthorizedAccessException)
             {
@@ -197,7 +200,7 @@ public sealed class Vault
         return result;
     }
 
-    private IReadOnlyList<VaultNoteFile> MarkdownFiles(bool metadata, ListingScope scope = ListingScope.All)
+    private IReadOnlyList<VaultNoteFile> MarkdownFiles(bool metadata, ListingScope scope = ListingScope.All, ISet<string>? pending = null)
     {
         ValidateRoot();
         var result = new List<VaultNoteFile>();
@@ -237,8 +240,9 @@ public sealed class Vault
                         }
                     }
                 }
-                catch (IOException)
+                catch (IOException error)
                 {
+                    if (IsMarkdown(name) && FileErrors.IsTransientRead(error)) { pending?.Add(path); }
                 }
                 catch (UnauthorizedAccessException)
                 {
@@ -445,9 +449,12 @@ public sealed class Vault
     }
 
     public VaultFileSnapshot? FileSnapshotForNoteId(string noteId, bool includingContents = true)
+        => FileSnapshotForNoteId(noteId, includingContents, retrySharing: true);
+
+    internal VaultFileSnapshot? FileSnapshotForNoteId(string noteId, bool includingContents, bool retrySharing)
     {
         var location = ManagedLocationForNoteId(noteId);
-        return NoteFile.ReadManagedSnapshot(location.Root, location.RelativePath, includingContents);
+        return NoteFile.ReadManagedSnapshot(location.Root, location.RelativePath, includingContents, retrySharing);
     }
 
     private VaultManagedLocation ManagedLocationForNoteId(string id)

@@ -34,6 +34,8 @@ public sealed class SearchIndex : IDisposable
     private readonly Vault vault;
     private readonly TimeZoneInfo timeZone;
     private readonly SQLiteDatabase database;
+    private readonly object spellingGate = new();
+    private Dictionary<string, string?>? spellings;
 
     public SearchIndex(Vault vault, string databasePath, TimeZoneInfo timeZone)
     {
@@ -49,9 +51,11 @@ public sealed class SearchIndex : IDisposable
 
     public static string ImageFingerprint(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 
-    public SyncStats Sync()
+    public SyncStats Sync() => SyncCore(null);
+
+    private SyncStats SyncCore(ISet<string>? pending)
     {
-        var refs = vault.ListNoteFiles();
+        var refs = vault.ListNoteFiles(pending);
         using var rows = database.Prepare("SELECT path, mtime, size, source_version FROM notes");
         var previous = new Dictionary<string, Fingerprint>(StringComparer.Ordinal);
         while (rows.Step())
@@ -59,6 +63,15 @@ public sealed class SearchIndex : IDisposable
             if (rows.Text(0) is { } path)
             {
                 previous[path] = new(rows.Double(1), rows.Int(2), rows.Text(3));
+            }
+        }
+
+        lock (spellingGate)
+        {
+            if (spellings is null)
+            {
+                spellings = new(StringComparer.OrdinalIgnoreCase);
+                foreach (var path in previous.Keys) { RecordSpelling(spellings, path); }
             }
         }
 
@@ -81,10 +94,11 @@ public sealed class SearchIndex : IDisposable
             {
                 try
                 {
-                    currentMetadata = vault.FileSnapshotForNoteId(note.Id, includingContents: false);
+                    currentMetadata = vault.FileSnapshotForNoteId(note.Id, includingContents: false, retrySharing: pending is null);
                 }
                 catch (Exception error) when (IsUnreadableFileError(error))
                 {
+                    if (FileErrors.IsTransientRead(error)) { pending?.Add(note.Id); }
                     currentMetadata = null;
                 }
 
@@ -105,11 +119,12 @@ public sealed class SearchIndex : IDisposable
             var readFailed = false;
             try
             {
-                snapshot = vault.FileSnapshotForNoteId(note.Id);
+                snapshot = vault.FileSnapshotForNoteId(note.Id, includingContents: true, retrySharing: pending is null);
             }
             catch (Exception error) when (IsUnreadableFileError(error))
             {
                 snapshot = null;
+                if (FileErrors.IsTransientRead(error)) { pending?.Add(note.Id); }
                 readFailed = true;
             }
 
@@ -131,78 +146,126 @@ public sealed class SearchIndex : IDisposable
             }
         }
 
-        foreach (var path in previous.Keys)
+        if (pending is not null)
         {
-            database.Transaction(() =>
-            {
-                DeleteNoteBlocks("SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?", "DELETE FROM notes WHERE path = ?", SQLiteValue.Text(path));
-            });
+            foreach (var path in pending) { previous.Remove(path); }
         }
-
+        foreach (var path in previous.Keys) { DeleteNote(path); }
         return new(added, updated, previous.Count, unchanged);
     }
 
-    // Watcher paths are hints. Any ambiguous spelling or failed managed read needs reconciliation.
-    internal (IReadOnlySet<string> Referenced, IReadOnlySet<string> NewlyReferenced)? SyncNotes(IReadOnlySet<string> paths)
+    // A direct capture can insert another spelling before a single exact watcher event arrives.
+    // Keep the folded lookup in memory so checking an existing path never needs a table scan.
+    private static void RecordSpelling(Dictionary<string, string?> map, string path)
     {
+        var key = path.Normalize();
+        if (!map.TryAdd(key, path) && map[key] != path) { map[key] = null; }
+    }
+
+    private bool HasOtherSpelling(string path)
+    {
+        lock (spellingGate)
+        {
+            if (spellings is null)
+            {
+                var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                using var rows = database.Prepare("SELECT path FROM notes");
+                while (rows.Step()) { if (rows.Text(0) is { } stored) { RecordSpelling(map, stored); } }
+                spellings = map;
+            }
+            return spellings.TryGetValue(path.Normalize(), out var storedPath) && storedPath != path;
+        }
+    }
+
+    private void DeleteNote(string path)
+    {
+        database.Transaction(() => DeleteNoteBlocks(
+            "SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?",
+            "DELETE FROM notes WHERE path = ?", SQLiteValue.Text(path)));
+        lock (spellingGate)
+        {
+            // A collision may still have a surviving row. Rebuild on the next lookup.
+            if (spellings is not null && spellings.Remove(path.Normalize(), out var stored) && stored != path)
+            {
+                spellings = null;
+            }
+        }
+    }
+
+    internal sealed record NoteRefresh(IReadOnlySet<string> Referenced, IReadOnlySet<string> NewlyReferenced,
+        IReadOnlySet<string> Pending, bool FullScan);
+
+    internal NoteRefresh SyncNotes(IReadOnlySet<string>? paths)
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var newlyReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new HashSet<string>(StringComparer.Ordinal);
+        NoteRefresh FullSync()
+        {
+            pending.Clear();
+            SyncCore(pending);
+            return new(referenced, newlyReferenced, pending, FullScan: true);
+        }
+
+        if (paths is null) { return FullSync(); }
         try
         {
             _ = vault.ExternalRegistrySnapshot();
-            var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var newlyReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (paths.Any(path => !keys.Add(path.Normalize())))
+            if (paths.Any(path => !keys.Add(path.Normalize()) || HasOtherSpelling(path)))
             {
-                Sync();
-                return null;
+                return FullSync();
             }
-            HashSet<string>? foldedPaths = null;
-            using var existing = database.Prepare("SELECT 1 FROM notes WHERE path = ?");
+
             foreach (var path in paths.Order(StringComparer.Ordinal))
             {
-                existing.Bind([SQLiteValue.Text(path)]);
-                var exact = existing.Step();
-                if (!exact)
+                var old = StoredFingerprint(path);
+                if (old is null && (path.Any(c => c > 127) || path.Contains('%')))
                 {
-                    if (foldedPaths is null)
-                    {
-                        foldedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        using var rows = database.Prepare("SELECT path FROM notes");
-                        while (rows.Step()) { if (rows.Text(0) is { } stored) { foldedPaths.Add(stored.Normalize()); } }
-                    }
-                    if (path.Any(c => c > 127) || path.Contains('%') || foldedPaths.Contains(path.Normalize()))
-                    {
-                        Sync();
-                        return null;
-                    }
+                    return FullSync();
                 }
 
                 var before = AssetsForNote(path);
-                var snapshot = vault.FileSnapshotForNoteId(path, includingContents: false);
-                if (snapshot is null)
+                try
                 {
-                    if (exact)
+                    var snapshot = vault.FileSnapshotForNoteId(path, includingContents: false, retrySharing: false);
+                    if (snapshot is null)
                     {
-                        database.Transaction(() => DeleteNoteBlocks(
-                            "SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?",
-                            "DELETE FROM notes WHERE path = ?", SQLiteValue.Text(path)));
+                        if (old is not null) { DeleteNote(path); }
+                        continue;
                     }
+                    if (old == FingerprintOf(snapshot))
+                    {
+                        referenced.UnionWith(before);
+                        continue;
+                    }
+
+                    var location = Vault.IsFileUrl(path) ? Vault.DecodeFilePath(path) : vault.ManagedUrl(path);
+                    Reindex(location, retrySharing: false);
+                }
+                catch (IOException error) when (FileErrors.IsTransientRead(error))
+                {
+                    pending.Add(path);
                     continue;
                 }
 
-                var location = Vault.IsFileUrl(path) ? Vault.DecodeFilePath(path) : vault.ManagedUrl(path);
-                Reindex(location);
                 var after = AssetsForNote(path);
                 referenced.UnionWith(after);
                 newlyReferenced.UnionWith(after.Except(before, StringComparer.OrdinalIgnoreCase));
             }
-            return (referenced, newlyReferenced);
+            return new(referenced, newlyReferenced, pending, FullScan: false);
         }
         catch (Exception error) when (IsUnreadableFileError(error) || error is SearchIndexException)
         {
-            Sync();
-            return null;
+            return FullSync();
         }
+    }
+
+    private Fingerprint? StoredFingerprint(string path)
+    {
+        using var row = database.Prepare("SELECT mtime, size FROM notes WHERE path = ?");
+        row.Bind([SQLiteValue.Text(path)]);
+        return row.Step() ? new Fingerprint(row.Double(0), row.Int(1)) : null;
     }
 
     private HashSet<string> AssetsForNote(string path)
@@ -214,7 +277,9 @@ public sealed class SearchIndex : IDisposable
         return result;
     }
 
-    public void Reindex(string noteUrl)
+    public void Reindex(string noteUrl) => Reindex(noteUrl, retrySharing: true);
+
+    private void Reindex(string noteUrl, bool retrySharing)
     {
         VaultManagedLocation location;
         try
@@ -240,7 +305,7 @@ public sealed class SearchIndex : IDisposable
             ? NoteKind.Note
             : path == Vault.InboxFileName ? NoteKind.Inbox
             : path.StartsWith(Vault.SessionsDirectoryName + "/", StringComparison.Ordinal) ? NoteKind.Session : NoteKind.Note;
-        var snapshot = vault.FileSnapshotForNoteId(path);
+        var snapshot = vault.FileSnapshotForNoteId(path, includingContents: true, retrySharing: retrySharing);
         if (snapshot?.Contents is not { } contents)
         {
             throw new SearchIndexException("The note could not be read.");
@@ -544,6 +609,10 @@ public sealed class SearchIndex : IDisposable
                 fts.Run(SQLiteValue.Text(title), SQLiteValue.Text(FtsText(block.Thought is null ? block.Body : block.Body + "\n\n" + block.Thought)), SQLiteValue.Text(block.AssetPath));
             }
         });
+        lock (spellingGate)
+        {
+            if (spellings is not null) { RecordSpelling(spellings, path); }
+        }
     }
 
     private static SearchHit Hit(SQLiteStatement row, string snippet, IReadOnlyList<Range> matches) => new(
