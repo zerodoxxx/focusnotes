@@ -133,9 +133,37 @@ final class SearchPanelView: OverlaySurface {
     func waitForThumbnails() async {
         for task in thumbnailTasks { await task.value }
     }
-    func select(_ selection: Int?, query: String) {
+    func select(_ selection: Int?) {
+        let previous = self.selection
         self.selection = selection
-        rebuildRows(query: query)
+        func updateRow(_ index: Int?) {
+            guard let index, rowViews.indices.contains(index) else { return }
+            let selected = index == selection
+            let (title, snippet) = attributes(for: rowModels[index], selected: selected)
+            rowViews[index].setSelected(selected, title: title, secondary: snippet)
+        }
+        updateRow(previous)
+        if selection != previous { updateRow(selection) }
+        updateSelectionPresentation()
+    }
+    private func updateSelectionPresentation() {
+        let selectedRow = selection.flatMap { rowModels.indices.contains($0) ? rowModels[$0] : nil }
+        let hidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
+        if thoughtHint.isHidden != hidden {
+            thoughtHint.isHidden = hidden
+            needsLayout = true
+        }
+        layoutSubtreeIfNeeded()
+        if let selection, rowViews.indices.contains(selection) { document.scrollToVisible(rowViews[selection].frame) }
+    }
+    private func attributes(for model: SearchRow, selected: Bool) -> (NSAttributedString, NSAttributedString) {
+        (attributed(model.title, font: OverlayTheme.titleFont,
+                    color: selected ? OverlayTheme.selectedText : OverlayTheme.textColor,
+                    matches: model.titleMatches, matchFont: OverlayTheme.titleFont),
+         attributed(model.snippet, font: OverlayTheme.snippetFont,
+                    color: selected ? OverlayTheme.selectedSecondary : OverlayTheme.secondaryColor,
+                    matches: model.snippetMatches, matchFont: OverlayTheme.matchedSnippetFont,
+                    matchColor: selected ? OverlayTheme.selectedSecondary : OverlayTheme.textColor))
     }
     private func rebuildRows(query: String) {
         entries.forEach { $0.view.removeFromSuperview() }
@@ -151,13 +179,7 @@ final class SearchPanelView: OverlaySurface {
             for model in section.rows {
                 let rowIndex = index
                 let selected = selection == rowIndex
-                let title = attributed(model.title, font: OverlayTheme.titleFont,
-                                       color: selected ? OverlayTheme.selectedText : OverlayTheme.textColor,
-                                       matches: model.titleMatches, matchFont: OverlayTheme.titleFont)
-                let snippet = attributed(model.snippet, font: OverlayTheme.snippetFont,
-                                         color: selected ? OverlayTheme.selectedSecondary : OverlayTheme.secondaryColor,
-                                         matches: model.snippetMatches, matchFont: OverlayTheme.matchedSnippetFont,
-                                         matchColor: selected ? OverlayTheme.selectedSecondary : OverlayTheme.textColor)
+                let (title, snippet) = attributes(for: model, selected: selected)
                 let row = ChoiceRowView(title: title, secondary: snippet, meta: model.meta,
                                         iconName: model.kind == .image ? nil : (model.kind == .note ? OverlayTheme.noteSymbol : OverlayTheme.textSymbol),
                                         selected: selected, kind: model.kind == .image ? .image : .note)
@@ -181,14 +203,11 @@ final class SearchPanelView: OverlaySurface {
                 remaining -= min(remaining, section.rows.count)
             }
         }
-        let selectedRow = selection.flatMap { rowModels.indices.contains($0) ? rowModels[$0] : nil }
-        thoughtHint.isHidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
         message.stringValue = errorMessage ?? "No matches for “\(query)”"
         message.isHidden = !rowModels.isEmpty
         scroll.isHidden = rowModels.isEmpty
         needsLayout = true
-        layoutSubtreeIfNeeded()
-        if let selection, rowViews.indices.contains(selection) { document.scrollToVisible(rowViews[selection].frame) }
+        updateSelectionPresentation()
     }
     override func layout() {
         super.layout()
@@ -311,7 +330,7 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
     private func select(_ index: Int) {
         guard rows.indices.contains(index), let content else { return }
         selection = index
-        content.select(index, query: content.field.stringValue)
+        content.select(index)
     }
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let command = OverlayKeyCommand(event) else { return false }

@@ -26,7 +26,7 @@ public sealed record InputRequest(string Placeholder, Func<string, IReadOnlyList
     string? SelectedValue = null, bool SelectInitialText = false, Action? OnEscape = null,
     bool AllowEmptySubmission = false);
 
-// Stable UI-only contracts for the cards in step 6b, mirroring NoteContracts.swift.
+// Stable UI-only contracts mirroring NoteContracts.swift.
 public enum NoteActionId { NewNote, Browse, Pin, OpenAsNote, CopyMarkdown, DiscardDraft, SaveAsNewNote, WriteOutsideSession }
 public sealed record BrowseItem(string Id, string Title, string Detail, string SymbolName, bool IsPinned);
 public enum BrowseChoice { Write, Open, Reveal }

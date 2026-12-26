@@ -66,7 +66,6 @@ public static class ScenarioLoader
     }
 }
 
-// Step 3 implements this single dispatch seam, one executor for each Area.
 public interface IAreaExecutor
 {
     string Area { get; }

@@ -93,7 +93,7 @@ public enum CaptureFormat {
         return heading + marker + "\n\n" + sourceLink + body + "\n"
     }
 
-    /// A source URL is serialized only when it is a well-formed absolute HTTP(S) URL.
+    /// Serializes valid HTTP(S) URLs and local file URLs, with an optional document page.
     /// Angle brackets keep Markdown syntax out of the destination; encoded parentheses
     /// also keep the editor's current link recognizer from ending the destination early.
     static func sourceLink(for source: CaptureSource) -> String? {

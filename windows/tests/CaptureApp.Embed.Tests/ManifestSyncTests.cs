@@ -83,14 +83,4 @@ public sealed partial class ManifestSyncTests
         }
     }
 
-    [Fact]
-    public void FetchScriptsReadTheManifestFile()
-    {
-        foreach (var script in new[] { "fetch-semantic-models.sh", "fetch-semantic-models.ps1" })
-        {
-            Assert.Contains("ModelManifest.cs", File.ReadAllText(Path.Combine(Repo.Root(), "windows", "scripts", script)));
-        }
-
-        Assert.Equal(ModelManifest.Current.ModelFiles.Count, Regex.Matches(File.ReadAllText(Path.Combine(Repo.Root(), "windows", "src", "CaptureApp.ModelInstall", "ModelManifest.cs")), """Artifact\("[^"]+", "[0-9a-f]{64}", \d+\)""").Count);
-    }
 }

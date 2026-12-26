@@ -178,7 +178,7 @@ final class ChoiceRowView: FlippedView {
     let meta: NSTextField
     let icon: NSImageView
     var onClick: (() -> Void)?
-    private let selected: Bool
+    private var selected: Bool
     private let kind: Kind
 
     init(title: NSAttributedString, secondary: NSAttributedString, meta: String,
@@ -209,6 +209,15 @@ final class ChoiceRowView: FlippedView {
         setAccessibilitySelectedValue(selected)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    func setSelected(_ selected: Bool, title: NSAttributedString, secondary: NSAttributedString) {
+        self.selected = selected
+        self.title.attributedStringValue = title
+        self.secondary.attributedStringValue = secondary
+        meta.textColor = selected ? OverlayTheme.selectedSecondary : OverlayTheme.tertiaryColor
+        icon.contentTintColor = selected ? OverlayTheme.selectedText : OverlayTheme.secondaryColor
+        setAccessibilitySelectedValue(selected)
+        needsLayout = true
+    }
     override func accessibilityPerformPress() -> Bool { onClick?(); return onClick != nil }
     override func mouseDown(with event: NSEvent) { onClick?() }
     override func layout() {

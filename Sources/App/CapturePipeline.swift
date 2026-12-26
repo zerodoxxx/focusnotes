@@ -121,8 +121,12 @@ struct CapturePipeline: Sendable {
             folderShortcuts: FolderShortcutStore(stateDirectory: stateDirectory),
             calendar: calendar, logger: logger
         )
-        try await pipeline.recoverPendingRename(allowFileRename: true)
-        try await pipeline.journal.discardPreviousProcessRedirects()
+        do {
+            try await pipeline.recoverPendingRename(allowFileRename: true)
+            try await pipeline.journal.discardPreviousProcessRedirects()
+        } catch let error as CaptureJournal.RelocationReadError {
+            logger.error("Session rename recovery deferred; journal record could not be read (\(AppErrorLog.summary(error.underlying), privacy: .public))")
+        }
         return pipeline
     }
 
@@ -275,6 +279,7 @@ struct CapturePipeline: Sendable {
     func replayUnsaved(onNoteSaved: (@MainActor @Sendable (SavedCapture, Bool) -> Void)? = nil) async -> Int {
         var restored = 0
         do {
+            try await recoverSessionIdentity()
             for url in try await journal.recordURLs() {
                 do {
                     let job = try await journal.load(record: url)

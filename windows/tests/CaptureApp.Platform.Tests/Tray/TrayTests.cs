@@ -85,20 +85,19 @@ public sealed class TrayCallbackTests
     private const uint NinSelect = 0x0400;
     private const uint NinKeySelect = 0x0401;
 
-    [Fact]
-    public void VersionFourCallbacksRouteContextLeftAndKeyboardActivationThroughOwnerWindow()
-    {
-        var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = new TrayIcon(
-            static _ => { },
-            TrayIconAssets.FindDefault(),
-            registerShellIcon: false,
-            version4Callbacks: true,
-            menuPresenterForTesting: position =>
+    private static TrayIcon CreateTray(List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?> requests, bool version4Callbacks) =>
+        new(static _ => { }, TrayIconAssets.FindDefault(), registerShellIcon: false,
+            version4Callbacks: version4Callbacks, menuPresenterForTesting: position =>
             {
                 requests.Add(position);
                 return true;
             });
+
+    [Fact]
+    public void VersionFourCallbacksRouteContextLeftAndKeyboardActivationThroughOwnerWindow()
+    {
+        var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
+        using var tray = CreateTray(requests, version4Callbacks: true);
 
         Assert.NotEqual(IntPtr.Zero, tray.NativeWindowHandleForTesting);
         Send(tray, WmContextMenu, x: 410, y: 320);
@@ -115,16 +114,7 @@ public sealed class TrayCallbackTests
     public void VersionFourCallbacksIgnoreOtherIconsAndNonActivationEvents()
     {
         var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = new TrayIcon(
-            static _ => { },
-            TrayIconAssets.FindDefault(),
-            registerShellIcon: false,
-            version4Callbacks: true,
-            menuPresenterForTesting: position =>
-            {
-                requests.Add(position);
-                return true;
-            });
+        using var tray = CreateTray(requests, version4Callbacks: true);
 
         Send(tray, WmMouseMove, x: 410, y: 320);
         Send(tray, WmContextMenu, x: 410, y: 320, iconId: 2);
@@ -136,16 +126,7 @@ public sealed class TrayCallbackTests
     public void VersionFourMouseUpAndSemanticCallbackPairsPresentOneMenuPerClick()
     {
         var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = new TrayIcon(
-            static _ => { },
-            TrayIconAssets.FindDefault(),
-            registerShellIcon: false,
-            version4Callbacks: true,
-            menuPresenterForTesting: position =>
-            {
-                requests.Add(position);
-                return true;
-            });
+        using var tray = CreateTray(requests, version4Callbacks: true);
 
         // Explorer sends both callbacks for each physical click. The mouse-up must
         // not start a native menu loop before the semantic activation arrives.
@@ -195,16 +176,7 @@ public sealed class TrayCallbackTests
     public void LegacyCallbacksRemainRoutableWhenVersionFourNegotiationFails()
     {
         var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = new TrayIcon(
-            static _ => { },
-            TrayIconAssets.FindDefault(),
-            registerShellIcon: false,
-            version4Callbacks: false,
-            menuPresenterForTesting: position =>
-            {
-                requests.Add(position);
-                return true;
-            });
+        using var tray = CreateTray(requests, version4Callbacks: false);
 
         SendLegacy(tray, WmContextMenu);
         SendLegacy(tray, WmLButtonUp);

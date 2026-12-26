@@ -19,10 +19,17 @@ public sealed class UnsavedCapturesTests
 
         // The first commit is still preparing, so the later ones must wait for it.
         var firstCommit = ledger.Commit(first.Prepared.Capture.Id, gate.Task, job => pipeline.Commit(job));
-        var failedCommit = ledger.Commit(failing.Prepared.Capture.Id, Task.FromResult(failing), job => pipeline.Commit(job));
+        var failedCommit = ledger.Commit(failing.Prepared.Capture.Id, Task.FromResult(failing), job =>
+        {
+            Assert.True(firstCommit.IsCompletedSuccessfully);
+            return pipeline.Commit(job);
+        });
         var second = pipeline.PrepareText("secondneedle", new CaptureSource());
-        var secondCommit = ledger.Commit(second.Prepared.Capture.Id, Task.FromResult(second), job => pipeline.Commit(job));
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        var secondCommit = ledger.Commit(second.Prepared.Capture.Id, Task.FromResult(second), job =>
+        {
+            Assert.True(failedCommit.IsFaulted);
+            return pipeline.Commit(job);
+        });
         Assert.False(failedCommit.IsCompleted || secondCommit.IsCompleted);
         gate.SetResult(first);
         await firstCommit;

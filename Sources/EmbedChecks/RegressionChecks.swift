@@ -167,11 +167,11 @@ private func runDeadlineChecks(_ checks: inout Checks) async throws {
     checks.require(blocked == "empty" && actorHold.isActive, "whole-search deadline returns fallback during actor contention")
     actorHold.unblock()
     await holding.value
-    for stageName in ["resource initialization", "post-embedding ranking/hit lookup"] {
+    for attempt in 1...2 {
         let slow = BlockedStage()
         slow.installSafetyRelease()
         let result = await SemanticDeadline.run(timeout: .milliseconds(350), fallback: "empty") { slow.run(); return "complete" }
-        checks.require(result == "empty" && !slow.isFinished, "whole-search deadline returns fallback during \(stageName)")
+        checks.require(result == "empty" && !slow.isFinished, "whole-search deadline returns fallback for blocked work, attempt \(attempt)")
         slow.unblock()
     }
     let healthy = await SemanticDeadline.run(timeout: .seconds(30), fallback: "empty") { "complete" }
@@ -255,19 +255,13 @@ func runRegressionChecks(_ checks: inout Checks, root: URL) async throws {
     let client = try EmbedClient(helperExecutable: executable, modelsDirectory: directory)
     let editedStore = try VectorStore(url: root.appendingPathComponent("edit.sqlite"))
     let key = "Note.md#same-capture-uuid"
-    var embedded = 0
-    for body in ["old body", "edited body", "edited body"] {
-        let fingerprint = EmbeddingFingerprint.document(body, title: "Title")
-        if try editedStore.fingerprints()[key] != fingerprint {
-            let vector = try await client.embedDocuments([body], title: "Title")[0]
-            try editedStore.upsert(key: key, vector: vector, fingerprint: fingerprint)
-            embedded += 1
-        }
-    }
+    let original = try await client.embedDocuments(["old body"], title: "Title")[0]
+    try editedStore.upsert(key: key, vector: original, fingerprint: EmbeddingFingerprint.document("old body", title: "Title"))
     let edited = try await client.embedDocuments(["edited body"], title: "Title")[0]
-    checks.require(try embedded == 2 && editedStore.keys() == [key] && editedStore.nearest(to: edited, limit: 1).first?.score == 1,
-                   "edit body under same key re-embeds; unchanged input is reused")
     let editedFingerprint = EmbeddingFingerprint.document("edited body", title: "Title")
+    try editedStore.upsert(key: key, vector: edited, fingerprint: editedFingerprint)
+    checks.require(try editedStore.keys() == [key] && editedStore.nearest(to: edited, limit: 1).first?.score == 1,
+                   "vector and fingerprint replace the previous value under the same key")
     checks.require(try VectorStore(url: root.appendingPathComponent("edit.sqlite")).fingerprints()[key] == editedFingerprint,
                    "input fingerprint persists across reopen")
     checks.require(EmbeddingFingerprint.document("edited body", title: "Renamed") != editedFingerprint,

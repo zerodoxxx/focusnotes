@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-12-20 (previous commit: `63776fc`)
+Last Updated: 2026-12-26 (previous commit: `8c72cdc`)
 
 ## Product surfaces
 
@@ -21,6 +21,8 @@ On macOS, a capture title searches headings of vault-root notes before session h
 ### Sessions
 
 In the duplicate-session picker, ⌘↩ on macOS or Ctrl+Enter on Windows opens a rename field with the highlighted session's title selected. Return renames its file and title heading, keeps it in the same folder, and resumes it. Escape returns to the picker with the same selection. Rename rejects folder separators and existing destination names, including case-insensitive matches. The rewrite preserves the remaining Markdown and relative image links, and pins, pending captures, session state, and search follow the new path. A unique match still resumes directly without a picker.
+
+On macOS, if a queued capture record remains unreadable after a rename, the app opens with the rename pending. Replay and new saves wait for recovery so captures queued for that session reach the renamed note. ([Sources/App/CapturePipeline.swift](Sources/App/CapturePipeline.swift#L124-L130), [Sources/App/CaptureJournal.swift](Sources/App/CaptureJournal.swift#L93-L110))
 
 Changing only letter casing is rejected with “Choose a name that changes more than letter casing.” On Windows, other rename failures keep the entered name selected and show guidance for an occupied name, invalid name, missing session, or changed file; unexpected failures show “Check the name and file access. Existing files are kept.” If the file has moved but state migration needs another attempt, Windows shows “Session rename pending · Daily sync” (using the new title) with “State updates will retry before the next save.”, and macOS shows “Session renamed · Daily sync” with “State updates will be retried before the next save.” Recovery retries at startup and before further saves. On Windows it also finishes before starting, resuming, or ending a session, including starts from folder shortcuts, so later saves keep the user's session choice. If recovery fails, the session command fails before applying that choice. Windows abandons stale uncommitted intents without modifying either note, and preserves edits to a known renamed file while completing migration. macOS abandons them the same way, so a stale rename never keeps the app from starting. ([windows/src/CaptureApp.AppCore/Shell/Strings.cs](windows/src/CaptureApp.AppCore/Shell/Strings.cs), [windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs), [windows/src/CaptureApp.AppCore/CapturePipeline.cs](windows/src/CaptureApp.AppCore/CapturePipeline.cs))
 
