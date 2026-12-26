@@ -3,6 +3,40 @@ import Darwin
 import Foundation
 import SQLite3
 
+func checkReplacementWithPreservedMetadata() async throws {
+    let base = try checkMakeDirectory("sync-replaced")
+    defer { checkRemoveDirectory(base) }
+    let vault = Vault(root: base.appendingPathComponent("Vault"))
+    try vault.prepare()
+    let note = vault.root.appendingPathComponent("Report.md")
+    let cache = base.appendingPathComponent("index.sqlite")
+    let stamp = checkDate(2026, 10, 13, 10, 0)
+    func replace(_ text: String) throws {
+        try Data(text.utf8).write(to: note, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: note.path)
+    }
+    try replace("originalword")
+    do {
+        let index = try SearchIndex(vault: vault, databaseURL: cache, calendar: checkCalendar())
+        _ = try await index.sync()
+        try replace("replacedword")
+        let update = try await index.sync(noteIDs: ["Report.md"])
+        let original = try await index.search("originalword")
+        let current = try await index.search("replacedword")
+        try require(!update.fullScan && update.stats.updated == 1 && original.isEmpty && current.count == 1,
+                    "targeted sync missed a same-size replacement with preserved mtime")
+    }
+    try replace("restoredword")
+    let reopened = try SearchIndex(vault: vault, databaseURL: cache, calendar: checkCalendar())
+    let update = try await reopened.sync()
+    let previous = try await reopened.search("replacedword")
+    let current = try await reopened.search("restoredword")
+    try require(update.updated == 1 && previous.isEmpty && current.count == 1,
+                "startup sync missed a same-size replacement with preserved mtime")
+    let stable = try await reopened.sync()
+    try require(stable.updated == 0, "the replacement must only be indexed once")
+}
+
 func checkTargetedSyncUpdatesOnlyChangedNote() async throws {
     let base = try checkMakeDirectory("targeted-sync-update")
     defer { checkRemoveDirectory(base) }

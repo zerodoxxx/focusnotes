@@ -76,12 +76,12 @@ public actor SearchIndex {
 
     public func sync() throws -> SyncStats {
         let refs = try vault.listNoteFiles() // Note IDs, kinds, and managed metadata; titles are read only for changed files.
-        let rows = try database.prepare("SELECT path, mtime, size FROM notes")
+        let rows = try database.prepare("SELECT path, mtime, size, source_version FROM notes")
         // SQLite distinguishes UTF-8 spellings that Swift String equality folds together.
         var previous: [Data: (path: String, fingerprint: Fingerprint)] = [:]
         while try rows.step() {
             if let path = rows.text(0) {
-                previous[Data(path.utf8)] = (path, Fingerprint(mtime: rows.double(1), size: rows.int(2)))
+                previous[Data(path.utf8)] = (path, Fingerprint(mtime: rows.double(1), size: rows.int(2), sourceVersion: rows.text(3)))
             }
         }
         var added = 0
@@ -93,7 +93,7 @@ public actor SearchIndex {
             let key = Data(path.utf8)
             guard ref.snapshot != nil || ref.isChanging else { continue }
             let old = previous[key]?.fingerprint
-            if let metadata = ref.snapshot, old == Self.fingerprint(metadata) {
+            if let metadata = ref.snapshot, old == Self.noteFingerprint(metadata) {
                 previous.removeValue(forKey: key)
                 unchanged += 1
             } else {
@@ -119,7 +119,7 @@ public actor SearchIndex {
                     continue
                 }
                 guard let snapshot = read, let contents = snapshot.contents else { continue }
-                let fingerprint = Self.fingerprint(snapshot)
+                let fingerprint = Self.noteFingerprint(snapshot)
                 try index(contents: contents, path: path, kind: ref.kind,
                           titleFallback: ref.url.deletingPathExtension().lastPathComponent,
                           fingerprint: fingerprint)
@@ -179,7 +179,7 @@ public actor SearchIndex {
                 skipped += 1
             } else if let snapshot = read {
                 guard let contents = snapshot.contents else { throw TargetedSyncFallback() }
-                let fingerprint = Self.fingerprint(snapshot)
+                let fingerprint = Self.noteFingerprint(snapshot)
                 if old == fingerprint {
                     unchanged += 1
                 } else {
@@ -243,10 +243,10 @@ public actor SearchIndex {
     }
 
     private func storedFingerprint(notePath path: String) throws -> Fingerprint? {
-        let rows = try database.prepare("SELECT mtime, size FROM notes WHERE path = ?")
+        let rows = try database.prepare("SELECT mtime, size, source_version FROM notes WHERE path = ?")
         try rows.bind([.text(path)])
         guard try rows.step() else { return nil }
-        return Fingerprint(mtime: rows.double(0), size: rows.int(1))
+        return Fingerprint(mtime: rows.double(0), size: rows.int(1), sourceVersion: rows.text(2))
     }
 
     private func imageAssetPaths(notePath path: String) throws -> Set<String> {
@@ -302,7 +302,7 @@ public actor SearchIndex {
         }
         try index(contents: contents, path: path, kind: kind,
                   titleFallback: location.url.deletingPathExtension().lastPathComponent,
-                  fingerprint: Self.fingerprint(snapshot))
+                  fingerprint: Self.noteFingerprint(snapshot))
     }
 
     /// The fingerprint comes from the exact bytes OCR consumed, never a later file version.
@@ -492,6 +492,7 @@ public actor SearchIndex {
     private struct Fingerprint: Equatable {
         let mtime: Double
         let size: Int64
+        var sourceVersion: String? = nil
     }
 
     private enum IndexError: Error {
@@ -505,6 +506,13 @@ public actor SearchIndex {
         Fingerprint(mtime: snapshot.modifiedAt.timeIntervalSince1970, size: snapshot.size)
     }
 
+    /// Editors and sync tools can preserve mtime across a replacement or an in-place edit.
+    private static func noteFingerprint(_ snapshot: VaultFileSnapshot) -> Fingerprint {
+        var result = fingerprint(snapshot)
+        result.sourceVersion = "\(snapshot.device):\(snapshot.inode):\(snapshot.changedSeconds):\(snapshot.changedNanoseconds)"
+        return result
+    }
+
     private func index(contents: Data, path: String, kind: NoteKind, titleFallback: String,
                        fingerprint: Fingerprint) throws {
         let parsed = NoteParser.parse(
@@ -513,10 +521,11 @@ public actor SearchIndex {
         )
         try database.transaction {
             try database.execute("""
-                INSERT INTO notes(path, title, title_key, kind, mtime, size) VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO notes(path, title, title_key, kind, mtime, size, source_version) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET title=excluded.title, title_key=excluded.title_key,
-                    kind=excluded.kind, mtime=excluded.mtime, size=excluded.size
-                """, [.text(path), .text(parsed.title), .text(NoteTitle.matchKey(parsed.title)), .text(Self.kindName(kind)), .double(fingerprint.mtime), .int(fingerprint.size)])
+                    kind=excluded.kind, mtime=excluded.mtime, size=excluded.size, source_version=excluded.source_version
+                """, [.text(path), .text(parsed.title), .text(NoteTitle.matchKey(parsed.title)), .text(Self.kindName(kind)),
+                      .double(fingerprint.mtime), .int(fingerprint.size), Self.value(fingerprint.sourceVersion)])
             let row = try database.prepare("SELECT id FROM notes WHERE path = ?")
             try row.bind([.text(path)])
             guard try row.step() else { throw IndexError.invalidCache }
@@ -644,6 +653,11 @@ public actor SearchIndex {
                 // The candidate and its statements have closed before deleting the disposable cache.
             }
             if let (candidate, version) = validCache {
+                // Additive and readable by older clients. A NULL version forces one refresh, retaining OCR.
+                let column = try candidate.prepare("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'source_version'")
+                if try !column.step() {
+                    try candidate.exec("ALTER TABLE notes ADD COLUMN source_version TEXT")
+                }
                 if version == 5 {
                     try candidate.transaction {
                         try candidate.exec("""
@@ -680,7 +694,8 @@ public actor SearchIndex {
         BEGIN IMMEDIATE;
         CREATE TABLE notes (
             id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, title_key TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('inbox', 'session', 'note')), mtime REAL NOT NULL, size INTEGER NOT NULL
+            kind TEXT NOT NULL CHECK(kind IN ('inbox', 'session', 'note')), mtime REAL NOT NULL, size INTEGER NOT NULL,
+            source_version TEXT
         );
         CREATE INDEX notes_title_key ON notes(title_key);
         CREATE TABLE blocks (

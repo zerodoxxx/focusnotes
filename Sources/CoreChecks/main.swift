@@ -87,6 +87,7 @@ do {
     try await checkSearchIndex()
     try await checkZeroWidthSpaceSearch()
     try await checkTargetedSyncUpdatesOnlyChangedNote()
+    try await checkReplacementWithPreservedMetadata()
     try await checkTargetedSyncRenameBothSides()
     try await checkTargetedSyncMidWriteKeepsRowAndReportsPending()
     try await checkTargetedSyncIndexesNewlyLinkedImage()

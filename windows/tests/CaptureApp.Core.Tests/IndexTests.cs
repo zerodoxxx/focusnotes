@@ -10,6 +10,55 @@ namespace CaptureApp.Core.Tests;
 public sealed class IndexTests
 {
     [Fact]
+    public void StartupSyncDetectsReplacementWithPreservedSizeAndModificationTime()
+    {
+        using var e = new CheckVault();
+        var note = e.Write("Report.md", "originalword");
+        File.SetLastWriteTimeUtc(note, CheckVault.Now.UtcDateTime);
+        var cache = Path.Combine(e.Base, "index.sqlite");
+        using (var index = new SearchIndex(e.Vault, cache, CheckVault.Zone))
+        {
+            Assert.Equal(1, index.Sync().Added);
+        }
+
+        CheckVault.AtomicReplace(note, "replacedword");
+        File.SetLastWriteTimeUtc(note, CheckVault.Now.UtcDateTime);
+        using var reopened = new SearchIndex(e.Vault, cache, CheckVault.Zone);
+        Assert.Equal(1, reopened.Sync().Updated);
+        Assert.Empty(reopened.Search("originalword"));
+        Assert.Single(reopened.Search("replacedword"));
+        Assert.Equal(1, reopened.Sync().Unchanged);
+    }
+
+    [Fact]
+    public void LegacyNotesRefreshOnceAndRetainImageText()
+    {
+        using var e = new CheckVault();
+        byte[] png = [1, 2, 3];
+        var image = e.Service.SaveImage(png, new());
+        var cache = Path.Combine(e.Base, "index.sqlite");
+        using (var index = new SearchIndex(e.Vault, cache, CheckVault.Zone))
+        {
+            Assert.Equal(1, index.Sync().Added);
+            var path = Assert.Single(index.AssetsMissingText());
+            Assert.True(index.SetImageText(path, "retainedocr", SearchIndex.ImageFingerprint(png)));
+        }
+
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = cache, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "ALTER TABLE notes DROP COLUMN source_version";
+            command.ExecuteNonQuery();
+        }
+
+        using var upgraded = new SearchIndex(e.Vault, cache, CheckVault.Zone);
+        Assert.Equal(1, upgraded.Sync().Updated);
+        Assert.Equal(image.CaptureId, Assert.Single(upgraded.Search("retainedocr")).CaptureID);
+        Assert.Equal(1, upgraded.Sync().Unchanged);
+    }
+
+    [Fact]
     public void BundledSQLiteMeetsTheFTS5SecurityFloor()
     {
         Assert.True(SQLiteVersion.Number >= 3_053_002, $"Bundled SQLite {SQLiteVersion.String} is below 3.53.2.");
