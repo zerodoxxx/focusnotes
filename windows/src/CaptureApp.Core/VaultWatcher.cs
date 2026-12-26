@@ -329,6 +329,7 @@ public sealed class VaultWatcher : IDisposable
 
     private void FlushRoot()
     {
+        if (!rootRescanPending && pendingRoot.Count != 0 && TryRefreshRootPaths()) { return; }
         var previousRoot = rootIdentity;
         var current = ScanRoot();
         var notes = new HashSet<string>(StringComparer.Ordinal);
@@ -366,6 +367,56 @@ public sealed class VaultWatcher : IDisposable
         pendingRoot.Clear();
         rootRescanPending = false;
         Publish(notes, assets, fullSync);
+    }
+
+    // Native events identify the changed paths. A directory change or uncertain
+    // ancestry needs the existing recursive reconciliation.
+    private bool TryRefreshRootPaths()
+    {
+        try
+        {
+            var rootNow = WatchSnapshot.At(vault.Root);
+            if (rootIdentity is null || rootNow is not { CanTraverse: true } || !rootIdentity.SameDirectory(rootNow)) { return false; }
+            var updated = new Dictionary<string, WatchSnapshot?>(StringComparer.Ordinal);
+            foreach (var (path, kind) in pendingRoot)
+            {
+                var parts = Vault.PathComponents(path);
+                for (var i = 1; i < parts.Length; i++)
+                {
+                    var parent = string.Join('/', parts.Take(i));
+                    if (!rootSnapshot.TryGetValue(parent, out var oldParent) || !oldParent.CanTraverse) { return false; }
+                    var newParent = WatchSnapshot.At(vault.UrlForRelativePath(parent));
+                    if (newParent is not { CanTraverse: true } || !oldParent.SameDirectory(newParent)) { return false; }
+                }
+                rootSnapshot.TryGetValue(path, out var before);
+                var after = WatchSnapshot.At(vault.UrlForRelativePath(path));
+                if (before?.IsDirectory == true || after?.IsDirectory == true)
+                {
+                    // Atomic saves can also report a timestamp change on the same parent directory.
+                    if (kind != WatcherChangeTypes.Changed || before is not { CanTraverse: true } ||
+                        after is not { CanTraverse: true } || !before.SameDirectory(after) ||
+                        !pendingRoot.Keys.Any(child => child.StartsWith(path + "/", StringComparison.Ordinal))) { return false; }
+                    continue;
+                }
+                if (IsReportable(path)) { updated[path] = after is { IsLink: false } ? after : null; }
+            }
+            var notes = new HashSet<string>(StringComparer.Ordinal);
+            var assets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (path, value) in updated)
+            {
+                if (value is null) { rootSnapshot.Remove(path); }
+                else { rootSnapshot[path] = value; }
+                Classify(path, notes, assets);
+            }
+            rootIdentity = rootNow;
+            pendingRoot.Clear();
+            Publish(notes, assets, false);
+            return true;
+        }
+        catch (Exception error) when (IsWatchFailure(error) || error is ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static bool IsReportable(string path)
@@ -726,6 +777,15 @@ public sealed class VaultWatcher : IDisposable
         {
             if (root is not null) { root.Watcher.EnableRaisingEvents = enabled; }
             foreach (var watch in parents.Values) { watch.Watcher.EnableRaisingEvents = enabled; }
+        }
+    }
+
+    internal void SimulateRootChangesForChecks(params string[] paths)
+    {
+        lock (gate)
+        {
+            foreach (var path in paths) { pendingRoot[path] = WatcherChangeTypes.Changed; }
+            FlushRoot();
         }
     }
 }

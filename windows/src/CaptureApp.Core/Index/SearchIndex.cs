@@ -142,6 +142,78 @@ public sealed class SearchIndex : IDisposable
         return new(added, updated, previous.Count, unchanged);
     }
 
+    // Watcher paths are hints. Any ambiguous spelling or failed managed read needs reconciliation.
+    internal (IReadOnlySet<string> Referenced, IReadOnlySet<string> NewlyReferenced)? SyncNotes(IReadOnlySet<string> paths)
+    {
+        try
+        {
+            _ = vault.ExternalRegistrySnapshot();
+            var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var newlyReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (paths.Any(path => !keys.Add(path.Normalize())))
+            {
+                Sync();
+                return null;
+            }
+            HashSet<string>? foldedPaths = null;
+            using var existing = database.Prepare("SELECT 1 FROM notes WHERE path = ?");
+            foreach (var path in paths.Order(StringComparer.Ordinal))
+            {
+                existing.Bind([SQLiteValue.Text(path)]);
+                var exact = existing.Step();
+                if (!exact)
+                {
+                    if (foldedPaths is null)
+                    {
+                        foldedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        using var rows = database.Prepare("SELECT path FROM notes");
+                        while (rows.Step()) { if (rows.Text(0) is { } stored) { foldedPaths.Add(stored.Normalize()); } }
+                    }
+                    if (path.Any(c => c > 127) || path.Contains('%') || foldedPaths.Contains(path.Normalize()))
+                    {
+                        Sync();
+                        return null;
+                    }
+                }
+
+                var before = AssetsForNote(path);
+                var snapshot = vault.FileSnapshotForNoteId(path, includingContents: false);
+                if (snapshot is null)
+                {
+                    if (exact)
+                    {
+                        database.Transaction(() => DeleteNoteBlocks(
+                            "SELECT b.id FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ?",
+                            "DELETE FROM notes WHERE path = ?", SQLiteValue.Text(path)));
+                    }
+                    continue;
+                }
+
+                var location = Vault.IsFileUrl(path) ? Vault.DecodeFilePath(path) : vault.ManagedUrl(path);
+                Reindex(location);
+                var after = AssetsForNote(path);
+                referenced.UnionWith(after);
+                newlyReferenced.UnionWith(after.Except(before, StringComparer.OrdinalIgnoreCase));
+            }
+            return (referenced, newlyReferenced);
+        }
+        catch (Exception error) when (IsUnreadableFileError(error) || error is SearchIndexException)
+        {
+            Sync();
+            return null;
+        }
+    }
+
+    private HashSet<string> AssetsForNote(string path)
+    {
+        using var rows = database.Prepare("SELECT DISTINCT b.asset_path FROM blocks b JOIN notes n ON n.id = b.note_id WHERE n.path = ? AND b.kind = 'image' AND b.asset_path IS NOT NULL");
+        rows.Bind([SQLiteValue.Text(path)]);
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (rows.Step()) { if (rows.Text(0) is { } asset) { result.Add(asset); } }
+        return result;
+    }
+
     public void Reindex(string noteUrl)
     {
         VaultManagedLocation location;
@@ -213,9 +285,15 @@ public sealed class SearchIndex : IDisposable
     }
 
     public IReadOnlyList<string> AssetsMissingText(IReadOnlySet<string>? recheckingAssetPaths = null)
+        => AssetsMissingText(recheckingAssetPaths, null);
+
+    internal IReadOnlyList<string> AssetsMissingText(IReadOnlySet<string>? recheckingAssetPaths, IReadOnlySet<string>? candidates)
     {
         // Callers spell asset paths from the watcher, so membership ignores case regardless of their comparer.
         var recheckSet = recheckingAssetPaths is null ? null : new HashSet<string>(recheckingAssetPaths, StringComparer.OrdinalIgnoreCase);
+        var candidateSet = recheckSet is not null && candidates is not null
+            ? new HashSet<string>(candidates.Concat(recheckSet), StringComparer.OrdinalIgnoreCase) : null;
+        if (candidateSet is { Count: 0 }) { return []; }
         using var rows = database.Prepare("""
             SELECT DISTINCT b.asset_path, i.mtime, i.size, i.fingerprint FROM blocks b
             LEFT JOIN image_text i ON i.asset_path = b.asset_path
@@ -229,6 +307,7 @@ public sealed class SearchIndex : IDisposable
                 continue;
             }
 
+            if (candidateSet is not null && !candidateSet.Contains(path)) { continue; }
             if (rows.IsNull(1))
             {
                 missing.Add(path);
