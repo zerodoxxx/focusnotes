@@ -7,6 +7,65 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class TypedNoteSaveTests
 {
     [Fact]
+    public async Task ClearingBrowseAfterAFailureUsesTheTypedTitleOnce()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        const string draft = "# Automatic\n\nretrydestinationneedle";
+        var path = Path.Combine(pipeline.Vault.Root, "Picked.md");
+        Directory.CreateDirectory(path);
+        var picked = new Destination(path, "Picked", NoteKind.Note);
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, picked));
+        var record = Assert.Single(pipeline.Journal.RecordPaths());
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, picked));
+        Assert.Equal(record, Assert.Single(pipeline.Journal.RecordPaths()));
+        Directory.Delete(path);
+        File.WriteAllText(path, "# Picked\n");
+
+        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft));
+        Assert.Equal("Automatic.md", Path.GetFileName(saved.Destination.Url));
+        Assert.True(await coordinator.BeginTermination());
+        Assert.Equal("# Picked\n", File.ReadAllText(path));
+        Assert.Equal("Automatic.md", Assert.Single(pipeline.Index.Search("retrydestinationneedle")).NotePath);
+        Assert.Empty(pipeline.Journal.RecordPaths());
+    }
+
+    [Fact]
+    public async Task RetryAfterDraftCleanupFailureKeepsTheWrittenNote()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        const string draft = "# Automatic\n\ncleanupneedle";
+        var picked = new Destination(Path.Combine(pipeline.Vault.Root, "Picked.md"), "Picked", NoteKind.Note);
+        var job = pipeline.PrepareNote(draft, new(), picked);
+        // The writer can append, but completing the save cannot read the draft.
+        Directory.CreateDirectory(pipeline.Drafts.Url);
+        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => pipeline.Unsaved.Commit(job.Prepared.Capture.Id,
+            Task.FromResult(job), prepared => pipeline.Commit(prepared)));
+        var original = File.ReadAllText(picked.Url);
+        Assert.Contains("cleanupneedle", original, StringComparison.Ordinal);
+        Directory.Delete(pipeline.Drafts.Url);
+
+        File.Move(picked.Url, picked.Url + ".bak");
+        Directory.CreateDirectory(picked.Url);
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
+        Assert.Single(pipeline.Journal.RecordPaths());
+        Assert.Equal(draft, pipeline.Drafts.Load());
+        Directory.Delete(picked.Url);
+        File.Move(picked.Url + ".bak", picked.Url);
+
+        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft));
+        Assert.Equal(job.Prepared.Capture.Id, saved.CaptureId);
+        Assert.Equal(picked, saved.Destination);
+        Assert.Equal(original, File.ReadAllText(picked.Url));
+        Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Automatic.md")));
+        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.Drafts.Load());
+    }
+
+    [Fact]
     public async Task SaveAsNewReplacesAFailedAppendBeforeReplay()
     {
         using var temp = new TempDirectory();

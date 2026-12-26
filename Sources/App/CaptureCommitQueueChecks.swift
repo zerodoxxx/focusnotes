@@ -8,8 +8,87 @@ func checkCaptureCommitQueue() async throws {
     try await checkStagedCapturesCommitInOrder()
     try await checkUnannouncedCommitIsRecorded()
     try await checkFailedChoiceHoldsCapture()
+    try await checkClearedBrowseDestinationOnRetry()
+    try await checkCleanupRetryKeepsWrittenNote()
     try await checkRetypedSubheadingSavesOnce()
     try await checkQuitDrainSavesHeldCapture()
+}
+
+@MainActor
+private func checkClearedBrowseDestinationOnRetry() async throws {
+    try await withQueue("queue-browse-retry") { queue, _, pipeline, root in
+        let picked = Destination(url: pipeline.vault.root.appendingPathComponent("Picked.md"), title: "Picked", kind: .note)
+        let original = Data("# Picked\n".utf8)
+        try original.write(to: picked.url)
+        let link = root.appendingPathComponent("second-link.md")
+        try FileManager.default.linkItem(at: picked.url, to: link)
+        let draft = "# Automatic\n\nretrydestinationneedle"
+        try pipeline.drafts.store(draft)
+        try await expectRejection(POSIXError.self, "Queue: unsafe Browse destination accepted", matching: { $0.code == .EPERM }) {
+            _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
+                                        outsideSession: false, folder: nil) { _, _, _, _ in }
+        }
+        guard let record = try await pipeline.selfCheck.journal.recordURLs().first else {
+            throw SelfTestFailure("Queue: expected a failed Browse save in the journal")
+        }
+        try await expectRejection(POSIXError.self, "Queue: retry ignored the blocked Browse choice", matching: { $0.code == .EPERM }) {
+            _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
+                                        outsideSession: false, folder: nil) { _, _, _, _ in }
+        }
+        guard try await pipeline.selfCheck.journal.recordURLs() == [record] else {
+            throw SelfTestFailure("Queue: retrying the same Browse destination changed identity")
+        }
+        try FileManager.default.removeItem(at: link)
+        let saved = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
+                                            outsideSession: false, folder: nil) { _, _, _, _ in }
+        queue.beginQuit()
+        await queue.drainForQuit()
+        guard saved?.destination.url.lastPathComponent == "Automatic.md",
+              try Data(contentsOf: picked.url) == original,
+              try await pipeline.index.search("retrydestinationneedle").map(\.notePath) == ["Automatic.md"],
+              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+            throw SelfTestFailure("Queue: clearing Browse still retried the old destination")
+        }
+    }
+}
+
+@MainActor
+private func checkCleanupRetryKeepsWrittenNote() async throws {
+    try await withQueue("queue-cleanup-retry") { queue, _, pipeline, _ in
+        let picked = Destination(url: pipeline.vault.root.appendingPathComponent("Picked.md"), title: "Picked", kind: .note)
+        let draft = "# Automatic\n\ncleanupneedle"
+        // The writer can append, but completing the save cannot read the draft.
+        try FileManager.default.createDirectory(at: pipeline.drafts.url, withIntermediateDirectories: true)
+        try await expectRejection(CocoaError.self, "Queue: draft cleanup unexpectedly succeeded") {
+            _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
+                                        outsideSession: false, folder: nil) { _, _, _, _ in }
+        }
+        let original = try Data(contentsOf: picked.url)
+        guard let record = try await pipeline.selfCheck.journal.recordURLs().first,
+              let job = try? await pipeline.selfCheck.journal.load(record: record) else {
+            throw SelfTestFailure("Queue: cleanup failure lost the written note's identity")
+        }
+        try FileManager.default.removeItem(at: pipeline.drafts.url)
+        try pipeline.drafts.store(draft)
+        let blocked = picked.url.appendingPathExtension("link")
+        try FileManager.default.linkItem(at: picked.url, to: blocked)
+        try await expectRejection(POSIXError.self, "Queue: cleanup acknowledged an unsafe note", matching: { $0.code == .EPERM }) {
+            _ = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
+                                        outsideSession: false, folder: nil) { _, _, _, _ in }
+        }
+        guard try await pipeline.selfCheck.journal.recordURLs() == [record], try pipeline.drafts.loadSnapshot().text == draft else {
+            throw SelfTestFailure("Queue: unsafe destination lost the recovery copy")
+        }
+        try FileManager.default.removeItem(at: blocked)
+        let saved = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
+                                            outsideSession: false, folder: nil) { _, _, _, _ in }
+        guard saved?.captureID == job.prepared.capture.id, saved?.destination == picked,
+              try Data(contentsOf: picked.url) == original,
+              !FileManager.default.fileExists(atPath: pipeline.vault.root.appendingPathComponent("Automatic.md").path),
+              try await pipeline.selfCheck.journal.recordURLs().isEmpty, try pipeline.drafts.loadSnapshot().text.isEmpty else {
+            throw SelfTestFailure("Queue: retrying cleanup wrote a second note")
+        }
+    }
 }
 
 /// Records host calls; `waitUntil` resumes once a recorded call satisfies its condition, or throws after a timeout.

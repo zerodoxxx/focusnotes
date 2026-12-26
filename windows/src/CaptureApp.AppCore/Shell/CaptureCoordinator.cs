@@ -530,9 +530,10 @@ public sealed class CaptureCoordinator
         bool SameText(CaptureJob job) => job.NoteDraft is { } draft
             ? CaptureFormat.NoteBody(draft) == text
             : job.Prepared.Capture.Content == CaptureContent.Note(text);
-        bool SameOptions(CaptureJob job) => job.NoteOutsideSession == outsideSession && job.NoteFolder == folder &&
-            (destination is null || job.Prepared.Destination == destination) && (!newNote || job.Prepared.CreatesNote == true);
-        var job = await Pipeline.Unsaved.FindRetryAsync(kept => SameText(kept) && SameOptions(kept), kept => SameText(kept) && !SameOptions(kept)).ConfigureAwait(false)
+        bool CanRetry(CaptureJob job) => job.Submission?.WasWritten == true ||
+            (job.NoteOutsideSession == outsideSession && job.NoteFolder == folder &&
+             job.Submission?.Destination == destination && (!newNote || job.Prepared.CreatesNote == true));
+        var job = await Pipeline.Unsaved.FindRetryAsync(kept => SameText(kept) && CanRetry(kept), kept => SameText(kept) && !CanRetry(kept)).ConfigureAwait(false)
             ?? await Task.Run(() => Pipeline.PrepareNote(text, new CaptureSource(), destination, rawText, newNote: newNote, outsideSession: outsideSession, folder: folder)).ConfigureAwait(false);
         return await Pipeline.Unsaved.Commit(job.Prepared.Capture.Id, Task.FromResult(job), prepared => CommitJob(prepared, pinOnSave, text, outsideSession)).ConfigureAwait(false);
     }

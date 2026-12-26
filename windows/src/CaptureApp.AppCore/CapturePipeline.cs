@@ -151,7 +151,11 @@ public sealed class CapturePipeline : IDisposable
     {
         ThrowIfDisposed();
         var capture = new Capture(id ?? Guid.NewGuid(), createdAt ?? clock.GetUtcNow(), CaptureContent.Note(markdown), source);
-        return new(Service.Resolve(capture, new(Target(destination, null), outsideSession, folder, newNote), TimeZone), NoteDraft: noteDraft ?? markdown, NoteOutsideSession: outsideSession, NoteFolder: folder);
+        return new(Service.Resolve(capture, new(Target(destination, null), outsideSession, folder, newNote), TimeZone),
+            NoteDraft: noteDraft ?? markdown, NoteOutsideSession: outsideSession, NoteFolder: folder)
+        {
+            Submission = new(destination)
+        };
     }
 
     public CaptureJob PrepareSubheading(Capture capture, Destination? destination = null) => PrepareLocked(() =>
@@ -189,6 +193,7 @@ public sealed class CapturePipeline : IDisposable
         ThrowIfDisposed();
         Journal.Store(job);
         var saved = Service.Save(job.Prepared, job.Png);
+        if (job.Submission is { } submission) { submission.WasWritten = true; }
         Monitor.RefreshExternalRoots();
         try
         {

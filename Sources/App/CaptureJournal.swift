@@ -11,6 +11,7 @@ struct CaptureJob: Sendable {
     var noteDraft: String? = nil
     var noteOutsideSession = false
     var noteFolder: NoteFolder? = nil
+    var submission: NoteSubmission? = nil
 }
 
 actor CaptureJournal {
@@ -121,7 +122,8 @@ actor CaptureJournal {
         guard let destination = try destinationRedirects()[Self.key(for: job.prepared.capture.id)] else { return job }
         return CaptureJob(prepared: replacingDestination(job.prepared, with: destination), png: job.png,
                           ocr: job.ocr, deferredOCR: job.deferredOCR, noteDraft: job.noteDraft,
-                          noteOutsideSession: job.noteOutsideSession, noteFolder: job.noteFolder)
+                          noteOutsideSession: job.noteOutsideSession, noteFolder: job.noteFolder,
+                          submission: job.submission)
     }
 
     private func destinationRedirects() throws -> [String: Destination] {

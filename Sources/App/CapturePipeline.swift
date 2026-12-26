@@ -225,6 +225,7 @@ struct CapturePipeline: Sendable {
         try await recoverPendingRename(allowFileRename: false)
         let job = try await journal.redirected(originalJob)
         let saved = try await service.save(job.prepared, png: job.png)
+        await job.submission?.markWritten()
         monitor.refreshExternalRoots()
         // A cache failure must not retry an already appended capture. Startup sync repairs it.
         do {
