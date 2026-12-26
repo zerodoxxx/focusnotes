@@ -14,22 +14,44 @@ actor SemanticIndexer {
     private static let defaultRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(60), .seconds(300), .seconds(900)]
     private static let embeddingModelFiles = ModelManifest.current.embeddingModelFiles
     private static let ocrKeySuffix = "#ocr"
-    private static let embedBatchSize = 16
+    static let embedBatchSize = 16
     // Standard RRF k: keeps one list's top rank from dominating the fused score.
     private static let reciprocalRankOffset = 60
 
-    private nonisolated static func needsFlush(_ batch: [(key: String, body: String, title: String, fingerprint: String)], before title: String) -> Bool {
-        batch.first?.title != title || batch.count == embedBatchSize
+    struct PendingEmbedding: Sendable {
+        let key: String
+        let body: String
+        let title: String
+        let fingerprint: String
+
+        init(key: String, body: String, title: String) {
+            self.key = key
+            self.body = Self.boundedField(body)
+            self.title = Self.boundedField(title)
+            fingerprint = EmbeddingFingerprint.document(self.body, title: self.title)
+        }
+
+        // Reserve 256 bytes for framing, UUID, JSON syntax and newline. Each UTF-16
+        // unit can cost six bytes escaped, across 16 documents and the shared title.
+        private static func boundedField(_ text: String) -> String {
+            let limit = (EmbedProtocol.maxMessageBytes - 256) / (6 * (SemanticIndexer.embedBatchSize + 1))
+            guard text.utf8.count > limit else { return text }
+            let units = text.utf16
+            guard let end = units.index(units.startIndex, offsetBy: limit, limitedBy: units.endIndex),
+                  end != units.endIndex else { return text }
+            let boundary = end.samePosition(in: text.unicodeScalars) ?? units.index(before: end)
+            return String(text.unicodeScalars[..<boundary])
+        }
     }
 
-    nonisolated static func embeddingInput(for block: EmbeddableBlock, fingerprints: [String: String?]) -> (key: String, body: String, title: String, fingerprint: String)? {
+    nonisolated static func embeddingInput(for block: EmbeddableBlock, fingerprints: [String: String?]) -> PendingEmbedding? {
         let isImage = block.kind == .image
         let body = isImage ? block.ocrText : block.body
         guard !isImage || !CaptureFormat.isBlank(body) else { return nil }
-        let key = isImage ? ocrKey(for: block.key) : block.key
-        let fingerprint = EmbeddingFingerprint.document(body, title: block.noteTitle)
-        guard (fingerprints[key] ?? nil) != fingerprint else { return nil }
-        return (key, body, block.noteTitle, fingerprint)
+        let input = PendingEmbedding(key: isImage ? ocrKey(for: block.key) : block.key,
+                                     body: body, title: block.noteTitle)
+        guard (fingerprints[input.key] ?? nil) != input.fingerprint else { return nil }
+        return input
     }
 
     nonisolated let modelsDirectory: URL
@@ -222,17 +244,18 @@ actor SemanticIndexer {
         }
         try store.remove(keys: fingerprints.keys.filter { !expected.contains($0) })
         // Each request has one title, so batch within a note (at most 16).
-        var batch: [(key: String, body: String, title: String, fingerprint: String)] = []
+        var batch: [PendingEmbedding] = []
         for block in blocks {
             try Task.checkCancellation()
             guard await isEnabled() else { return }
             if block.kind == .image && !Self.imagesAllowed { continue }
-            if let input = Self.embeddingInput(for: block, fingerprints: fingerprints) {
-                if Self.needsFlush(batch, before: input.title) {
-                    try await embedBatch(batch, client: client, store: store); batch.removeAll()
-                }
-                batch.append(input)
+            guard let input = Self.embeddingInput(for: block, fingerprints: fingerprints) else { continue }
+            if let first = batch.first,
+               batch.count == Self.embedBatchSize || !first.title.utf8.elementsEqual(input.title.utf8) {
+                try await embedBatch(batch, client: client, store: store)
+                batch.removeAll()
             }
+            batch.append(input)
         }
         try await embedBatch(batch, client: client, store: store)
         var deferredImageError: Error?
@@ -266,7 +289,7 @@ actor SemanticIndexer {
         if let deferredImageError { throw deferredImageError }
     }
 
-    nonisolated private func embedBatch(_ batch: [(key: String, body: String, title: String, fingerprint: String)], client: EmbedClient, store: VectorStore) async throws {
+    nonisolated private func embedBatch(_ batch: [PendingEmbedding], client: EmbedClient, store: VectorStore) async throws {
         guard !batch.isEmpty else { return }
         try Task.checkCancellation()
         let vectors = try await client.embedDocuments(batch.map(\.body), title: batch[0].title)

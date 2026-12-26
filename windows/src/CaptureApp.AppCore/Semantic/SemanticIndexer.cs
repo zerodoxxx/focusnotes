@@ -438,17 +438,6 @@ public sealed class SemanticIndexer
 
         // Each request has one title, so batch within a note (at most 16).
         var batch = new List<PendingEmbedding>();
-        async Task AddAsync(string key, string body, string title)
-        {
-            if (batch.Count > 0 && (batch[0].Title != title || batch.Count == BatchSize))
-            {
-                await EmbedBatchAsync(batch, client, store, cancellationToken).ConfigureAwait(false);
-                batch.Clear();
-            }
-
-            batch.Add(new PendingEmbedding(key, body, title, EmbeddingFingerprint.Document(body, title)));
-        }
-
         foreach (var block in blocks)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -457,23 +446,28 @@ public sealed class SemanticIndexer
                 return;
             }
 
-            if (block.Kind == BlockKind.Image)
+            var image = block.Kind == BlockKind.Image;
+            if (image && (!imageEmbeddingAllowed() || block.OcrText.Trim().Length == 0))
             {
-                if (!imageEmbeddingAllowed())
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (block.OcrText.Trim().Length > 0
-                    && !IsCurrent(fingerprints, OcrKey(block.Key), EmbeddingFingerprint.Document(block.OcrText, block.NoteTitle)))
-                {
-                    await AddAsync(OcrKey(block.Key), block.OcrText, block.NoteTitle).ConfigureAwait(false);
-                }
-            }
-            else if (!IsCurrent(fingerprints, block.Key, EmbeddingFingerprint.Document(block.Body, block.NoteTitle)))
+            var key = image ? OcrKey(block.Key) : block.Key;
+            var body = BoundedField(image ? block.OcrText : block.Body);
+            var title = BoundedField(block.NoteTitle);
+            var fingerprint = EmbeddingFingerprint.Document(body, title);
+            if (IsCurrent(fingerprints, key, fingerprint))
             {
-                await AddAsync(block.Key, block.Body, block.NoteTitle).ConfigureAwait(false);
+                continue;
             }
+
+            if (batch.Count > 0 && (batch[0].Title != title || batch.Count == BatchSize))
+            {
+                await EmbedBatchAsync(batch, client, store, cancellationToken).ConfigureAwait(false);
+                batch.Clear();
+            }
+
+            batch.Add(new PendingEmbedding(key, body, title, fingerprint));
         }
 
         await EmbedBatchAsync(batch, client, store, cancellationToken).ConfigureAwait(false);
@@ -529,6 +523,15 @@ public sealed class SemanticIndexer
         {
             ExceptionDispatchInfo.Capture(deferredImageError).Throw();
         }
+    }
+
+    // Reserve 256 bytes for framing, UUID, JSON syntax and newline. Each UTF-16
+    // unit can cost six bytes escaped, across 16 documents and the shared title.
+    private static string BoundedField(string text)
+    {
+        const int limit = (EmbedProtocol.MaxLineBytes - 256) / (6 * (BatchSize + 1));
+        if (text.Length <= limit) { return text; }
+        return text[..(char.IsHighSurrogate(text[limit - 1]) ? limit - 1 : limit)];
     }
 
     private static bool IsCurrent(IReadOnlyDictionary<string, string?> fingerprints, string key, string fingerprint) =>

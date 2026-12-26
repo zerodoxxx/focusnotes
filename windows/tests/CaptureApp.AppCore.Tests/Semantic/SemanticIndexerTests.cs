@@ -48,6 +48,41 @@ public sealed class SemanticIndexerTests : IDisposable
     private static readonly TimeSpan Debounce = TimeSpan.FromSeconds(2);
 
     [Fact]
+    public async Task EscapedThoughtsFitAFullRequestAndFingerprintTheSentPrefix()
+    {
+        var thought = new string('\u0001', 700_000);
+        var body = thought + "\n\nexcerpt";
+        for (var i = 0; i < SemanticIndexer.BatchSize - 1; i++)
+            source.Blocks.Add(FakeSource.Text($"note.md#{i}", thought, body));
+        source.Assets["assets/image.png"] = [1];
+        source.Blocks.Add(FakeSource.Image("note.md#image", thought, "assets/image.png", body));
+        source.Blocks.Add(FakeSource.Text("next.md#1", "Next", "still indexed"));
+        var indexer = Create();
+        try
+        {
+            await indexer.FlushAsync();
+            var (prefix, count) = embedder.DocumentBatches[0];
+            Assert.Equal(SemanticIndexer.BatchSize, count);
+            Assert.NotEmpty(prefix);
+            Assert.StartsWith(prefix, thought, StringComparison.Ordinal);
+            var empty = new EmbedRequest { Operation = "embedDocuments", Texts = [.. Enumerable.Repeat("", count)], Title = "" };
+            var fieldBytes = EmbedProtocol.EncodeLine(prefix).Length - 3; // quotes and newline
+            Assert.True(EmbedProtocol.EncodeLine(empty).Length + (count + 1) * fieldBytes <= EmbedProtocol.MaxLineBytes);
+            using var store = Inspect();
+            var expected = EmbeddingFingerprint.Document(prefix, prefix);
+            var fingerprints = store.Fingerprints();
+            Assert.Equal(expected, fingerprints["note.md#0"]);
+            Assert.Equal(expected, fingerprints["note.md#image#ocr"]);
+            Assert.Contains("next.md#1", fingerprints.Keys);
+
+            source.Blocks[0] = FakeSource.Text("note.md#0", thought, prefix[..^1] + "🙂more");
+            await indexer.FlushAsync();
+            Assert.Equal(EmbeddingFingerprint.Document(prefix[..^1], prefix), store.Fingerprints()["note.md#0"]);
+        }
+        finally { await indexer.StopAsync(); }
+    }
+
+    [Fact]
     public async Task ThoughtSaveSchedulesReconciliationWithoutAWatcher()
     {
         using var pipeline = TestPipeline.Open(temp);
