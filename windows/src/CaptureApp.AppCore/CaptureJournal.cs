@@ -78,7 +78,6 @@ public sealed class CaptureJournal
                 record = JsonSerializer.Deserialize<JournalRecord>(bytes, JsonOptions)
                     ?? throw new RecordException("The journal record is empty.");
             }
-            catch (RecordException) { throw; }
             catch (Exception error) when (error is JsonException or NotSupportedException or InvalidOperationException)
             {
                 throw new RecordException("The journal record could not be decoded.", error);

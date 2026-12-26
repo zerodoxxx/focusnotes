@@ -353,9 +353,9 @@ public sealed class QuickNoteView : OverlaySurface, IDisposable
         DetachCard();
         Attach(NewBrowse(items, query, selectedIndex));
     }
-    private NoteBrowseView NewBrowse(IReadOnlyList<BrowseItem> items, string query, int? selectedIndex)
+    private NoteBrowseView NewBrowse(IReadOnlyList<BrowseItem> items, string query, int? selectedIndex, string? selectedId = null)
     {
-        var view = new NoteBrowseView(items, query, selectedIndex);
+        var view = new NoteBrowseView(items, query, selectedIndex, selectedId);
         view.Chosen += (item, choice) => BrowseChosen?.Invoke(item, choice);
         view.CloseRequested += HideBrowse;
         return view;
@@ -365,12 +365,8 @@ public sealed class QuickNoteView : OverlaySurface, IDisposable
     {
         if (card is not NoteBrowseView current) return;
         var query = current.Query; var selectedId = current.SelectedId; var items = BrowseItems();
-        var trimmed = query.Trim();
-        var matches = trimmed.Length == 0 ? items.ToList() : items.Where(i => i.Title.Contains(trimmed, StringComparison.CurrentCultureIgnoreCase)).ToList();
-        var shown = matches.Where(i => i.IsPinned).Concat(matches.Where(i => !i.IsPinned)).Take(Tokens.BrowseMaxRows).ToList();
-        var index = selectedId is null ? -1 : shown.FindIndex(i => i.Id == selectedId);
         DetachCard();
-        Attach(NewBrowse(items, query, index >= 0 ? index : null));
+        Attach(NewBrowse(items, query, null, selectedId));
     }
     public void HideBrowse() { if (card is NoteBrowseView) { DetachCard(); CardClosed(); } }
     public void ToggleBrowse() { if (card is NoteBrowseView) HideBrowse(); else ShowBrowse(BrowseItems()); }

@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -8,6 +7,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using CaptureApp.Overlay;
 using Xunit;
+using static CaptureApp.App.Tests.WpfTree;
 
 namespace CaptureApp.App.Tests;
 
@@ -163,27 +163,4 @@ public sealed class SearchPanelTests
         Assert.Single(Descendants(button).OfType<TextBlock>().SelectMany(text => text.Inlines.OfType<Run>()),
             run => run.Text == "match");
 
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
-    {
-        yield return root;
-        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-        {
-            foreach (var descendant in Descendants(child)) { yield return descendant; }
-        }
-    }
-
-    private static void OnSta(Action action)
-    {
-        Exception? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { action(); }
-            catch (Exception error) { failure = error; }
-        });
-        thread.IsBackground = true;
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Search UI test dispatcher did not finish within 30 seconds.");
-        if (failure is not null) { ExceptionDispatchInfo.Capture(failure).Throw(); }
-    }
 }

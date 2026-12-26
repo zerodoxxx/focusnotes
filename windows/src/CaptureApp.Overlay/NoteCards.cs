@@ -269,12 +269,12 @@ internal sealed class NoteBrowseView : NoteCardView
     private static double FooterHeight => Tokens.BorderWidth + Tokens.BrowseFooterHeight;
     internal override Size DesiredCardSize => new(Tokens.BrowseCardWidth, CappedHeight(ContentTop + (shown.Count == 0 ? Tokens.BrowseEmptyHeight : visibleHeight) + FooterHeight));
 
-    internal NoteBrowseView(IReadOnlyList<BrowseItem> items, string query = "", int? selectedIndex = null) : base("Search notes…", query)
+    internal NoteBrowseView(IReadOnlyList<BrowseItem> items, string query = "", int? selectedIndex = null, string? selectedId = null) : base("Search notes…", query)
     {
         this.items = items;
         scroll.Content = document;
         message.TextAlignment = TextAlignment.Center;
-        Rebuild(selectedIndex);
+        Rebuild(selectedIndex, selectedId);
         BuildHeader();
         Ui.Place(Surface, scroll, Tokens.Zero, ContentTop, Tokens.BrowseCardWidth, 0);
         Ui.Place(Surface, message, Tokens.Zero, ContentTop, Tokens.BrowseCardWidth, Tokens.BrowseEmptyHeight);
@@ -290,12 +290,13 @@ internal sealed class NoteBrowseView : NoteCardView
         if (selection is > 0) { scroll.UpdateLayout(); rows[selection.Value].BringIntoView(); }
     }
     protected override void OnFilterChanged() { Rebuild(null); RaiseLayoutChanged(); scroll.ScrollToTop(); }
-    private void Rebuild(int? preferred)
+    private void Rebuild(int? preferred, string? preferredId = null)
     {
         var query = Field.Text.Trim();
         var matching = query.Length == 0 ? [.. items] : items.Where(i => i.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
         // Pinned first; cap the rows built so thousands of notes stay cheap per keystroke.
         shown = [.. matching.Where(i => i.IsPinned).Concat(matching.Where(i => !i.IsPinned)).Take(Tokens.BrowseMaxRows)];
+        if (preferredId is not null) preferred = shown.FindIndex(item => item.Id == preferredId);
         var pinned = shown.TakeWhile(i => i.IsPinned).Count();
         document.Children.Clear(); rows = [];
         double y = Tokens.CardVerticalPadding, visibleEnd = Tokens.CardVerticalPadding;
