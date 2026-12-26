@@ -6,11 +6,9 @@ using static CaptureApp.App.Tests.WpfTree;
 
 namespace CaptureApp.App.Tests;
 
-[Collection("WPF application")]
-public sealed class BrowseRefreshTests
+internal static class BrowseRefreshChecks
 {
-    [Fact]
-    public void RefreshKeepsSelectedNoteAndQueryThenFallsBackWhenRemoved() => OnSta(() =>
+    internal static void RefreshKeepsSelectedNoteAndQueryThenFallsBackWhenRemoved()
     {
         using var view = new QuickNoteView(null, false, "", false);
         BrowseItem[] initial =
@@ -46,5 +44,5 @@ public sealed class BrowseRefreshTests
         view.RefreshBrowseItems();
         Assert.Equal("Match pinned 0", Selected());
         Assert.DoesNotContain(Descendants(view).OfType<Button>(), button => AutomationProperties.GetName(button) == "Match B");
-    });
+    }
 }
