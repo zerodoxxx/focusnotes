@@ -169,10 +169,12 @@ public enum MarkdownStyler {
             let incomingFence = start > 0
                 ? storage.attribute(fenceStateAfter, at: start - 1, effectiveRange: nil) as? FenceState ?? .outside
                 : .outside
-            let minimumEnd = max(NSMaxRange(paragraph), NSMaxRange(safeEdit))
+            let editEnd = NSMaxRange(safeEdit)
             scan = Self.scan(text, from: start, startingFence: incomingFence) { line, state in
-                guard NSMaxRange(line) >= minimumEnd, line.location < source.length,
-                      let previousState = storage.attribute(fenceStateAfter, at: line.location,
+                let lineEnd = NSMaxRange(line)
+                // Compare the old outgoing state on an untouched character, including a split line's suffix.
+                guard lineEnd >= NSMaxRange(paragraph), lineEnd > editEnd,
+                      let previousState = storage.attribute(fenceStateAfter, at: lineEnd - 1,
                                                             effectiveRange: nil) as? FenceState else { return false }
                 return state == previousState
             }

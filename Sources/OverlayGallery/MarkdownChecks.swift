@@ -191,6 +191,11 @@ func checkMarkdownStyler() throws {
     try require(addedCloser.0.attribute(MarkdownStyler.fencedCodeBlock, at: afterAddedCloser.location, effectiveRange: nil) as? Bool != true,
                 "An inserted closing fence must restore Markdown styling below it")
 
+    _ = try incrementallyEdit("lead\n```\n**prose**\n", token: "lead\n", replacement: "lead")
+    _ = try incrementallyEdit("# Title continues\nbody\n", token: "Title ", replacement: "Title\n")
+    _ = try incrementallyEdit("😀 lead\r\n```\r\n**prose**\r\n", token: "lead\r\n", replacement: "lead")
+    _ = try incrementallyEdit("# 😀 title continues\r\nbody\r\n", token: "title ", replacement: "title\r\n")
+
     let offsetDocument = "😀 lead\nplain text\n# Heading **bold**\n[link](https://example.org) and ~~strike~~\n- [ ] task\n"
     _ = try incrementallyEdit(offsetDocument, token: "lead", replacement: "a much longer lead")
     _ = try incrementallyEdit(offsetDocument, token: "plain text", replacement: "plain")

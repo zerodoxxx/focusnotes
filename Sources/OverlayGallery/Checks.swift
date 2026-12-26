@@ -443,6 +443,8 @@ private func checkNoteEditorBehavior() async throws {
 
     present()
     let ime = try textView()
+    ime.setMarkedText("**mar**", selectedRange: NSRange(location: 7, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    try require(ime.hasMarkedText(), "IME fixture must retain its first marked update")
     ime.setMarkedText("**marked**", selectedRange: NSRange(location: 10, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
     try require(ime.hasMarkedText(), "IME fixture must have marked text")
     try require((ime.textStorage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont) != OverlayTheme.editorStrongFont, "Marked text must skip restyling")
@@ -471,6 +473,21 @@ private func checkNoteEditorBehavior() async throws {
                 "Appearance styling must resume after unmarkText")
     editor.dismiss()
 
+    present("first\n\nsecond")
+    let pendingText = try textView()
+    guard let pendingStorage = pendingText.textStorage else { throw GalleryError("Pending-edit text storage missing") }
+    pendingStorage.replaceCharacters(in: (pendingText.string as NSString).range(of: "first"), with: "**first**")
+    pendingStorage.replaceCharacters(in: (pendingText.string as NSString).range(of: "second"), with: "**second**")
+    pendingText.didChangeText()
+    let pendingSource = pendingText.string as NSString
+    for word in ["first", "second"] {
+        let range = pendingSource.range(of: word)
+        try require(range.location != NSNotFound
+                    && (pendingStorage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) == OverlayTheme.editorStrongFont,
+                    "All paragraphs changed before a refresh must be restyled")
+    }
+    editor.dismiss()
+
     present("`inline`\n```\ncode\n```")
     let appearancePanel = try currentPanel()
     let appearanceText = try textView()
@@ -484,6 +501,83 @@ private func checkNoteEditorBehavior() async throws {
                 "Open editor must restyle on effective appearance change")
     try require(appearanceText.string == "`inline`\n```\ncode\n```" && appearanceText.selectedRange() == selection,
                 "Appearance restyle must preserve Markdown and caret")
+    editor.dismiss()
+
+    final class AttributeEditObserver: NSObject {
+        var ranges: [NSRange] = []
+        @objc func record(_ notification: Notification) {
+            guard let storage = notification.object as? NSTextStorage,
+                  storage.editedMask.contains(.editedAttributes) else { return }
+            ranges.append(storage.editedRange)
+        }
+    }
+    func attributeEdits(in storage: NSTextStorage, during edit: () -> Void) -> [NSRange] {
+        let observer = AttributeEditObserver()
+        NotificationCenter.default.addObserver(observer, selector: #selector(AttributeEditObserver.record(_:)),
+                                               name: NSTextStorage.didProcessEditingNotification, object: storage)
+        edit()
+        NotificationCenter.default.removeObserver(observer)
+        return observer.ranges
+    }
+    let shortDocument = "# Distant heading\n\nA separate paragraph.\n\nFinish **bold"
+    present(shortDocument)
+    let shortText = try textView()
+    guard let shortStorage = shortText.textStorage else { throw GalleryError("Short-note text storage missing") }
+    let edits = attributeEdits(in: shortStorage) {
+        shortText.insertText("**", replacementRange: shortText.selectedRange())
+    }
+    let bold = (shortText.string as NSString).range(of: "bold")
+    try require(shortText.string == shortDocument + "**" && bold.location != NSNotFound
+                && (shortStorage.attribute(.font, at: bold.location, effectiveRange: nil) as? NSFont) == OverlayTheme.editorStrongFont,
+                "A short-note edit must render the newly completed Markdown")
+    let remoteHeading = (shortText.string as NSString).range(of: "# Distant heading")
+    try require(!edits.isEmpty, "The editor must report the new bold styling")
+    try require(!edits.contains { NSIntersectionRange($0, remoteHeading).length > 0 },
+                "Editing the final paragraph must not restyle a distant heading")
+    editor.dismiss()
+
+    let proseDocument = "A short paragraph with **important details** and [links](https://example.com).\nplain following paragraph\n"
+    present(proseDocument)
+    let proseText = try textView()
+    guard let proseStorage = proseText.textStorage else { throw GalleryError("Prose text storage missing") }
+    let proseInsertion = (proseText.string as NSString).range(of: "paragraph").location + 3
+    proseText.setSelectedRange(NSRange(location: proseInsertion, length: 0))
+    let proseEdits = attributeEdits(in: proseStorage) {
+        proseText.insertText("x", replacementRange: proseText.selectedRange())
+    }
+    let proseSource = proseText.string as NSString
+    let untouchedParagraph = proseSource.range(of: "plain following paragraph")
+    try require(proseText.string == (proseDocument as NSString).replacingCharacters(in: NSRange(location: proseInsertion, length: 0), with: "x"),
+                "The prose insertion must preserve its surrounding text")
+    try require(!proseEdits.isEmpty, "The prose insertion must report styling edits")
+    try require(!proseEdits.contains { NSIntersectionRange($0, untouchedParagraph).length > 0 },
+                "Editing prose must not restyle the next untouched paragraph")
+    editor.dismiss()
+
+    let compositionDocument = "# Distant heading\n" + String(repeating: "ordinary paragraph\n", count: 1_200) + "compose here\n# Suffix\n"
+    present(compositionDocument)
+    let composition = try textView()
+    guard let compositionStorage = composition.textStorage else { throw GalleryError("Composition text storage missing") }
+    let insertion = (composition.string as NSString).range(of: "compose here").location + ("compose here" as NSString).length
+    composition.setSelectedRange(NSRange(location: insertion, length: 0))
+    let compositionEdits = attributeEdits(in: compositionStorage) {
+        composition.setMarkedText("**mar**", selectedRange: NSRange(location: 7, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        composition.setMarkedText("**marked**", selectedRange: NSRange(location: 10, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        composition.unmarkText()
+    }
+    let compositionSource = composition.string as NSString
+    let marked = compositionSource.range(of: "marked")
+    let suffix = compositionSource.range(of: "# Suffix")
+    let compositionHeading = compositionSource.range(of: "# Distant heading")
+    try require(composition.string == (compositionDocument as NSString).replacingCharacters(in: NSRange(location: insertion, length: 0), with: "**marked**")
+                && marked.location != NSNotFound
+                && (compositionStorage.attribute(.font, at: marked.location, effectiveRange: nil) as? NSFont) == OverlayTheme.editorStrongFont,
+                "Repeated marked updates must commit styled text")
+    let suffixElement = compositionStorage.attribute(MarkdownStyler.element, at: suffix.location, effectiveRange: nil) as? MarkdownStyler.Element
+    try require(suffixElement?.range.location == suffix.location, "Composition must preserve suffix element positions")
+    try require(!compositionEdits.isEmpty, "Composition must report styling edits")
+    try require(!compositionEdits.contains { NSIntersectionRange($0, compositionHeading).length > 0 },
+                "Committing repeated marked updates must not restyle a distant heading")
     editor.dismiss()
 
     present("short")
