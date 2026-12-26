@@ -17,6 +17,7 @@ public sealed class FetchScriptTests
     [InlineData("malformed")]
     [InlineData("duplicate")]
     [InlineData("comment")]
+    [InlineData("extra-tokens")]
     public async Task InvalidManifestFailsBeforeCreatingDestination(string scenario)
     {
         using var fixture = new FetchFixture();
@@ -31,6 +32,7 @@ public sealed class FetchScriptTests
             "malformed" => fixture.Header + rows.Replace(Hash, "invalid", StringComparison.Ordinal),
             "duplicate" => fixture.Header + rows.Replace("model9.bin", "model0.bin", StringComparison.Ordinal),
             "comment" => fixture.Header + string.Join("\n", rows.Split('\n').Select(row => "// " + row)),
+            "extra-tokens" => fixture.Header + rows.Replace("),", "), unexpected // comment", StringComparison.Ordinal),
             _ => throw new InvalidOperationException()
         };
         File.WriteAllText(fixture.Manifest, source);
@@ -63,11 +65,15 @@ public sealed class FetchScriptTests
         Assert.DoesNotContain("All semantic model files are present and verified", output);
     }
 
-    [Fact]
-    public async Task ValidManifestVerifiesAllExistingFiles()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidManifestVerifiesAllExistingFiles(bool trailingComments)
     {
         using var fixture = new FetchFixture();
-        File.WriteAllText(fixture.Manifest, fixture.Header + fixture.Rows());
+        var rows = fixture.Rows();
+        if (trailingComments) rows = string.Join("\n", rows.Split('\n').Select(row => row + " // model"));
+        File.WriteAllText(fixture.Manifest, fixture.Header + rows);
         Directory.CreateDirectory(fixture.Destination);
         for (var i = 0; i < 10; i++)
             File.WriteAllText(Path.Combine(fixture.Destination, $"model{i}.bin"), "fixture");

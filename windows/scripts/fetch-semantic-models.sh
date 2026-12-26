@@ -24,7 +24,7 @@ revision = re.search(r'^\s*(?:(?:public|private|internal)\s+)?const string Revis
 if not repo or not revision:
     sys.exit("Could not read model repo or revision")
 rows = [line for line in source.splitlines() if re.match(r'\s*Artifact\s*\(', line)]
-pattern = re.compile(r'\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*')
+pattern = re.compile(r'\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*(?://[^\r\n]*)?')
 matches = [pattern.fullmatch(line) for line in rows]
 if len(matches) != 10 or any(match is None for match in matches):
     sys.exit("Expected 10 valid model artifacts")

@@ -22,7 +22,7 @@ $baseUrl = "https://huggingface.co/$repo/resolve/$revision"
 $rows = @($source -split "\r?\n" | Where-Object { $_ -cmatch '^\s*Artifact\s*\(' })
 if ($rows.Count -ne 10) { throw "Expected 10 valid model artifacts" }
 $artifacts = foreach ($row in $rows) {
-    $match = [regex]::Match($row, '^\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*$')
+    $match = [regex]::Match($row, '^\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*(?://[^\r\n]*)?$')
     if (-not $match.Success) { throw "Invalid model artifact entry" }
     $size = [long]$match.Groups[3].Value
     if ($size -le 0) { throw "Model artifact sizes must be positive" }
