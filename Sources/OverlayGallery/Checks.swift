@@ -225,7 +225,7 @@ func runBehaviorChecks() async throws {
                                 reveal: { performed.append("reveal:\($0.id)") }, onClose: { closed += 1 })
     func presentSearch() {
         search.present(query: { _ in [SearchSection(title: "Recent", rows: [
-            SearchRow(id: "first", title: "System Design"),
+            SearchRow(id: "first", title: "System Design", kind: .note),
             SearchRow(id: "second", title: "Rate limiting", kind: .image, thumbnailLoader: { NSImage(size: NSSize(width: 8, height: 8)) })
         ])] }, actions: actions)
     }
@@ -240,7 +240,18 @@ func runBehaviorChecks() async throws {
     guard let symbol = descendants(searchRows[0]).compactMap({ $0 as? NSImageView }).first,
           let thumbnail = descendants(searchRows[1]).compactMap({ $0 as? NSImageView }).first,
           let image = thumbnail.image else { throw GalleryError("Search row icons missing") }
-    try key(125)
+    do {
+        guard let content = try currentPanel().contentView else { throw GalleryError("Search panel content missing") }
+        let labels = descendants(content).compactMap { $0 as? NSTextField }
+        guard let thought = labels.first(where: { $0.stringValue == "Thought" })?.superview,
+              let close = labels.first(where: { $0.stringValue == "Close" })?.superview else {
+            throw GalleryError("Search footer hints missing")
+        }
+        try require(thought.isHidden, "Thought hint visible for note")
+        try key(125)
+        content.layoutSubtreeIfNeeded()
+        try require(!thought.isHidden && !thought.frame.isEmpty && !close.frame.isEmpty && !thought.frame.intersects(close.frame), "Search footer hints overlap or have empty frames")
+    }
     let movedSearchRows = try choiceRows()
     try require(movedSearchRows.count == 2 && zip(searchRows, movedSearchRows).allSatisfy { $0 === $1 }, "Search selection rebuilt rows")
     try require(movedSearchRows[0].accessibilityValue() as? String == "" && movedSearchRows[1].accessibilityValue() as? String == "Selected", "Search selection accessibility state")

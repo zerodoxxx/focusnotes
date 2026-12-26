@@ -148,7 +148,12 @@ final class SearchPanelView: OverlaySurface {
     }
     private func updateSelectionPresentation() {
         let selectedRow = selection.flatMap { rowModels.indices.contains($0) ? rowModels[$0] : nil }
-        thoughtHint.isHidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
+        let hidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
+        if thoughtHint.isHidden != hidden {
+            thoughtHint.isHidden = hidden
+            needsLayout = true
+        }
+        layoutSubtreeIfNeeded()
         if let selection, rowViews.indices.contains(selection) { document.scrollToVisible(rowViews[selection].frame) }
     }
     private func attributes(for model: SearchRow, selected: Bool) -> (NSAttributedString, NSAttributedString) {
@@ -202,7 +207,6 @@ final class SearchPanelView: OverlaySurface {
         message.isHidden = !rowModels.isEmpty
         scroll.isHidden = rowModels.isEmpty
         needsLayout = true
-        layoutSubtreeIfNeeded()
         updateSelectionPresentation()
     }
     override func layout() {
