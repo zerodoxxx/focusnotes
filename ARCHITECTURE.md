@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-27 (previous commit: `20203a4`)
+Last Updated: 2026-12-27 (previous commit: `23f228a`)
 
 ## Runtime and package boundaries
 
@@ -128,9 +128,11 @@ The app launches `EmbedHelper` as a child process and exchanges one JSON request
 
 For a non-empty query both editions show actionable keyword hits as soon as they are ready. macOS starts semantic and keyword work concurrently. Windows reads the keyword rows first, then starts the optional semantic lookup after publishing any hits. Semantic search keeps its 350 ms deadline. Only a changed combined ranking triggers a second update. An empty keyword result waits for semantic search before showing “No matches”. Blank queries show Recent only. On macOS, image embedding still requires nominal or fair thermal state, Low Power Mode off, and AC power reported or unavailable. ([macOS query](Sources/App/SearchQuery.swift), [Windows query](windows/src/CaptureApp.AppCore/Semantic/ProgressiveSearch.cs), [semantic indexer](Sources/App/SemanticIndexer.swift))
 
-The search panel accepts results only for its current query. Navigating to a result keeps that capture selected during refinement. If the 40-result limit would remove the selected row, the panel keeps the earlier list. Dismissal cancels outstanding work and each action captures the displayed hit before closing. ([macOS panel](Sources/OverlayKit/SearchPanel.swift), [Windows panel](windows/src/CaptureApp.Overlay/SearchPanel.cs))
+The search panel accepts results only for its current query. Publishing a page cancels the delayed spinner, which checks cancellation again before appearing. Navigating to a result keeps that capture selected during refinement. If the 40-result limit would remove the selected row, the panel keeps the earlier list. Dismissal cancels outstanding work and each action captures the displayed hit before closing. ([macOS panel](Sources/OverlayKit/SearchPanel.swift), [Windows panel](windows/src/CaptureApp.Overlay/SearchPanel.cs))
 
-Selection changes update existing macOS search and suggestion rows in place. Query and result changes rebuild the rows. The Thought shortcut appears for text and image captures, and its visibility change updates the footer layout. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L136-L157), [Sources/OverlayKit/InputPanel.swift](Sources/OverlayKit/InputPanel.swift#L58-L91))
+Both panels apply refinements immediately during pointer interaction. A double-click activates a result only when both clicks identify the same hit. In a scrolled list, the panel restores the visible user selection at its previous offset, or anchors the first surviving visible row if the selection is automatic or offscreen. If no visible row survives, the panel keeps the previous scroll offset within the new bounds.
+
+Selection changes update existing macOS search and suggestion rows in place. Query and result changes rebuild the rows. The Thought shortcut appears for text and image captures, and its visibility change updates the footer layout. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L159-L190), [Sources/OverlayKit/InputPanel.swift](Sources/OverlayKit/InputPanel.swift#L58-L91))
 
 ## Windows edition
 
