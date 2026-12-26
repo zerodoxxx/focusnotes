@@ -1,6 +1,6 @@
 # Local semantic engine
 
-Last Updated: 2026-12-26 (previous commit: `c5a7595`)
+Last Updated: 2026-12-27 (previous commit: `a608e6f`)
 
 `EmbedKit`, `EmbedHelper`, and `EmbedChecks` are independent targets. Use
 `EmbedClient` from the app: it launches the helper on demand, serializes async
@@ -148,8 +148,9 @@ query (vector blobs are not decoded, so a corrupt vector is detected when search
 loads the cache, not during reconciliation), embeds missing or changed inputs
 and prunes deleted ones. Each embedding batch is written in one transaction
 with a prepared statement. A failed batch rolls back and is retried on the next
-run. Editing or removing a thought changes the document fingerprint, so the
-next run refreshes the existing key or removes a now-empty image text vector.
+run. When a thought edit changes the input sent to the helper, the next run
+refreshes the existing key. Removing the last text from an image also removes
+its text vector.
 
 Text is sent in batches of at most 16 sharing the note title. Both editions
 use the saved **My thought** text from the keyword index, placing it before
@@ -160,6 +161,13 @@ Both image-block operations wait for AC power and nominal/fair thermal state
 (`IOPSCopyPowerSourcesInfo` and `ProcessInfo.thermalState`). Deferred images retry
 on the next run; OCR recognition remains part of the existing capture pipeline.
 Vectors retain EmbedKit's 256-dimensional Float16 storage.
+
+Both indexers cap each document and the shared title at 657,927 UTF-16 code
+units, stopping before a split surrogate pair. This keeps even a full batch
+within the helper's 64 MiB limit when every unit needs six bytes of JSON
+escaping. The budget reserves 256 bytes for the request fields, punctuation
+and newline. Fingerprints use the same prefixes as the helper. Markdown and
+keyword search retain the full thought, and Copy still uses the original capture.
 
 `VaultMonitor` starts the FSEvents watcher after launch sync and stops it when
 termination begins. Captures (including journal replay), image asset writes and
