@@ -783,10 +783,9 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
         guard !styling, let manager = textView.layoutManager as? MarkdownLayoutManager else { return }
         manager.synchronize(textView)
     }
-    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
         if !styling, editedMask.contains(.editedCharacters) {
-            // The active AppKit SDK reports the affected character range in post-edit
-            // coordinates; changeInLength recovers the replaced pre-edit span.
+            // Capture post-edit character coordinates before AppKit expands the range for attribute fixes.
             if let previous = editedRange, range.location == previous.location {
                 // Replacing the same marked span can retain affected characters after it.
                 editedRange = NSRange(location: range.location, length: max(range.length, previous.length + delta))
