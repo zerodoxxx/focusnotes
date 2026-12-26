@@ -118,13 +118,6 @@ final class RelaunchLifecycle {
 }
 
 @MainActor
-private final class SearchSnapshot {
-    var hits: [String: SearchHit] = [:]
-    var generation = 0
-    var currentIDs = Set<String>()
-}
-
-@MainActor
 final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let pipeline: CapturePipeline
     let presentsUI: Bool
@@ -1201,36 +1194,24 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             Task.detached(priority: .utility) { await pipeline.semantic.warm() }
             let panel = SearchPanelController()
             controller.search = panel
-            let snapshot = SearchSnapshot()
-            panel.present(query: { [weak controller] query in
-                guard let controller else { return [] }
+            let search = SearchQuery(index: pipeline.index) { await pipeline.semantic.search($0) }
+            var visibleHits: [String: SearchHit] = [:]
+            panel.present(progressiveQuery: { [weak controller] query, publish in
+                guard let controller else { return }
                 do {
-                    let empty = CaptureFormat.isBlank(query)
-                    let hits: [SearchHit]
-                    if empty {
-                        hits = try await pipeline.index.recent(limit: 20)
-                    } else {
-                        async let keyword = pipeline.index.search(query)
-                        async let semantic = pipeline.semantic.search(query)
-                        hits = try await SemanticIndexer.fuse(keyword: keyword, semantic: semantic)
+                    let title = CaptureFormat.isBlank(query) ? "Recent" : "Results"
+                    try await search.run(query) { hits in
+                        let rows = hits.map { controller.row($0, id: $0.embeddingKey) }
+                        if publish([SearchSection(title: title, rows: rows)]) {
+                            visibleHits = Dictionary(hits.map { ($0.embeddingKey, $0) }, uniquingKeysWith: { first, _ in first })
+                        }
                     }
-                    guard !Task.isCancelled else { return [] }
-                    // Old rows may still be rendered while the next generation is built.
-                    let previousIDs = snapshot.currentIDs
-                    snapshot.hits = snapshot.hits.filter { previousIDs.contains($0.key) }
-                    snapshot.currentIDs = []
-                    snapshot.generation += 1
-                    let generation = snapshot.generation
-                    let rows = hits.map { hit in
-                        let id = "\(generation):\(hit.blockID)"
-                        snapshot.hits[id] = hit
-                        snapshot.currentIDs.insert(id)
-                        return controller.row(hit, id: id)
-                    }
-                    return [SearchSection(title: empty ? "Recent" : "Results", rows: rows)]
                 } catch {
+                    guard !Task.isCancelled else { return }
                     controller.logger.error("Search failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
-                    return [SearchSection(title: "Results", rows: [], errorMessage: "Search failed. Try again.")]
+                    if publish([SearchSection(title: "Results", rows: [], errorMessage: "Search failed. Try again.")]) {
+                        visibleHits = [:]
+                    }
                 }
             }, actions: SearchActions(primary: { _ in }, open: { _ in }, reveal: { _ in }, onClose: { [weak controller] in
                 guard let controller else { return }
@@ -1239,7 +1220,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 controller.searchCloseWaiters = []
                 waiters.forEach { $0.resume() }
             }, freeze: { [weak controller] row, action in
-                guard let hit = snapshot.hits[row.id] else { return nil }
+                guard let hit = visibleHits[row.id] else { return nil }
                 // Capture the full SearchHit now; query results cannot change the action.
                 switch action {
                 case .primary: return { [weak controller] in controller?.copy(hit) }

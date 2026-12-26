@@ -165,12 +165,15 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     }
     public void Dispose() { thumbnails?.Cancel(); thumbnails?.Dispose(); thumbnails = null; SetLoading(false); thumbnailTasks.Clear(); }
 }
+internal delegate Task<bool> PublishSearchResults(IReadOnlyList<SearchSection> sections, bool refinement, Action commit);
+
 public sealed class SearchPanelController
 {
     private OverlayWindow? panel;
     private SearchPanelView? view;
     private SearchActions? actions;
-    private Func<string, CancellationToken, Task<IReadOnlyList<SearchSection>>>? provider;
+    private Func<string, PublishSearchResults, CancellationToken, Task>? provider;
+    private bool navigated;
     private CancellationTokenSource? query;
     private IReadOnlyList<SearchRow> rows = [];
     private int? selection;
@@ -179,6 +182,17 @@ public sealed class SearchPanelController
     internal SearchPanelView? ViewForChecks => view;
     public bool IsVisible => panel?.IsVisible == true;
     public void Present(Func<string, CancellationToken, Task<IReadOnlyList<SearchSection>>> provider, SearchActions actions, bool typingNeeded = true)
+    {
+        PresentProgressive(async (text, publish, token) =>
+        {
+            var result = await provider(text, token);
+            await publish(result, false, () => { });
+        }, actions, typingNeeded);
+    }
+
+    internal void PresentProgressive(
+        Func<string, PublishSearchResults, CancellationToken, Task> provider,
+        SearchActions actions, bool typingNeeded = true)
     {
         panel?.Dismiss(DismissReason.Replaced, false);
         this.provider = provider; this.actions = actions; rows = []; selection = null; pendingAction = null;
@@ -203,29 +217,54 @@ public sealed class SearchPanelController
     private void CancelQuery() { generation++; query?.Cancel(); query?.Dispose(); query = null; }
     private void Schedule(bool debounce)
     {
-        CancelQuery(); query = new CancellationTokenSource();
+        CancelQuery(); query = new CancellationTokenSource(); navigated = false;
         view?.SetLoading(false);
         _ = RunQuery(debounce, generation, query.Token);
     }
     private async Task RunQuery(bool debounce, int version, CancellationToken token)
     {
-        var currentProvider = provider; var text = view?.Field.Text ?? "";
-        if (currentProvider is null) return;
+        var currentProvider = provider;
+        if (currentProvider is null || view is null) return;
+        var dispatcher = view.Dispatcher;
+        var text = view.Field.Text;
         try
         {
             if (debounce) await Task.Delay(Tokens.QueryDebounceMilliseconds, token);
             using var spinner = CancellationTokenSource.CreateLinkedTokenSource(token);
             var loadingTask = DelayedLoading(version, spinner.Token);
-            IReadOnlyList<SearchSection> result;
-            try { result = await currentProvider(text, token); }
+            async Task<bool> Publish(IReadOnlyList<SearchSection> result, bool refinement, Action commit)
+            {
+                return await dispatcher.InvokeAsync(() =>
+                {
+                    if (token.IsCancellationRequested || version != generation || view is null) return false;
+                    var updated = result.SelectMany(section => section.Rows).ToArray();
+                    if (!SelectAfterRefresh(rows, selection, navigated && refinement, updated, out var next)) return false;
+                    commit();
+                    if (!refinement) navigated = false;
+                    spinner.Cancel();
+                    view.SetLoading(false); rows = updated; selection = next;
+                    view.Update(result, selection); panel?.ResizeVisible(view.SurfaceSize);
+                    return true;
+                });
+            }
+            try { await currentProvider(text, Publish, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-            catch (Exception) { result = [new SearchSection("", [], "Search unavailable. Try again.")]; }
+            catch (Exception) { await Publish([new SearchSection("", [], "Search unavailable. Try again.")], false, () => { }); }
             finally { spinner.Cancel(); await loadingTask; }
-            if (token.IsCancellationRequested || version != generation || view is null) return;
-            view.SetLoading(false); rows = result.SelectMany(s => s.Rows).ToArray(); selection = rows.Count == 0 ? null : 0;
-            view.Update(result, selection); panel?.ResizeVisible(view.SurfaceSize);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+    internal static bool SelectAfterRefresh(IReadOnlyList<SearchRow> previous, int? selected, bool preserve,
+        IReadOnlyList<SearchRow> updated, out int? next)
+    {
+        next = updated.Count == 0 ? null : 0;
+        if (!preserve || selected is not { } oldIndex || oldIndex < 0 || oldIndex >= previous.Count) return true;
+        var id = previous[oldIndex].Id;
+        for (var i = 0; i < updated.Count; i++)
+        {
+            if (updated[i].Id == id) { next = i; return true; }
+        }
+        return false;
     }
     private async Task DelayedLoading(int version, CancellationToken token)
     {
@@ -236,6 +275,7 @@ public sealed class SearchPanelController
     {
         if (index < 0 || index >= rows.Count) return;
         selection = index;
+        navigated = true;
         view?.Select(index);
         if (view is not null) panel?.ResizeVisible(view.SurfaceSize);
     }

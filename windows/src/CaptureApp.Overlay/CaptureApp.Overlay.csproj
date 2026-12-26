@@ -8,5 +8,6 @@
     <PackageReference Include="AvalonEdit" />
     <InternalsVisibleTo Include="CaptureApp.Gallery" />
     <InternalsVisibleTo Include="CaptureApp.App.Tests" />
+    <InternalsVisibleTo Include="$(AppName)" />
   </ItemGroup>
 </Project>

@@ -9,6 +9,7 @@ private let sessionTemporaryPrefix = ".session-"
 /// Regressions that run without OCR, model downloads, or system permission prompts.
 @MainActor
 func checkAppReliability() async throws {
+    try await checkSearchQuery()
     try checkUnavailableShortcutMenu()
     try checkFolderShortcuts()
     try await checkFolderShortcutActions()

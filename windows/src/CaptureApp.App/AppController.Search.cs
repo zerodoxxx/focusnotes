@@ -16,13 +16,6 @@ internal sealed partial class AppController
     private SearchPanelController? search;
     private readonly List<TaskCompletionSource> searchCloseWaiters = [];
 
-    private sealed class SearchSnapshot
-    {
-        public Dictionary<string, SearchHit> Hits { get; set; } = [];
-        public HashSet<string> CurrentIds { get; set; } = [];
-        public int Generation { get; set; }
-    }
-
     private void OpenSearch()
     {
         if (!RequireConsent()) { return; }
@@ -35,43 +28,27 @@ internal sealed partial class AppController
             if (semantic is { } indexer) { _ = Task.Run(() => indexer.WarmAsync()); }
             var panel = new SearchPanelController();
             search = panel;
-            var snapshot = new SearchSnapshot();
-            panel.Present((query, token) => Task.Run<IReadOnlyList<SearchSection>>(async () =>
+            Dictionary<string, SearchHit> hitsById = [];
+            panel.PresentProgressive((query, publish, token) => Task.Run(async () =>
             {
                 try
                 {
                     var empty = string.IsNullOrWhiteSpace(query);
-                    IReadOnlyList<SearchHit> hits;
-                    if (empty) { hits = pipeline.Index.Recent(20); }
-                    else
-                    {
-                        var keyword = pipeline.Index.Search(query);
-                        var semanticHits = semantic is { } indexer ? await indexer.SearchAsync(query, null, token) : SemanticHits.Empty;
-                        hits = SemanticIndexer.Fuse(keyword, semanticHits);
-                    }
-
-                    token.ThrowIfCancellationRequested();
-                    // Old rows may still be rendered while the next generation is built.
-                    lock (snapshot)
-                    {
-                        snapshot.Hits = snapshot.Hits.Where(pair => snapshot.CurrentIds.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
-                        snapshot.CurrentIds = [];
-                        var generation = ++snapshot.Generation;
-                        var rows = hits.Select(hit =>
+                    await ProgressiveSearch.RunAsync(query, pipeline.Index,
+                        cancellation => semantic is { } indexer ? indexer.SearchAsync(query, null, cancellation) : Task.FromResult(SemanticHits.Empty),
+                        (hits, refinement) =>
                         {
-                            var id = $"{generation}:{hit.BlockID}";
-                            snapshot.Hits[id] = hit;
-                            snapshot.CurrentIds.Add(id);
-                            return Row(hit, id);
-                        }).ToArray();
-                        return [new SearchSection(empty ? Strings.RecentSection : Strings.ResultsSection, rows)];
-                    }
+                            var snapshotHits = hits.ToDictionary(hit => hit.EmbeddingKey, StringComparer.Ordinal);
+                            var rows = hits.Select(hit => Row(hit, hit.EmbeddingKey)).ToArray();
+                            return publish([new SearchSection(empty ? Strings.RecentSection : Strings.ResultsSection, rows)],
+                                refinement, () => hitsById = snapshotHits);
+                        }, token);
                 }
-                catch (OperationCanceledException) { throw; }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (Exception error)
                 {
                     log.Error($"Search failed ({error.GetType().Name}): {error}");
-                    return [new SearchSection(Strings.ResultsSection, [], Strings.SearchFailed)];
+                    await publish([new SearchSection(Strings.ResultsSection, [], Strings.SearchFailed)], false, () => hitsById = []);
                 }
             }, token), new SearchActions(_ => { }, _ => { }, _ => { }, OnClose: () =>
             {
@@ -81,8 +58,7 @@ internal sealed partial class AppController
                 foreach (var waiter in waiters) { waiter.TrySetResult(); }
             }, Freeze: (row, action) =>
             {
-                SearchHit? hit;
-                lock (snapshot) { hit = snapshot.Hits.GetValueOrDefault(row.Id); }
+                var hit = hitsById.GetValueOrDefault(row.Id);
                 if (hit is null) { return null; }
                 // The full hit is captured now; later query results cannot change the action.
                 return action switch

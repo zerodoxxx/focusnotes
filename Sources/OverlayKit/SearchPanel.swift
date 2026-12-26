@@ -252,9 +252,10 @@ final class SearchPanelView: OverlaySurface {
 
 @MainActor
 public final class SearchPanelController: NSObject, NSTextFieldDelegate {
+    package typealias Publish = @MainActor ([SearchSection]) -> Bool
     private var panel: OverlayPanel?
     private var content: SearchPanelView?
-    private var provider: (@MainActor (String) async -> [SearchSection])?
+    private var provider: (@MainActor (String, Publish) async -> Void)?
     private var actions: SearchActions?
     private var pendingAction: (() -> Void)?
     private var queryTask: Task<Void, Never>?
@@ -262,12 +263,19 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
     private var generation = 0
     private var rows: [SearchRow] = []
     private var selection: Int?
+    private var userSelection: String?
     public var isVisible: Bool { panel?.isVisible == true }
     public override init() { super.init() }
 
     public func present(query: @escaping @MainActor (String) async -> [SearchSection], actions: SearchActions) {
+        present(progressiveQuery: { text, publish in
+            _ = publish(await query(text))
+        }, actions: actions)
+    }
+
+    package func present(progressiveQuery: @escaping @MainActor (String, Publish) async -> Void, actions: SearchActions) {
         panel?.dismiss(animated: false)
-        provider = query; self.actions = actions
+        provider = progressiveQuery; self.actions = actions
         rows = []; selection = nil
         let view = SearchPanelView()
         content = view
@@ -305,9 +313,13 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
             guard !Task.isCancelled, self?.generation == token else { return }
             self?.startSpinner(token: token)
             // Do not hold the controller or its view hierarchy while awaiting a provider.
-            let sections = await provider(text)
-            guard !Task.isCancelled else { return }
-            self?.applyResults(sections, text: text, token: token)
+            var refining = false
+            await provider(text) { [weak self] sections in
+                guard self?.applyResults(sections, text: text, token: token, refining: refining) == true else { return false }
+                refining = true
+                return true
+            }
+            if self?.generation == token { self?.queryTask = nil }
         }
     }
     private func startSpinner(token: Int) {
@@ -317,19 +329,28 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
             self.content?.setLoading(true)
         }
     }
-    private func applyResults(_ sections: [SearchSection], text: String, token: Int) {
-        guard !Task.isCancelled, generation == token, let content else { return }
+    private func applyResults(_ sections: [SearchSection], text: String, token: Int, refining: Bool) -> Bool {
+        guard !Task.isCancelled, generation == token, let content else { return false }
+        let updated = sections.flatMap(\.rows)
+        if !refining { userSelection = nil }
+        if let userSelection {
+            // Keep the current page if the cap would evict the user's choice.
+            guard let next = updated.firstIndex(where: { $0.id == userSelection }) else { return false }
+            selection = next
+        } else {
+            selection = updated.indices.first
+        }
         spinnerTask?.cancel(); spinnerTask = nil
         content.setLoading(false)
-        rows = sections.flatMap(\.rows)
-        selection = rows.isEmpty ? nil : 0
+        rows = updated
         content.update(sections: sections, selection: selection, query: text)
         panel?.resizeContent(to: content.desiredSize)
-        queryTask = nil
+        return true
     }
     private func select(_ index: Int) {
         guard rows.indices.contains(index), let content else { return }
         selection = index
+        userSelection = rows[index].id
         content.select(index)
     }
     private func handleKey(_ event: NSEvent) -> Bool {
