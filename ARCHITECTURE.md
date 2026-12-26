@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-26 (previous commit: `0aa39cd`)
+Last Updated: 2026-12-26 (previous commit: `8c72cdc`)
 
 ## Runtime and package boundaries
 
@@ -86,7 +86,7 @@ On each edition, one session-rename transaction module (`SessionRenameTransactio
 
 On macOS, the app-state `session-rename.json` records the same identities and capture UUIDs, plus each staging stage. Startup resumes an interrupted rename when the old path still holds the original or the app's staged file; if that file step fails, or the source was edited, replaced, or removed, recovery logs and abandons the intent without touching either note. Captures abandon a stale uncommitted intent too, but wait for startup to finish a staged swap. A move that installed before state persistence failed returns a pending outcome and finishes at the next recovery. Abandonment keeps any staging file that may hold the original or user edits, and a corrupt intent is quarantined like a corrupt journal record. ([Sources/App/SessionRenameTransaction.swift](Sources/App/SessionRenameTransaction.swift), [Sources/App/CaptureJournal.swift](Sources/App/CaptureJournal.swift), [Sources/Core/NoteFile.swift](Sources/Core/NoteFile.swift))
 
-During relocation, a journal record that cannot be read keeps the rename pending for recovery. An absent record can belong to an in-flight capture, while an undecodable record remains for replay quarantine. ([Sources/App/CaptureJournal.swift](Sources/App/CaptureJournal.swift#L89-L104), [Sources/App/SessionRenameTransaction.swift](Sources/App/SessionRenameTransaction.swift#L215-L220))
+During relocation, a journal record that cannot be read keeps the rename pending for recovery. The app can start with the intent and redirects retained. Replay and capture writes wait for recovery. An absent record can belong to an in-flight capture, while an undecodable record remains for replay quarantine. ([Sources/App/CaptureJournal.swift](Sources/App/CaptureJournal.swift#L93-L110), [Sources/App/CapturePipeline.swift](Sources/App/CapturePipeline.swift#L124-L130), [Sources/App/SessionRenameTransaction.swift](Sources/App/SessionRenameTransaction.swift#L215-L220))
 
 The note editor draft, its pin-on-save intent and any folder-shortcut folder are stored together in `draft-note.json` using atomic replacement, with a legacy `draft-note.md` read path; an undecodable record is moved aside to `draft-note.corrupt.json` and the editor starts empty; note pins are separately serialized as an atomic JSON list; a missing or undecodable list reads as no pins and the next pin change replaces it, while an I/O or permission read error shows notes as unpinned and fails pin changes instead of overwriting the file. If a saved note's identity cannot be resolved for pinning, the note save succeeds and a warning makes the pin failure visible. ([Sources/App/NoteDraftStore.swift](Sources/App/NoteDraftStore.swift#L5-L9), [Sources/App/NoteDraftStore.swift](Sources/App/NoteDraftStore.swift#L39-L47), [Sources/App/NoteDraftStore.swift](Sources/App/NoteDraftStore.swift#L223-L246), [Sources/App/NotePinStore.swift](Sources/App/NotePinStore.swift#L43-L51), [Sources/App/CapturePipeline.swift](Sources/App/CapturePipeline.swift))
 
@@ -128,7 +128,7 @@ For a non-empty search query, the app requests keyword and semantic results conc
 
 `SearchPanelController` awaits the query provider and applies returned sections only if that query remains current; existing rows can remain visible while the provider runs. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L270-L305))
 
-Selection changes update existing macOS search and suggestion rows in place. Query and result changes rebuild the rows. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L136-L151), [Sources/OverlayKit/InputPanel.swift](Sources/OverlayKit/InputPanel.swift#L58-L91))
+Selection changes update existing macOS search and suggestion rows in place. Query and result changes rebuild the rows. The Thought shortcut appears for text and image captures, and its visibility change updates the footer layout. ([Sources/OverlayKit/SearchPanel.swift](Sources/OverlayKit/SearchPanel.swift#L136-L157), [Sources/OverlayKit/InputPanel.swift](Sources/OverlayKit/InputPanel.swift#L58-L91))
 
 ## Windows edition
 

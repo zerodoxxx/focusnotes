@@ -31,6 +31,8 @@ quick note in a floating panel. Everything lands in plain Markdown files you own
   where ⌘↩ (Ctrl+Enter on Windows) renames and resumes the selected session. A slash-qualified name picks a
   path under `Sessions/`. Add subheadings to start new sections. Use **Write outside session** in a quick note,
   or an outside-session capture shortcut, to save a one-off note elsewhere while the session stays active.
+  On macOS, focusnotes still opens if it can’t read a queued capture after a rename. It retries the rename
+  before saving or replaying captures.
 - **Search.** Keyword search across all notes, plus optional on-device semantic search. Add a personal thought to a text or image capture from its save toast; thoughts are searchable with the capture.
 - **No focus stealing.** focusnotes never activates itself; every action has a global shortcut and a toast confirms
   the save.

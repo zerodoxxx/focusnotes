@@ -1,6 +1,6 @@
 # Contributing
 
-Last Updated: 2026-12-26 (previous commit: `0aa39cd`)
+Last Updated: 2026-12-26 (previous commit: `8c72cdc`)
 
 Thanks for considering a contribution to focusnotes. The macOS edition targets macOS 14 or later and uses Swift 6.4; the Windows edition uses .NET 10. For substantial changes, open a GitHub issue first to agree on scope.
 
@@ -90,7 +90,8 @@ Restore is locked (`packages.lock.json` files are committed), so a dependency ch
 Windows POC; there is no separate OCR model fetch step. Semantic-search tests need model files that are not in the
 repository: run `windows/scripts/fetch-semantic-models.sh` (or `.ps1`) to download them into `windows/.semantic-models` and
 verify their pinned SHA-256 hashes and byte lengths. Both scripts validate the repository, revision and complete
-10-entry manifest before touching the output directory. Update both script counts when the manifest count changes.
+10-entry manifest before touching the output directory. Valid artifact entries may have trailing `//` comments.
+Update both script counts when the manifest count changes.
 The fetch-script tests use offline fixtures and require `pwsh` on Windows. Set `CAPTUREAPP_MODELS_DIR` to that folder, and set
 `CAPTUREAPP_REQUIRE_OCR_MODELS=1` and `CAPTUREAPP_REQUIRE_MODELS=1` to fail instead of skip if the bundled OCR or
 semantic assets are missing.
