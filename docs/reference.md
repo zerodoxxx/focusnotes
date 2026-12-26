@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-19 (previous commit: `4f7c760`)
+Last Updated: 2026-12-26 (previous commit: `c01bd59`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -82,6 +82,13 @@ A slash-qualified name such as
 creates that nested path. Escape cancels without changing session state. Existing
 dated session notes can also resume in place. Images stay in `assets/`, with
 relative `../assets/` links from session notes.
+
+On both platforms, automatic captures use the active session or Inbox without
+reading note headings. A qualified path resolves directly. A bare capture title
+looks up headings in the vault root and under `Sessions/`, while session lookup
+reads only session headings. These routes still validate the external-note
+registry. A default capture can be prepared for recovery while the vault is
+unavailable. Saving it still requires a valid, writable destination.
 
 ### Quick-note paths
 
