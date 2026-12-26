@@ -792,6 +792,38 @@ private func checkSessionRenameIdentity() async throws {
         throw SelfTestFailure("Journal recovery did not keep captures on the renamed session")
     }
 
+    // A transient record read failure must leave the rename recoverable on restart.
+    let faultSession = try await reopened.selfCheck.sessions.start(name: "archive/Read failure")
+    let faultCandidate = SessionCandidate(name: faultSession.name, notePath: faultSession.notePath, modifiedAt: .distantPast)
+    let faultCapture = Capture(id: UUID(), createdAt: Date(), content: .text("renamereadfailurecapture"), source: capture.source)
+    let faultJob = CaptureJob(prepared: PreparedCapture(capture: faultCapture,
+        destination: Destination(url: vaultRoot.appendingPathComponent(faultSession.notePath),
+                                 title: faultSession.name, kind: .session)), png: nil, ocr: nil)
+    try await reopened.selfCheck.journal.store(faultJob)
+    let faultRecord = state.appendingPathComponent("unsaved/\(faultCapture.id.uuidString.lowercased()).json")
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path) }
+    let faultOutcome = try await reopened.selfCheck.renames.rename(faultCandidate, to: "Read recovered", followingCaptures: [],
+        beforeInstall: { _ in
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: faultRecord.path)
+            do {
+                _ = try Data(contentsOf: faultRecord)
+                throw SelfTestFailure("Expected journal record read to fail")
+            } catch let error as CocoaError where error.code == .fileReadNoPermission {}
+        })
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path)
+    guard faultOutcome.identityUpdatePending, try await reopened.selfCheck.renames.pending() != nil else {
+        throw SelfTestFailure("Journal read failure cleared the pending session rename")
+    }
+    let faultReopened = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    let faultReplayed = await faultReopened.replayUnsaved()
+    let faultContents = try String(contentsOf: vaultRoot.appendingPathComponent(faultOutcome.session.notePath), encoding: .utf8)
+    guard try await faultReopened.selfCheck.renames.pending() == nil, faultReplayed == 1,
+          !FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent(faultSession.notePath).path),
+          faultContents.components(separatedBy: "renamereadfailurecapture").count == 2,
+          await faultReopened.replayUnsaved() == 0 else {
+        throw SelfTestFailure("Journal read failure did not recover the capture exactly once on the renamed session")
+    }
+
     // Simulate a crash before file installation. Recovery may finish the user's
     // request only while the recorded original identity and contents still match.
     let before = try await reopened.selfCheck.sessions.start(name: "archive/Before install")

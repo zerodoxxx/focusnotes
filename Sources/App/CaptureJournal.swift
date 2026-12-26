@@ -92,9 +92,11 @@ actor CaptureJournal {
         try StateFile.writeJSON(redirects, to: redirectsURL)
         for id in ids {
             let url = directory.appendingPathComponent(Self.key(for: id) + ".json")
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let data: Data
+            do { data = try Data(contentsOf: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { continue }
             // Replay quarantines an undecodable record; it must not block recovery at startup.
-            guard let record = try? JSONDecoder().decode(Record.self, from: Data(contentsOf: url)) else { continue }
+            guard let record = try? JSONDecoder().decode(Record.self, from: data) else { continue }
             guard let destination = redirects[Self.key(for: record.prepared.capture.id)] else { continue }
             let updated = Record(prepared: replacingDestination(record.prepared, with: destination),
                                  hasPNG: record.hasPNG, ocr: record.ocr, noteDraft: record.noteDraft,
