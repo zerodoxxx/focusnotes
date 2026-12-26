@@ -265,7 +265,22 @@ public sealed class Vault
     }
 
     public VaultNoteLocation ResolveNoteName(string rawName) => ResolveNoteName(NoteTitle.PathName(rawName, NamingRules));
-    public VaultNoteLocation ResolveNoteName(NotePathName name)
+    public VaultNoteLocation ResolveNoteName(NotePathName name) => ResolveNoteName(name, requireLookup: false);
+
+    // Replay uses the prepared spelling verbatim. Only a never-created vault may skip lookup.
+    internal VaultNoteLocation ResolveCaptureName(NotePathName name)
+    {
+        if (!name.IsQualified) { return ResolveNoteName(name); }
+        if (name.Scope == NotePathScope.Vault)
+        {
+            ValidateRoot();
+            if (rootIdentity is null) { return DeferredNoteLocation(name); }
+        }
+
+        return ResolveNoteName(name, requireLookup: true);
+    }
+
+    private VaultNoteLocation ResolveNoteName(NotePathName name, bool requireLookup)
     {
         ValidateName(name);
         var root = name.Scope == NotePathScope.Vault ? Root : HomeRoot;
@@ -273,11 +288,11 @@ public sealed class Vault
         for (var i = 0; i < name.Components.Count - 1; i++)
         {
             var directory = Path.Combine(root, string.Join(Path.DirectorySeparatorChar, parents));
-            var matched = MatchingName(name.Components[i], directory);
+            var matched = MatchingName(name.Components[i], directory, requireLookup);
             if (matched is null)
             {
-                parents.AddRange(name.Components.Skip(i).Take(name.Components.Count - 1 - i));
-                break;
+                // Enumeration established that this directory and all deeper components are new.
+                return Location(name.Scope, string.Join('/', parents.Concat(name.Components.Skip(i))) + MarkdownExtension);
             }
 
             var candidate = Path.Combine(directory, matched);
@@ -291,7 +306,7 @@ public sealed class Vault
         }
 
         var leaf = name.LeafName + MarkdownExtension;
-        var existing = MatchingName(leaf, Path.Combine(root, string.Join(Path.DirectorySeparatorChar, parents)));
+        var existing = MatchingName(leaf, Path.Combine(root, string.Join(Path.DirectorySeparatorChar, parents)), requireLookup);
         var relative = string.Join('/', parents.Append(existing ?? leaf));
         return Location(name.Scope, relative);
     }
@@ -321,9 +336,9 @@ public sealed class Vault
         _ = NotePathName.Validated(name.Scope, name.Components, NamingRules);
     }
 
-    private static string? MatchingName(string requested, string directory)
+    private static string? MatchingName(string requested, string directory, bool requireLookup)
     {
-        if (!Directory.Exists(directory))
+        if (!requireLookup && !Directory.Exists(directory))
         {
             return null;
         }

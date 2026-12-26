@@ -60,7 +60,7 @@ public enum Router {
             let pathName = try NoteTitle.resolvedPathName(for: noteTitle ?? "")
             let qualifiedPath = pathName.scope == .home || pathName.components.count > 1
             if qualifiedPath {
-                let location = try vault.resolveNoteName(pathName)
+                let location = try vault.resolveCaptureName(pathName)
                 let leafTitle = NoteTitle.leafName(of: cleaned)
                 return Destination(url: location.url, title: NoteTitle.cleanTitle(leafTitle), kind: .note)
             }

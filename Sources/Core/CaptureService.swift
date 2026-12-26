@@ -260,13 +260,13 @@ public actor CaptureService {
         }
 
         var selectedName = pathName
-        var location = try vault.resolveNoteName(selectedName)
+        var location = try vault.resolveCaptureName(selectedName)
         let locationExists = FileManager.default.fileExists(atPath: location.url.path)
         if !appendsToMatch, locationExists || preparedNoteURLs.contains(location.url) {
             var suffix = 2
             while true {
                 let reservedName = try Self.numberedName(pathName, suffix: suffix)
-                let candidate = try vault.resolveNoteName(reservedName)
+                let candidate = try vault.resolveCaptureName(reservedName)
                 if !preparedNoteURLs.contains(candidate.url), !FileManager.default.fileExists(atPath: candidate.url.path) {
                     selectedName = reservedName
                     location = candidate
@@ -320,7 +320,7 @@ public actor CaptureService {
            Destination.isInboxTitle(note.title) {
             return .inbox(in: vault)
         }
-        let location = try vault.resolveNoteName(pathName)
+        let location = try vault.resolveCaptureName(pathName)
         if FileManager.default.fileExists(atPath: location.url.path) {
             return Destination(url: location.url, title: note.title, kind: .note)
         }

@@ -172,14 +172,14 @@ public sealed class CaptureService(Vault vault, SessionStore sessions, NoteWrite
             }
 
             var selected = name;
-            var location = vault.ResolveNoteName(name);
+            var location = vault.ResolveCaptureName(name);
             if (!appendsToMatch && (File.Exists(location.Url) || Directory.Exists(location.Url) || preparedNoteUrls.Contains(location.Url)))
             {
                 var suffix = 2;
                 while (true)
                 {
                     var candidateName = NumberedName(name, suffix++);
-                    var candidate = vault.ResolveNoteName(candidateName);
+                    var candidate = vault.ResolveCaptureName(candidateName);
                     if (!preparedNoteUrls.Contains(candidate.Url) && !File.Exists(candidate.Url) && !Directory.Exists(candidate.Url))
                     {
                         selected = candidateName;
@@ -241,7 +241,7 @@ public sealed class CaptureService(Vault vault, SessionStore sessions, NoteWrite
             return Router.InboxDestination(vault);
         }
 
-        var location = vault.ResolveNoteName(name);
+        var location = vault.ResolveCaptureName(name);
         if (File.Exists(location.Url) || Directory.Exists(location.Url))
         {
             return new(location.Url, note.Title, NoteKind.Note);

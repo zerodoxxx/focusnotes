@@ -21,6 +21,34 @@ public sealed class CaptureServiceTests
     }
 
     [Fact]
+    public void QualifiedCaptureWaitsForExistingVaultBeforeChoosingFileCase()
+    {
+        using var e = new CheckVault(registry: true);
+        e.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}");
+        var existing = e.Write("Science/Math.md", "# Math\n\nOriginal\n");
+        var capture = CheckVault.Capture("Recovered");
+        var note = CheckVault.Capture("science/math\nBody", CaptureContentKind.Note);
+        Assert.Equal(existing, e.Service.Prepare(capture, "science/math").Destination.Url);
+
+        var detached = Path.Combine(e.Base, "Detached");
+        Directory.Move(e.Vault.Root, detached);
+        Assert.ThrowsAny<IOException>(() => e.Service.Prepare(capture, "science/math"));
+        Assert.ThrowsAny<IOException>(() => e.Service.PrepareNote(note, CheckVault.Zone));
+        Assert.False(Directory.Exists(e.Vault.Root));
+
+        Directory.Move(detached, e.Vault.Root);
+        var retry = e.Service.Prepare(capture, "science/math");
+        Assert.Equal(existing, retry.Destination.Url);
+        var typedRetry = e.Service.PrepareNote(note, CheckVault.Zone);
+        Assert.Equal(existing, typedRetry.Destination.Url);
+        Assert.Null(typedRetry.CreatesNote);
+        e.Service.Save(retry);
+        var contents = CheckVault.Read(existing);
+        Assert.Contains("Original", contents, StringComparison.Ordinal);
+        Assert.Contains("Recovered", contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DirectSaveRoutingTextImagesAndFixedDestinationReplay()
     {
         using var e = new CheckVault();

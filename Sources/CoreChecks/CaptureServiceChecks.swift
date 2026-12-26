@@ -58,6 +58,7 @@ func checkCaptureService() async throws {
     _ = try await unavailableService.save(automatic)
     let recovered = try checkRead(unavailableVault.inboxURL)
     try require(recovered.contains(checkCaptureMarker(queuedCapture.id)), "the same prepared capture must save after recovery")
+    try await checkQualifiedCaptureRecovery(base: base, calendar: calendar, now: now)
 
     // No active session: text goes to Inbox.md.
     let inboxSave = try await service.saveText("Hello inbox", source: CaptureSource(appName: "Safari"), noteTitle: nil)
@@ -268,6 +269,40 @@ private func checkOutsideSessionWrites(base: URL, calendar: Calendar, now: Date,
     let withoutSession = try await service.prepare(Capture(id: UUID(), createdAt: now, content: .text("no session picker"),
                                                           source: CaptureSource()), noteTitle: Vault.inboxTitle)
     try require(withoutSession.destination.kind == .inbox, "outside capture cancellation must also work without a session")
+}
+
+private func checkQualifiedCaptureRecovery(base: URL, calendar: Calendar, now: Date) async throws {
+    let root = base.resolvingSymlinksInPath().appendingPathComponent("QualifiedVault", isDirectory: true)
+    let folder = root.appendingPathComponent("Science", isDirectory: true)
+    let existing = folder.appendingPathComponent("Math.md")
+    try checkWrite("# Math\n\nOriginal\n", to: existing)
+    let registry = base.appendingPathComponent("QualifiedState/external-notes.json")
+    try checkWrite(#"{"version":1,"paths":["Desktop/Registered.md"]}"#, to: registry)
+    let vault = Vault(root: root, externalNoteRegistryURL: registry)
+    let sessions = SessionStore(stateDirectory: registry.deletingLastPathComponent(), vault: vault,
+                                calendar: calendar, now: { now })
+    let service = CaptureService(vault: vault, sessions: sessions, writer: NoteWriter(vault: vault, calendar: calendar),
+                                 now: { now })
+    let capture = Capture(id: UUID(), createdAt: now, content: .text("Recovered"), source: CaptureSource())
+    let note = Capture(id: UUID(), createdAt: now, content: .note("science/math\nBody"), source: CaptureSource())
+    do {
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        try await expectRejection("qualified capture must wait for filename lookup", matching: isPOSIX(.EACCES)) {
+            try await service.prepare(capture, noteTitle: "science/math")
+        }
+        try await expectRejection("typed note must wait for filename lookup", matching: isPOSIX(.EACCES)) {
+            try await service.prepareNote(note, calendar: calendar)
+        }
+    }
+    let retry = try await service.prepare(capture, noteTitle: "science/math")
+    try require(retry.destination.url == existing, "retry must recover the existing path casing")
+    let typedRetry = try await service.prepareNote(note, calendar: calendar)
+    try require(typedRetry.destination.url == existing && typedRetry.createsNote != true,
+                "typed retry must append to the existing note")
+    _ = try await service.save(retry)
+    let text = try checkRead(existing)
+    try require(text.contains("Original") && text.contains("Recovered"), "retry must append to the original note")
 }
 
 private func checkCaptureRoutingUnavailableVaultCases(base: URL) throws {

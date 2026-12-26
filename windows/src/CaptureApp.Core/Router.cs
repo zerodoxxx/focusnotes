@@ -25,7 +25,7 @@ public static class Router
             var name = ResolvedPathName(noteTitle ?? "", vault.NamingRules);
             if (name.IsQualified)
             {
-                var location = vault.ResolveNoteName(name);
+                var location = vault.ResolveCaptureName(name);
                 var text = vault.NamingRules.NormalizeSeparators(cleaned);
                 return new(location.Url, NoteTitle.LastSegmentTitle(text), NoteKind.Note);
             }

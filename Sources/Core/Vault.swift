@@ -54,6 +54,12 @@ final class VaultDirectoryAnchor: @unchecked Sendable {
         close(descriptor)
     }
 
+    var hasOpenedRoot: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return rootDescriptor != nil
+    }
+
     func duplicateRoot(createIfMissing: Bool) throws -> Int32 {
         lock.lock()
         defer { lock.unlock() }
@@ -345,6 +351,12 @@ public struct Vault: Sendable {
         try resolveNoteName(NoteTitle.pathName(for: rawName))
     }
 
+    /// Replay uses the prepared spelling verbatim. Never guess it when a qualified lookup fails.
+    func resolveCaptureName(_ name: NotePathName) throws -> VaultNoteLocation {
+        if name.scope == .vault, name.components.count == 1 { return try resolveNoteName(name) }
+        return try canonicalNoteLocation(for: name)
+    }
+
     public func resolveNoteName(_ pathName: NotePathName) throws -> VaultNoteLocation {
         do {
             return try canonicalNoteLocation(for: pathName)
@@ -381,14 +393,16 @@ public struct Vault: Sendable {
         try validate(pathName)
         let root = pathName.scope == .vault ? self.root : homeRoot
         let anchor = pathName.scope == .vault ? rootAnchor : homeAnchor
-        var components = pathName.components
+        let components = pathName.components
 
         var parent: [String] = []
+        var missingParent = false
         for index in components.indices.dropLast() {
             let requested = components[index]
             guard let existing = try matchingName(requested, in: parent, anchor: anchor) else {
                 // No deeper component can exist until this directory is created.
                 parent.append(contentsOf: components[index..<(components.count - 1)])
+                missingParent = true
                 break
             }
             let candidate = (parent + [existing]).joined(separator: "/")
@@ -401,11 +415,10 @@ public struct Vault: Sendable {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
             parent.append(existing)
-            components[index] = existing
         }
 
         let requestedFileName = Self.noteFileName(pathName.leafName)
-        let existingFileName = try matchingName(requestedFileName, in: parent, anchor: anchor)
+        let existingFileName = missingParent ? nil : try matchingName(requestedFileName, in: parent, anchor: anchor)
         let leafFileName = existingFileName ?? requestedFileName
         let canonicalRelativePath = (parent + [leafFileName]).joined(separator: "/")
         let candidateURL = append(relativePath: canonicalRelativePath, to: root)
@@ -484,7 +497,8 @@ public struct Vault: Sendable {
         let names: [String]
         do {
             names = try NoteFile.listManagedDirectoryNames(in: anchor, relativePath: parentPath)
-        } catch let error as POSIXError where error.code == .ENOENT {
+        } catch let error as POSIXError where error.code == .ENOENT && parent.isEmpty && !anchor.hasOpenedRoot {
+            // A new vault may not have been created yet.
             return nil
         }
         let matches = names.filter { $0.caseInsensitiveCompare(requested) == .orderedSame }
