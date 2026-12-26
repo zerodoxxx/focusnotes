@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-26 (previous commit: `c01bd59`)
+Last Updated: 2026-12-27 (previous commit: `2b6b48b`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -89,6 +89,12 @@ looks up headings in the vault root and under `Sessions/`, while session lookup
 reads only session headings. These routes still validate the external-note
 registry. A default capture can be prepared for recovery while the vault is
 unavailable. Saving it still requires a valid, writable destination.
+
+A capture or standalone quick note named `science/math` appends to an existing
+`Science/Math.md`. If an existing folder cannot be read, preparation stops
+before recording a destination with unverified casing. Retry when access
+returns. A session named `science/math` resolves separately under `Sessions/`
+and resumes `Sessions/Science/Math.md` if it exists.
 
 ### Quick-note paths
 

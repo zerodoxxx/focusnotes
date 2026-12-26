@@ -136,8 +136,10 @@ Quick-note titles can include folder paths. `science/math/trigonometry` saves as
 `science/math/trigonometry.md` under the notes folder, creating missing folders.
 Prefix the path with `/` to resolve it from your home folder: `/Desktop/science/math/trigonometry`
 saves to `~/Desktop/science/math/trigonometry.md`. If the target note already exists,
-Focusnotes appends to it. Folder and filename matching ignores case. External note paths
-used this way are tracked for search and file updates; Focusnotes does not scan your home folder.
+Focusnotes appends to it. Folder and filename matching ignores case, so `science/math`
+reuses `Science/Math.md`. If Focusnotes cannot read the folder to check the spelling,
+retry the save when access returns. Focusnotes tracks these external note paths for
+search and file updates without scanning your home folder.
 Names resolve to their exact path: `foo` means the vault-root `foo.md`, even when
 `archive/foo.md` exists. To create a separate numbered note in the same folder, choose
 **Save as New Note** in Actions (⌥⌘↩ on macOS, Ctrl+Alt+Enter on Windows). The editor
