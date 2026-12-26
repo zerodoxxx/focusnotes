@@ -157,7 +157,12 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var shutdownFinished = false
     private var shutdownDeadline: ContinuousClock.Instant?
     private var shutdownTask: Task<Bool, Never>?
-    private var startupReplayTask: Task<Int, Never>?
+    private enum PendingRecovery {
+        case none, startupJournal, sessionIdentity
+    }
+    private var pendingRecovery: PendingRecovery = .none
+    private var startupRecoveryArmed = false
+    private var recoveryTask: Task<Int, Error>?
     private var startupIndexTask: Task<Void, Never>?
     private(set) var acquisitionInProgress = false
     private var actionTail: Task<Void, Never>?
@@ -206,14 +211,12 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @discardableResult
     func start() async -> Int {
         let pipeline = pipeline
-        let replay = Task.detached(priority: .userInitiated) { [weak self] in
-            await pipeline.replayUnsaved { [weak self] saved, pinFailed in
-                self?.showNoteSaveFeedback(saved, pinFailed: pinFailed)
-            }
+        if !startupRecoveryArmed {
+            startupRecoveryArmed = true
+            if let recoveryTask { _ = try? await recoveryTask.value }
+            pendingRecovery = .startupJournal
         }
-        startupReplayTask = replay
-        let restored = await replay.value
-        startupReplayTask = nil
+        let restored = (try? await recoverIfNeeded()) ?? 0
         activeSession = await pipeline.currentSession()
         guard !isTerminating else { return restored }
         if presentsUI {
@@ -257,6 +260,39 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if !presentsUI { await indexing.value }
         logger.notice("Ready: vault=\(pipeline.vault.root.path, privacy: .private) session=\(self.activeSession?.name ?? "none", privacy: .private)")
         return restored
+    }
+
+    /// Share pending recovery among callers; never replay live capture journal entries.
+    private func recoverIfNeeded() async throws -> Int {
+        if let recoveryTask { return try await recoveryTask.value }
+        let recovery = pendingRecovery
+        guard recovery != .none else { return 0 }
+        let pipeline = pipeline
+        let task = Task { [self] in
+            defer { recoveryTask = nil }
+            let restored: Int
+            switch recovery {
+            case .startupJournal:
+                restored = try await pipeline.replayJournal { [weak self] saved, pinFailed in
+                    self?.showNoteSaveFeedback(saved, pinFailed: pinFailed)
+                }
+            case .sessionIdentity:
+                try await pipeline.recoverSessionIdentity()
+                restored = 0
+            case .none:
+                return 0
+            }
+            pendingRecovery = .none
+            return restored
+        }
+        recoveryTask = task
+        return try await task.value
+    }
+
+    private func prepareForWrites() async throws {
+        try Task.checkCancellation()
+        _ = try await recoverIfNeeded()
+        try Task.checkCancellation()
     }
 
     private func registerHotkeys(showFailures: Bool = true) {
@@ -373,6 +409,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @discardableResult
     func startFolderSession(name: String, in folder: NoteFolder) async throws -> Session {
         guard !NoteTitle.cleanTitle(name).isEmpty else { throw NotePathNameError.emptyPath }
+        try await prepareForWrites()
         let session = try await pipeline.startSession(name: name, in: folder)
         return try await activateSession(session)
     }
@@ -471,8 +508,27 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         acquisitionOutsideSession = outsideSession
         acquisitionGeneration += 1
         let generation = acquisitionGeneration
+        let recoveryWasPending = pendingRecovery != .none
         acquisitionTask = Task { [self] in
-            let result = await operation()
+            var mayAcquire = true
+            if recoveryWasPending || pendingRecovery != .none {
+                do { try await prepareForWrites() }
+                catch {
+                    mayAcquire = false
+                    if !isTerminating, !Task.isCancelled {
+                        let warning = Toast(style: .warning, title: "No capture was made",
+                                            subtitle: "Check access to your notes and try again.")
+                        onToast?(warning)
+                        presentToast(warning)
+                    }
+                }
+                if acquisitionGeneration != generation || isTerminating || Task.isCancelled {
+                    mayAcquire = false
+                }
+            }
+            let result: PendingCapture?
+            if mayAcquire { result = await operation() }
+            else { result = nil }
             guard acquisitionGeneration == generation, !shutdownFinished else { return }
             acquisitionFallback = nil
             acquisitionInProgress = false
@@ -552,12 +608,12 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
         let acquisition = acquisitionTask
         let actions = actionTail
-        let startup = startupReplayTask
+        let recovery = recoveryTask
         let thoughtSaves = Array(pendingThoughtSaves.values)
         semanticModels?.cancelDownload()
         let drain = Task { [self] in
             await pipeline.semantic.stop()
-            _ = await startup?.value
+            _ = try? await recovery?.value
             await acquisition?.value
             await captures.waitForProcessing()
             await actions?.value
@@ -773,22 +829,26 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @discardableResult
     func startSession(name: String) async throws -> Session {
+        try await prepareForWrites()
         let session = try await pipeline.startSession(name: name)
         return try await activateSession(session)
     }
 
     private func resumeSession(_ candidate: SessionCandidate) async throws -> Session {
+        try await prepareForWrites()
         let session = try await pipeline.resumeSession(candidate)
         return try await activateSession(session)
     }
 
     @discardableResult
     func renameSession(_ candidate: SessionCandidate, to name: String) async throws -> Session {
+        try await prepareForWrites()
         let knownJobs = await captures.knownJobs()
         let outcome = try await pipeline.renameSession(candidate, to: name, followingCaptures: knownJobs)
         activeSession = outcome.session
         refreshStatus()
         if outcome.identityUpdatePending {
+            pendingRecovery = .sessionIdentity
             showToast(Toast(style: .warning, title: "Session renamed · \(outcome.session.name)",
                             subtitle: "State updates will be retried before the next save."))
         } else {
@@ -879,6 +939,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @discardableResult
     func endSession(_ session: Session) async throws -> Int? {
+        try await prepareForWrites()
         try await pipeline.endSession()
         activeSession = nil
         refreshStatus()
@@ -905,8 +966,10 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             guard await controller.captures.settleEarlierCaptures(beforeWaiting: { await controller.closePanels() }) else { return }
             guard !controller.isTerminating else { return }
             let pipeline = controller.pipeline
-            do { try await pipeline.recoverSessionIdentity() }
-            catch { controller.report(error, title: "Couldn't restore session state"); return }
+            do {
+                try await controller.prepareForWrites()
+                try await pipeline.recoverSessionIdentity()
+            } catch { controller.report(error, title: "Couldn't restore session state"); return }
             guard await controller.waitForAcquisition() else { return }
             let restored: NoteDraftSnapshot
             do { restored = try pipeline.drafts.loadSnapshot() }
@@ -1086,6 +1149,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @discardableResult
     func addNote(_ rawText: String, destination: Destination? = nil, pinOnSave: Bool = false, newNote: Bool = false, outsideSession: Bool = false, folder: NoteFolder? = nil) async throws -> SavedCapture? {
         try pipeline.drafts.store(rawText, pinOnSave: pinOnSave, folder: folder)
+        try await prepareForWrites()
         let text = CaptureFormat.noteBody(rawText)
         return try await captures.addNote(rawText, destination: destination, pinOnSave: pinOnSave, newNote: newNote,
                                           outsideSession: outsideSession, folder: folder) { [weak self] saved, pinFailed, created, outsideSessionName in
@@ -1097,6 +1161,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         enqueueAfterPanelsClose { controller in
             let destination: Destination
             do {
+                try await controller.prepareForWrites()
                 try await controller.pipeline.recoverSessionIdentity()
                 destination = try await controller.pipeline.defaultDestination()
             } catch {
@@ -1117,6 +1182,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// The hotkey's submit path is also callable by the permission-free self-test.
     @discardableResult
     func addSubheading(_ text: String, destination: Destination? = nil) async throws -> SavedCapture? {
+        try await prepareForWrites()
         guard let saved = try await captures.addSubheading(text, destination: destination) else { return nil }
         showToast(Toast(style: .success, title: "Subheading added", subtitle: CaptureFormat.cleanSubheading(text)))
         return saved
