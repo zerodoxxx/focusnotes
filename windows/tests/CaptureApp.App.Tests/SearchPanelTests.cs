@@ -125,6 +125,58 @@ public sealed class SearchPanelTests
     }
 
     [Fact]
+    public void DoubleClickRequiresTheSameHitAcrossRefinement()
+    {
+        OnSta(() =>
+        {
+            using var view = new SearchPanelView();
+            SearchRow[] rows = [new("a", "A"), new("b", "B")];
+            view.Update([new("Results", rows)], 0);
+            int? activated = null;
+            view.Primary += index => activated = index;
+            Button FirstRow() => Descendants(view).OfType<Button>().First();
+            void Click() => FirstRow().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            void DoubleClick() => FirstRow().RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+            {
+                RoutedEvent = Control.MouseDoubleClickEvent
+            });
+            Click();
+            view.Update([new("Results", [rows[1], rows[0]])], 1, refinement: true, navigated: true);
+            DoubleClick();
+            Assert.Null(activated);
+            Click();
+            DoubleClick();
+            Assert.Equal(0, activated);
+        });
+    }
+
+    [Fact]
+    public void RefinementKeepsTheScrolledRowAtTheSameOffset()
+    {
+        OnSta(() =>
+        {
+            using var view = new SearchPanelView();
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
+            });
+            var rows = Enumerable.Range(0, 20).Select(i => new SearchRow(i.ToString(), $"Row {i}")).ToArray();
+            view.Update([new("Results", rows)], 0);
+            view.Measure(view.SurfaceSize);
+            view.Arrange(new Rect(view.SurfaceSize));
+            view.UpdateLayout();
+            var scroll = Assert.Single(Descendants(view).OfType<ScrollViewer>());
+            scroll.ScrollToVerticalOffset(3 * Tokens.ResultHeight + 7);
+            view.UpdateLayout();
+            var offset = scroll.VerticalOffset;
+            Assert.True(offset > 0);
+            view.Update([new("Results", [new("new", "New"), .. rows])], 0, refinement: true, navigated: false);
+            view.UpdateLayout();
+            Assert.Equal(offset + Tokens.ResultHeight, scroll.VerticalOffset);
+        });
+    }
+
+    [Fact]
     public void ReplacingResultsReloadsThumbnailsAndCancelsStaleRequests()
     {
         OnSta(() =>

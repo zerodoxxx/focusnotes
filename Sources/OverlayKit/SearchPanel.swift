@@ -73,6 +73,7 @@ final class SearchPanelView: OverlaySurface {
     private var errorMessage: String?
     private var renderGeneration = 0
     private var selection: Int?
+    private var firstClickID: String?
     private var listHeight: CGFloat = 0
     var onSelect: ((Int) -> Void)?
     var onPrimary: ((Int) -> Void)?
@@ -109,15 +110,37 @@ final class SearchPanelView: OverlaySurface {
         renderedSections = []
         rowModels = []
     }
-    func update(sections: [SearchSection], selection: Int?, query: String) {
+    private struct ScrollAnchor {
+        let index: Int?
+        let offset: CGFloat
+    }
+    private func scrollAnchor(in updated: [SearchRow], navigated: Bool) -> ScrollAnchor? {
+        let viewport = scroll.documentVisibleRect
+        guard viewport.minY > 0 else { return nil }
+        // Prefer a visible user selection, then the first visible hit that survives the cap.
+        var anchor = ScrollAnchor(index: nil, offset: viewport.minY)
+        for (index, row) in rowViews.enumerated() where row.frame.intersects(viewport) {
+            guard let next = updated.firstIndex(where: { $0.id == rowModels[index].id }) else { continue }
+            let preferred = navigated && index == selection
+            if anchor.index == nil || preferred {
+                anchor = ScrollAnchor(index: next, offset: viewport.minY - row.frame.minY)
+            }
+            if preferred || !navigated { break }
+        }
+        return anchor
+    }
+    func update(sections: [SearchSection], selection: Int?, query: String, refining: Bool = false, navigated: Bool = false) {
+        let updated = sections.flatMap(\.rows)
+        let anchor = refining ? scrollAnchor(in: updated, navigated: navigated) : nil
+        if !refining { firstClickID = nil }
         thumbnailTasks.forEach { $0.cancel() }; thumbnailTasks = []
         thumbnails = [:]
         renderGeneration += 1
         renderedSections = sections.filter { !$0.rows.isEmpty }
         errorMessage = sections.compactMap(\.errorMessage).first
-        rowModels = renderedSections.flatMap(\.rows)
+        rowModels = updated
         self.selection = selection
-        rebuildRows(query: query)
+        rebuildRows(query: query, anchor: anchor)
         let token = renderGeneration
         for (index, row) in rowModels.enumerated() where row.kind == .image {
             guard let loader = row.thumbnailLoader else { continue }
@@ -146,7 +169,7 @@ final class SearchPanelView: OverlaySurface {
         if selection != previous { updateRow(selection) }
         updateSelectionPresentation()
     }
-    private func updateSelectionPresentation() {
+    private func updateSelectionPresentation(anchor: ScrollAnchor? = nil) {
         let selectedRow = selection.flatMap { rowModels.indices.contains($0) ? rowModels[$0] : nil }
         let hidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
         if thoughtHint.isHidden != hidden {
@@ -154,7 +177,15 @@ final class SearchPanelView: OverlaySurface {
             needsLayout = true
         }
         layoutSubtreeIfNeeded()
-        if let selection, rowViews.indices.contains(selection) { document.scrollToVisible(rowViews[selection].frame) }
+        if let anchor {
+            let top = anchor.index.map { rowViews[$0].frame.minY } ?? 0
+            let clip = scroll.contentView
+            let target = NSRect(x: 0, y: top + anchor.offset, width: clip.bounds.width, height: clip.bounds.height)
+            clip.scroll(to: clip.constrainBoundsRect(target).origin)
+            scroll.reflectScrolledClipView(clip)
+        } else if let selection, rowViews.indices.contains(selection) {
+            document.scrollToVisible(rowViews[selection].frame)
+        }
     }
     private func attributes(for model: SearchRow, selected: Bool) -> (NSAttributedString, NSAttributedString) {
         (attributed(model.title, font: OverlayTheme.titleFont,
@@ -165,7 +196,7 @@ final class SearchPanelView: OverlaySurface {
                     matches: model.snippetMatches, matchFont: OverlayTheme.matchedSnippetFont,
                     matchColor: selected ? OverlayTheme.selectedSecondary : OverlayTheme.textColor))
     }
-    private func rebuildRows(query: String) {
+    private func rebuildRows(query: String, anchor: ScrollAnchor?) {
         entries.forEach { $0.view.removeFromSuperview() }
         entries = []; rowViews = []
         var index = 0
@@ -184,9 +215,17 @@ final class SearchPanelView: OverlaySurface {
                                         iconName: model.kind == .image ? nil : (model.kind == .note ? OverlayTheme.noteSymbol : OverlayTheme.textSymbol),
                                         selected: selected, kind: model.kind == .image ? .image : .note)
                 row.icon.image = model.kind == .image ? thumbnails[rowIndex] : row.icon.image
-                row.onClick = { [weak self] in
-                    self?.onSelect?(rowIndex)
-                    if NSApp.currentEvent?.clickCount == 2 { self?.onPrimary?(rowIndex) }
+                let id = model.id
+                row.onClick = { [weak self] count in
+                    guard let self else { return }
+                    if count == 2 {
+                        let sameHit = self.firstClickID == id
+                        self.firstClickID = nil
+                        if sameHit { self.onPrimary?(rowIndex) }
+                    } else {
+                        self.firstClickID = count == 1 ? id : nil
+                        self.onSelect?(rowIndex)
+                    }
                 }
                 document.addSubview(row)
                 entries.append((row, OverlayTheme.resultHeight))
@@ -207,7 +246,7 @@ final class SearchPanelView: OverlaySurface {
         message.isHidden = !rowModels.isEmpty
         scroll.isHidden = rowModels.isEmpty
         needsLayout = true
-        updateSelectionPresentation()
+        updateSelectionPresentation(anchor: anchor)
     }
     override func layout() {
         super.layout()
@@ -325,7 +364,7 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
     private func startSpinner(token: Int) {
         spinnerTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: OverlayTheme.loadingDelay) } catch { return }
-            guard let self, self.generation == token else { return }
+            guard !Task.isCancelled, let self, self.generation == token else { return }
             self.content?.setLoading(true)
         }
     }
@@ -343,7 +382,7 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
         spinnerTask?.cancel(); spinnerTask = nil
         content.setLoading(false)
         rows = updated
-        content.update(sections: sections, selection: selection, query: text)
+        content.update(sections: sections, selection: selection, query: text, refining: refining, navigated: userSelection != nil)
         panel?.resizeContent(to: content.desiredSize)
         return true
     }

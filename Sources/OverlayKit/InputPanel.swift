@@ -65,7 +65,7 @@ final class InputPanelView: OverlaySurface {
             let row = ChoiceRowView(
                 title: title, secondary: secondary,
                 meta: "", iconName: suggestion.symbolName, selected: selected, kind: .suggestion)
-            row.onClick = { [weak self] in self?.onSelect?(index) }
+            row.onClick = { [weak self] _ in self?.onSelect?(index) }
             document.addSubview(row)
             return row
         }
