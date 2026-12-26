@@ -1,6 +1,27 @@
 import Core
+import EmbedKit
 import Foundation
 import OverlayKit
+
+/// Run without starting observation so a watcher event cannot mask a missing schedule.
+func checkThoughtEmbeddingWithoutWatcher(models: URL) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("thought-model-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = root.appendingPathComponent("State")
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"),
+                                                  stateDirectory: state, calendar: .current, modelsDirectory: models)
+    let body = "Notes from the team meeting"
+    let thought = "Token buckets allow bursts"
+    let saved = try await pipeline.selfCheck.service.saveText(body, source: CaptureSource(), noteTitle: nil)
+    try await pipeline.setThought(thought, forCapture: saved.captureID, inNoteAt: saved.destination.url)
+    await pipeline.semantic.waitForScheduledWorkForChecks()
+    let hits = await pipeline.semantic.search("throttling API traffic", timeout: .seconds(5))
+    await pipeline.semantic.stop()
+    let vectors = try VectorStore(url: state.appendingPathComponent("vectors.sqlite"))
+    guard let hit = hits.text.first, hit.captureID == saved.captureID, hit.body == body, hit.snippet == thought,
+          try vectors.fingerprints()[hit.embeddingKey] == EmbeddingFingerprint.document(thought + "\n\n" + body, title: hit.title)
+    else { throw SelfTestFailure("A saved thought did not reach semantic search with the watcher stopped") }
+}
 
 @MainActor
 func checkThoughtComposer() async throws {

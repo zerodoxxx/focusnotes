@@ -187,6 +187,7 @@ extension AppController {
             await pipeline.semantic.flush()
             guard try !vectors.keys().contains("Deleted.md#loose-0") else { throw SelfTestFailure("Stale vector was retained") }
             semanticStatus = "passed (no keyword overlap; best match found)"
+            try await checkThoughtEmbeddingWithoutWatcher(models: pipeline.semantic.modelsDirectory)
         }
 
         // Verify accepted termination drains a still-pending default commit only

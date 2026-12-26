@@ -315,7 +315,54 @@ func checkThoughtSearch() async throws {
     let hits = try await index.search("thoughtonlyneedle")
     try require(hits.count == 1 && hits[0].notePath == "Thought.md",
                 "a word found only in a capture's thought must match that capture")
-    print("PASS thought search finds thought-only word")
+    let blocks = try await index.embeddableBlocks()
+    guard let textBlock = blocks.first(where: { $0.key == hits[0].embeddingKey }) else {
+        throw CheckFailure.failed("thought match missing from semantic inputs")
+    }
+    try require(textBlock.body == "thoughtonlyneedle\n\nbodyonlyneedle" && textBlock.ocrText.isEmpty,
+                "semantic text must prioritize the thought without adding OCR")
+    let semanticHit = try await index.hits(forEmbeddingKeys: [textBlock.key])[textBlock.key]
+    try require(semanticHit?.body == "bodyonlyneedle" && semanticHit?.snippet.contains("thoughtonlyneedle") == true,
+                "semantic result must preserve copied body and show thought")
+    let imageID = UUID()
+    let image = Capture(id: imageID, createdAt: date, content: .image(assetPath: "assets/image.png"), source: CaptureSource())
+    let writer = NoteWriter(vault: vault, calendar: calendar)
+    try await writer.setThought("updatedtextthought", forCapture: id, inNoteAt: vault.root.appendingPathComponent("Thought.md"), at: date)
+    try await index.reindex(note: vault.root.appendingPathComponent("Thought.md"))
+    let changedText = try await index.embeddableBlocks().first { $0.key == textBlock.key }
+    try require(changedText?.body.hasPrefix("updatedtextthought") == true && changedText?.body.contains("thoughtonlyneedle") == false,
+                "editing a thought must update the text vector input")
+    try await writer.setThought(nil, forCapture: id, inNoteAt: vault.root.appendingPathComponent("Thought.md"), at: date)
+    try await index.reindex(note: vault.root.appendingPathComponent("Thought.md"))
+    let removedText = try await index.embeddableBlocks().first { $0.key == textBlock.key }
+    try require(removedText?.body == "bodyonlyneedle", "removing a thought must restore the text vector input")
+    let imageURL = vault.root.appendingPathComponent("Image.md")
+    try await writer.append(image, to: imageURL, title: "Image")
+    try await writer.setThought("imagethoughtneedle", forCapture: imageID, inNoteAt: imageURL, at: date)
+    try await index.reindex(note: imageURL)
+    guard let imageBlock = try await index.embeddableBlocks().first(where: { $0.key.contains(imageID.uuidString.lowercased()) }) else {
+        throw CheckFailure.failed("image thought missing from semantic inputs")
+    }
+    try require(imageBlock.ocrText == "imagethoughtneedle" && imageBlock.body.contains("![]("),
+                "image thought must be embedded without altering the image body")
+    let imageHit = try await index.hits(forEmbeddingKeys: [imageBlock.key])[imageBlock.key]
+    try require(imageHit?.snippet.contains("imagethoughtneedle") == true && imageHit?.body.contains("![](") == true,
+                "image semantic hit must preserve body and show thought")
+    let imageBytes = Data([1, 2, 3])
+    try imageBytes.write(to: vault.assetsURL.appendingPathComponent("image.png"))
+    try await index.setImageText(assetPath: "assets/image.png", text: "ocrneedle", fingerprint: SearchIndex.imageFingerprint(imageBytes))
+    let withOCR = try await index.embeddableBlocks().first { $0.key == imageBlock.key }
+    try require(withOCR?.ocrText == "imagethoughtneedle\n\nocrneedle", "image semantic text must retain thought and OCR")
+    try await writer.setThought("updatedthoughtneedle", forCapture: imageID, inNoteAt: imageURL, at: date)
+    try await index.reindex(note: imageURL)
+    let updated = try await index.embeddableBlocks().first { $0.key == imageBlock.key }
+    try require(updated?.ocrText.contains("updatedthoughtneedle") == true && updated?.ocrText.contains("imagethoughtneedle") == false,
+                "editing image thought must update semantic text")
+    try await writer.setThought(nil, forCapture: imageID, inNoteAt: imageURL, at: date)
+    try await index.reindex(note: imageURL)
+    let removed = try await index.embeddableBlocks().first { $0.key == imageBlock.key }
+    try require(removed?.ocrText == "ocrneedle", "removing thought must retain OCR")
+    print("PASS thought search finds thought-only word and refreshes text and image inputs")
 }
 
 func checkThoughtFileMetadata() async throws {

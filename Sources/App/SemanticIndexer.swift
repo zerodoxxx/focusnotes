@@ -179,6 +179,12 @@ actor SemanticIndexer {
         job = nil
     }
 
+    /// Unlike flush(), this cannot trigger a job the save forgot to schedule.
+    func waitForScheduledWorkForChecks() async {
+        await debounce?.value
+        while let active = job { await active.value }
+    }
+
     /// Used by the permission-free self-test; production never waits for backfill.
     func flush() async {
         debounce?.cancel(); debounce = nil

@@ -383,8 +383,10 @@ struct CapturePipeline: Sendable {
         try await recoverPendingRename(allowFileRename: false)
         let destination = await noteURL(forCapture: id, fallback: url) ?? url
         try await writer.setThought(text, forCapture: id, inNoteAt: destination, at: Date())
-        do { try await index.reindex(note: destination) }
-        catch {
+        do {
+            try await index.reindex(note: destination)
+            await semantic.schedule()
+        } catch {
             logger.error("Thought saved; index update failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")
         }
     }
