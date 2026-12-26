@@ -83,7 +83,7 @@ dotnet build -c Release --no-restore -warnaserror
 dotnet test -c Release --no-build
 ```
 
-`CaptureApp.Conformance.Tests` validates every scenario with System.Text.Json and executes each non-search scenario as a separate xUnit theory case. `IAreaExecutor`, keyed by `Area`, returns the complete file tree and ordered operation results for exact comparison. These executions explicitly turn `VaultNamingRules.WindowsRules` off on every operating system to compare against Mac truth. The `searchindex` executor is intentionally absent; only those theory rows are skipped with reason `step 3b`.
+`CaptureApp.Conformance.Tests` validates every scenario with System.Text.Json and executes each scenario as a separate xUnit theory case. `IAreaExecutor`, keyed by `Area`, returns the complete file tree and ordered operation results for exact comparison. The registered executors include `searchindex`. These executions explicitly turn `VaultNamingRules.WindowsRules` off on every operating system to compare against Mac truth. Scenarios are skipped only when their platform metadata specifies an exclusion.
 
 A scenario whose seeded file paths cannot exist on Windows may add top-level metadata:
 
