@@ -37,16 +37,7 @@ public sealed class TypedNoteSaveTests
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
         var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-        const string draft = "# Automatic\n\ncleanupneedle";
-        var picked = new Destination(Path.Combine(pipeline.Vault.Root, "Picked.md"), "Picked", NoteKind.Note);
-        var job = pipeline.PrepareNote(draft, new(), picked);
-        // The writer can append, but completing the save cannot read the draft.
-        Directory.CreateDirectory(pipeline.Drafts.Url);
-        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => pipeline.Unsaved.Commit(job.Prepared.Capture.Id,
-            Task.FromResult(job), prepared => pipeline.Commit(prepared)));
-        var original = File.ReadAllText(picked.Url);
-        Assert.Contains("cleanupneedle", original, StringComparison.Ordinal);
-        Directory.Delete(pipeline.Drafts.Url);
+        var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
 
         File.Move(picked.Url, picked.Url + ".bak");
         Directory.CreateDirectory(picked.Url);
@@ -63,6 +54,73 @@ public sealed class TypedNoteSaveTests
         Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Automatic.md")));
         Assert.Empty(pipeline.Journal.RecordPaths());
         Assert.Empty(pipeline.Drafts.Load());
+    }
+
+    [Fact]
+    public async Task CleanupAfterFolderChangeConsumesTheSubmittedDraft()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
+
+        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft, outsideSession: true, folder: new NoteFolder("Work")));
+        Assert.Equal(job.Prepared.Capture.Id, saved.CaptureId);
+        Assert.Equal(picked, saved.Destination);
+        Assert.Equal(original, File.ReadAllText(picked.Url));
+        Assert.Empty(pipeline.Drafts.Load());
+        Assert.Empty(pipeline.Journal.RecordPaths());
+    }
+
+    [Fact]
+    public async Task FreshNoteAfterAnotherSaveDoesNotRetryAnOlderCleanup()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
+        var other = new Destination(Path.Combine(pipeline.Vault.Root, "Other.md"), "Other", NoteKind.Note);
+        Assert.NotNull(await coordinator.AddNoteAsync("Unrelated"));
+
+        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft, other));
+        Assert.NotEqual(job.Prepared.Capture.Id, saved.CaptureId);
+        Assert.Equal(other, saved.Destination);
+        Assert.True(await coordinator.BeginTermination());
+        Assert.Equal(original, File.ReadAllText(picked.Url));
+        Assert.Contains("cleanupneedle", File.ReadAllText(other.Url), StringComparison.Ordinal);
+        Assert.Empty(pipeline.Drafts.Load());
+        Assert.Empty(pipeline.Journal.RecordPaths());
+    }
+
+    [Fact]
+    public async Task QuitCleanupLeavesTheReplacementDraftAndItsPinAlone()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var (draft, picked, _, _) = await FailDraftCleanup(pipeline);
+        pipeline.Drafts.Store("");
+        pipeline.Drafts.Store(draft, pinOnSave: true);
+
+        Assert.True(await coordinator.BeginTermination());
+        Assert.Equal(new NoteDraftSnapshot(draft, true), pipeline.Drafts.LoadSnapshot());
+        Assert.False(pipeline.Pins.IsPinned(pipeline.Vault.NoteId(picked.Url)));
+        Assert.Empty(pipeline.Journal.RecordPaths());
+    }
+
+    private static async Task<(string Draft, Destination Picked, CaptureJob Job, string Original)> FailDraftCleanup(CapturePipeline pipeline)
+    {
+        const string draft = "# Automatic\n\ncleanupneedle";
+        var picked = new Destination(Path.Combine(pipeline.Vault.Root, "Picked.md"), "Picked", NoteKind.Note);
+        var job = pipeline.PrepareNote(draft, new(), picked);
+        // The writer can append, but completing the save cannot read the draft.
+        Directory.CreateDirectory(pipeline.Drafts.Url);
+        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => pipeline.Unsaved.Commit(job.Prepared.Capture.Id,
+            Task.FromResult(job), prepared => pipeline.Commit(prepared)));
+        var original = File.ReadAllText(picked.Url);
+        Assert.Contains("cleanupneedle", original, StringComparison.Ordinal);
+        Directory.Delete(pipeline.Drafts.Url);
+        return (draft, picked, job, original);
     }
 
     [Fact]

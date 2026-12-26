@@ -12,7 +12,7 @@ public sealed record CaptureJob(PreparedCapture Prepared, byte[]? Png = null, st
 internal sealed class NoteSubmission(Destination? destination)
 {
     internal Destination? Destination { get; } = destination;
-    internal bool WasWritten { get; set; }
+    internal Guid? WrittenDraftId { get; set; }
 }
 
 /// Durable append intent. Records are written before a capture reaches the vault.

@@ -10,6 +10,9 @@ func checkCaptureCommitQueue() async throws {
     try await checkFailedChoiceHoldsCapture()
     try await checkClearedBrowseDestinationOnRetry()
     try await checkCleanupRetryKeepsWrittenNote()
+    try await checkCleanupRetryAfterFolderChange()
+    try await checkFreshNoteAfterFailedCleanup()
+    try await checkQuitCleanupLeavesFreshDraft()
     try await checkRetypedSubheadingSavesOnce()
     try await checkQuitDrainSavesHeldCapture()
 }
@@ -53,22 +56,29 @@ private func checkClearedBrowseDestinationOnRetry() async throws {
 }
 
 @MainActor
+private func failDraftCleanup(_ queue: CaptureCommitQueue, pipeline: CapturePipeline) async throws
+    -> (Destination, String, Data, URL, UUID) {
+    let picked = Destination(url: pipeline.vault.root.appendingPathComponent("Picked.md"), title: "Picked", kind: .note)
+    let draft = "# Automatic\n\ncleanupneedle"
+    // The writer can append, but completing the save cannot read the draft.
+    try FileManager.default.createDirectory(at: pipeline.drafts.url, withIntermediateDirectories: true)
+    try await expectRejection(CocoaError.self, "Queue: draft cleanup unexpectedly succeeded") {
+        _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
+                                    outsideSession: false, folder: nil) { _, _, _, _ in }
+    }
+    let original = try Data(contentsOf: picked.url)
+    guard let record = try await pipeline.selfCheck.journal.recordURLs().first,
+          let job = try? await pipeline.selfCheck.journal.load(record: record) else {
+        throw SelfTestFailure("Queue: cleanup failure lost the written note's identity")
+    }
+    try FileManager.default.removeItem(at: pipeline.drafts.url)
+    return (picked, draft, original, record, job.prepared.capture.id)
+}
+
+@MainActor
 private func checkCleanupRetryKeepsWrittenNote() async throws {
     try await withQueue("queue-cleanup-retry") { queue, _, pipeline, _ in
-        let picked = Destination(url: pipeline.vault.root.appendingPathComponent("Picked.md"), title: "Picked", kind: .note)
-        let draft = "# Automatic\n\ncleanupneedle"
-        // The writer can append, but completing the save cannot read the draft.
-        try FileManager.default.createDirectory(at: pipeline.drafts.url, withIntermediateDirectories: true)
-        try await expectRejection(CocoaError.self, "Queue: draft cleanup unexpectedly succeeded") {
-            _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
-                                        outsideSession: false, folder: nil) { _, _, _, _ in }
-        }
-        let original = try Data(contentsOf: picked.url)
-        guard let record = try await pipeline.selfCheck.journal.recordURLs().first,
-              let job = try? await pipeline.selfCheck.journal.load(record: record) else {
-            throw SelfTestFailure("Queue: cleanup failure lost the written note's identity")
-        }
-        try FileManager.default.removeItem(at: pipeline.drafts.url)
+        let (picked, draft, original, record, id) = try await failDraftCleanup(queue, pipeline: pipeline)
         try pipeline.drafts.store(draft)
         let blocked = picked.url.appendingPathExtension("link")
         try FileManager.default.linkItem(at: picked.url, to: blocked)
@@ -82,11 +92,64 @@ private func checkCleanupRetryKeepsWrittenNote() async throws {
         try FileManager.default.removeItem(at: blocked)
         let saved = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
                                             outsideSession: false, folder: nil) { _, _, _, _ in }
-        guard saved?.captureID == job.prepared.capture.id, saved?.destination == picked,
+        guard saved?.captureID == id, saved?.destination == picked,
               try Data(contentsOf: picked.url) == original,
               !FileManager.default.fileExists(atPath: pipeline.vault.root.appendingPathComponent("Automatic.md").path),
               try await pipeline.selfCheck.journal.recordURLs().isEmpty, try pipeline.drafts.loadSnapshot().text.isEmpty else {
             throw SelfTestFailure("Queue: retrying cleanup wrote a second note")
+        }
+    }
+}
+
+@MainActor
+private func checkCleanupRetryAfterFolderChange() async throws {
+    try await withQueue("queue-cleanup-folder") { queue, _, pipeline, _ in
+        let (picked, draft, original, _, id) = try await failDraftCleanup(queue, pipeline: pipeline)
+        let folder = try NoteFolder(rawValue: "Work")
+        try pipeline.drafts.store(draft, folder: folder)
+        let saved = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
+                                            outsideSession: true, folder: folder) { _, _, _, _ in }
+        guard saved?.captureID == id, saved?.destination == picked,
+              try Data(contentsOf: picked.url) == original, try pipeline.drafts.loadSnapshot().text.isEmpty,
+              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+            throw SelfTestFailure("Queue: folder retry did not consume the submitted draft at the original capture")
+        }
+    }
+}
+
+@MainActor
+private func checkFreshNoteAfterFailedCleanup() async throws {
+    try await withQueue("queue-cleanup-fresh") { queue, _, pipeline, _ in
+        let (picked, draft, original, _, id) = try await failDraftCleanup(queue, pipeline: pipeline)
+        let other = Destination(url: pipeline.vault.root.appendingPathComponent("Other.md"), title: "Other", kind: .note)
+        try pipeline.drafts.store("Unrelated")
+        _ = try await queue.addNote("Unrelated", destination: nil, pinOnSave: false, newNote: false,
+                                    outsideSession: false, folder: nil) { _, _, _, _ in }
+        try pipeline.drafts.store(draft)
+        let saved = try await queue.addNote(draft, destination: other, pinOnSave: false, newNote: false,
+                                            outsideSession: false, folder: nil) { _, _, _, _ in }
+        queue.beginQuit()
+        await queue.drainForQuit()
+        guard saved?.captureID != id, saved?.destination == other, try Data(contentsOf: picked.url) == original,
+              try String(contentsOf: other.url, encoding: .utf8).contains("cleanupneedle"),
+              try pipeline.drafts.loadSnapshot().text.isEmpty, try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+            throw SelfTestFailure("Queue: an old cleanup claimed a fresh note with identical text")
+        }
+    }
+}
+
+@MainActor
+private func checkQuitCleanupLeavesFreshDraft() async throws {
+    try await withQueue("queue-cleanup-discard") { queue, _, pipeline, _ in
+        let (picked, draft, _, _, _) = try await failDraftCleanup(queue, pipeline: pipeline)
+        try pipeline.drafts.store("")
+        try pipeline.drafts.store(draft, pinOnSave: true)
+        queue.beginQuit()
+        await queue.drainForQuit()
+        let restored = try pipeline.drafts.loadSnapshot()
+        guard restored.text == draft, restored.pinOnSave, !pipeline.pins.isPinned(picked.url.lastPathComponent),
+              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+            throw SelfTestFailure("Queue: quit cleanup consumed the replacement draft or its pin")
         }
     }
 }

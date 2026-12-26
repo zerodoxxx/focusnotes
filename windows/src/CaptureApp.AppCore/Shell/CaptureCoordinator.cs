@@ -526,16 +526,19 @@ public sealed class CaptureCoordinator
         if (string.IsNullOrWhiteSpace(text)) { return null; }
         await SettleCapturesAsync().ConfigureAwait(false);
 
-        // A failed note with the same body is retried under its id; the same body with other options supersedes it.
-        bool SameText(CaptureJob job) => job.NoteDraft is { } draft
-            ? CaptureFormat.NoteBody(draft) == text
-            : job.Prepared.Capture.Content == CaptureContent.Note(text);
-        bool CanRetry(CaptureJob job) => job.Submission?.WasWritten == true ||
+        var draftId = Pipeline.Drafts.CurrentDraftId;
+        // An older write still needs its own journal cleanup during the quit drain.
+        bool SameDraft(CaptureJob job) => (job.Submission?.WrittenDraftId is not { } writtenId || writtenId == draftId) &&
+            (job.NoteDraft is { } draft ? CaptureFormat.NoteBody(draft) == text : job.Prepared.Capture.Content == CaptureContent.Note(text));
+        bool CanRetry(CaptureJob job) => job.Submission?.WrittenDraftId is not null ||
             (job.NoteOutsideSession == outsideSession && job.NoteFolder == folder &&
              job.Submission?.Destination == destination && (!newNote || job.Prepared.CreatesNote == true));
-        var job = await Pipeline.Unsaved.FindRetryAsync(kept => SameText(kept) && CanRetry(kept), kept => SameText(kept) && !CanRetry(kept)).ConfigureAwait(false)
-            ?? await Task.Run(() => Pipeline.PrepareNote(text, new CaptureSource(), destination, rawText, newNote: newNote, outsideSession: outsideSession, folder: folder)).ConfigureAwait(false);
-        return await Pipeline.Unsaved.Commit(job.Prepared.Capture.Id, Task.FromResult(job), prepared => CommitJob(prepared, pinOnSave, text, outsideSession)).ConfigureAwait(false);
+        var retry = await Pipeline.Unsaved.FindRetryAsync(kept => SameDraft(kept) && CanRetry(kept), kept => SameDraft(kept) && !CanRetry(kept)).ConfigureAwait(false);
+        var job = retry is not null ? retry with { NoteFolder = folder }
+            : await Task.Run(() => Pipeline.PrepareNote(text, new CaptureSource(), destination, rawText, newNote: newNote, outsideSession: outsideSession, folder: folder)).ConfigureAwait(false);
+        var saved = await Pipeline.Unsaved.Commit(job.Prepared.Capture.Id, Task.FromResult(job), prepared => CommitJob(prepared, pinOnSave, text, outsideSession)).ConfigureAwait(false);
+        Pipeline.Drafts.FinishDraft(draftId);
+        return saved;
     }
 
     public async Task<SavedCapture?> AddSubheadingAsync(string rawText, Destination? destination = null)
