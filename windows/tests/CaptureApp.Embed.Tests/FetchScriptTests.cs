@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CaptureApp.ModelInstall;
 using Xunit;
 
 namespace CaptureApp.Embed.Tests;
@@ -47,14 +48,17 @@ public sealed class FetchScriptTests
     public async Task MissingOrCorruptArtifactFailsWhenDownloadFails(bool corrupt)
     {
         using var fixture = new FetchFixture();
-        File.WriteAllText(fixture.Manifest, fixture.Header + fixture.Rows());
-        Directory.CreateDirectory(fixture.Destination);
-        for (var i = 1; i < 10; i++)
-            File.WriteAllText(Path.Combine(fixture.Destination, $"model{i}.bin"), "fixture");
+        fixture.UseCurrentManifest();
+        var firstPath = ModelManifest.Current.ModelFiles[0].Path;
+        var target = Path.Combine(fixture.Destination, firstPath.Replace('/', Path.DirectorySeparatorChar));
         if (corrupt)
-            File.WriteAllText(Path.Combine(fixture.Destination, "model0.bin"), "incorrect");
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, "incorrect");
+        }
         var (exitCode, output) = await fixture.Run();
         Assert.True(exitCode != 0, output);
+        Assert.Contains($"Downloading {firstPath}", output);
         Assert.Contains("Unexpected download", output);
         Assert.DoesNotContain("All semantic model files are present and verified", output);
     }
@@ -100,6 +104,13 @@ public sealed class FetchScriptTests
 
         public string Rows(int count = 10) =>
             string.Join("\n", Enumerable.Range(0, count).Select(i => $"Artifact(\"model{i}.bin\", \"{Hash}\", 7),"));
+
+        public void UseCurrentManifest()
+        {
+            var windows = Path.Combine(Repo.Root(), "windows", "src");
+            File.Copy(Path.Combine(windows, "CaptureApp.ModelInstall", "ModelManifest.cs"), Manifest);
+            File.Copy(Path.Combine(windows, "CaptureApp.Embed", "GemmaModelConfig.cs"), Config, overwrite: true);
+        }
 
         public async Task<(int ExitCode, string Output)> Run()
         {
