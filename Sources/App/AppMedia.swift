@@ -19,8 +19,7 @@ enum AppMedia {
 
     @concurrent
     static func imageRepresentations(pngData: Data) async throws -> (png: Data, tiff: Data) {
-        let png = pngData
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+        guard let source = CGImageSourceCreateWithData(pngData as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CocoaError(.fileReadCorruptFile) }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, UTType.tiff.identifier as CFString, 1, nil) else {
@@ -28,7 +27,7 @@ enum AppMedia {
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
-        return (png, output as Data)
+        return (pngData, output as Data)
     }
 
     @concurrent

@@ -45,6 +45,12 @@ private func field(in panel: OverlayPanel) throws -> NSTextField {
 }
 
 @MainActor
+private func choiceRows() throws -> [NSView] {
+    guard let content = try currentPanel().contentView else { throw GalleryError("Panel content was not found") }
+    return descendants(content).filter { $0.accessibilityLabel() == "System Design" || $0.accessibilityLabel() == "Rate limiting" }
+}
+
+@MainActor
 func settle() async throws {
     if let tick = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) { NSApp.postEvent(tick, atStart: false) }
@@ -84,7 +90,13 @@ func runBehaviorChecks() async throws {
     try require(submitted == ["Custom heading"] && canceled == 0, "Initial no-selection Enter or trimming failed")
     try require(closedView == nil && closedPanel == nil, "Closed input retained its panel/view hierarchy")
     presentInput()
-    try key(125); try key(125); try key(36)
+    let inputRows = try choiceRows()
+    try require(inputRows.count == 2, "Input suggestion rows missing")
+    try key(125)
+    let movedInputRows = try choiceRows()
+    try require(movedInputRows.count == 2 && zip(inputRows, movedInputRows).allSatisfy { $0 === $1 }, "Input selection rebuilt rows")
+    try require(movedInputRows[0].accessibilityValue() as? String == "Selected" && movedInputRows[1].accessibilityValue() as? String == "", "Input selection accessibility state")
+    try key(125); try key(36)
     try await settle()
     try require(submitted.last == "Rate limiting", "Arrow selection did not submit selected title")
     presentInput("")
@@ -213,7 +225,8 @@ func runBehaviorChecks() async throws {
                                 reveal: { performed.append("reveal:\($0.id)") }, onClose: { closed += 1 })
     func presentSearch() {
         search.present(query: { _ in [SearchSection(title: "Recent", rows: [
-            SearchRow(id: "first", title: "System Design"), SearchRow(id: "second", title: "Rate limiting")
+            SearchRow(id: "first", title: "System Design"),
+            SearchRow(id: "second", title: "Rate limiting", kind: .image, thumbnailLoader: { NSImage(size: NSSize(width: 8, height: 8)) })
         ])] }, actions: actions)
     }
     presentSearch()
@@ -222,7 +235,17 @@ func runBehaviorChecks() async throws {
     try await settle()
     try require(performed == ["primary:first"] && closed == 1, "Default search selection/primary")
     presentSearch(); try await settle()
-    try key(125); try key(36, modifiers: .command)
+    let searchRows = try choiceRows()
+    try require(searchRows.count == 2, "Search rows missing")
+    guard let symbol = descendants(searchRows[0]).compactMap({ $0 as? NSImageView }).first,
+          let thumbnail = descendants(searchRows[1]).compactMap({ $0 as? NSImageView }).first,
+          let image = thumbnail.image else { throw GalleryError("Search row icons missing") }
+    try key(125)
+    let movedSearchRows = try choiceRows()
+    try require(movedSearchRows.count == 2 && zip(searchRows, movedSearchRows).allSatisfy { $0 === $1 }, "Search selection rebuilt rows")
+    try require(movedSearchRows[0].accessibilityValue() as? String == "" && movedSearchRows[1].accessibilityValue() as? String == "Selected", "Search selection accessibility state")
+    try require(symbol.contentTintColor == OverlayTheme.secondaryColor && thumbnail.contentTintColor == OverlayTheme.selectedText && thumbnail.image === image, "Search selection lost icon tint or thumbnail")
+    try key(36, modifiers: .command)
     try await settle()
     try require(performed.last == "open:second", "Command Enter action")
     presentSearch(); try await settle()

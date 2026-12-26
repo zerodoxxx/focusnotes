@@ -2,7 +2,6 @@ import AppKit
 
 @MainActor
 private final class BrowseRowView: NoteCardRowView {
-    let item: BrowseItem
     let icon: NSImageView
     let title: NSTextField
     let detail: NSTextField
@@ -11,7 +10,6 @@ private final class BrowseRowView: NoteCardRowView {
     var onClick: (() -> Void)?
 
     init(item: BrowseItem) {
-        self.item = item
         icon = symbol(item.symbolName, color: OverlayTheme.secondaryColor)
         title = label(item.title, font: OverlayTheme.browseTitleFont, color: OverlayTheme.textColor)
         detail = label(item.detail, font: OverlayTheme.metaFont, color: OverlayTheme.secondaryColor)

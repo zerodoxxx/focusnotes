@@ -350,8 +350,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                                 _ = controller.captures.commitPending()
                                 await controller.captures.waitForCommits()
                                 do {
-                                    if let selected = suggestions.first(where: { Self.slashPath($0.path) == name }),
-                                       Self.sessionPath(selected.path, isIn: folder) {
+                                    if let selected = suggestions.first(where: { Self.slashPath($0.path) == name }) {
                                         _ = try await controller.resumeSession(SessionCandidate(name: selected.title,
                                             notePath: selected.path, modifiedAt: selected.modified))
                                     } else {
