@@ -145,9 +145,15 @@ public enum MarkdownStyler {
                 .paragraphStyle: paragraph]
     }
 
+    private static func safeEditRange(_ edit: NSRange, in source: NSString) -> NSRange {
+        // NSIntersectionRange loses the location of an empty range at EOF.
+        if edit.length == 0 { return NSRange(location: min(max(0, edit.location), source.length), length: 0) }
+        return NSIntersectionRange(edit, NSRange(location: 0, length: source.length))
+    }
+
     /// The paragraph containing `edit`, clamped to `source`.
     @_spi(Checks) public static func paragraphRange(around edit: NSRange, in source: NSString) -> NSRange {
-        let safe = NSIntersectionRange(edit, NSRange(location: 0, length: source.length))
+        let safe = safeEditRange(edit, in: source)
         let probe = min(safe.location, max(0, source.length - 1))
         return source.paragraphRange(for: NSRange(location: probe, length: min(max(1, safe.length), source.length - probe)))
     }
@@ -163,7 +169,7 @@ public enum MarkdownStyler {
         let source = text as NSString
         let scan: ScanResult
         if let editedRange {
-            let safeEdit = NSIntersectionRange(editedRange, NSRange(location: 0, length: source.length))
+            let safeEdit = safeEditRange(editedRange, in: source)
             let paragraph = paragraphRange(around: editedRange, in: source)
             let start = paragraph.location
             let incomingFence = start > 0
