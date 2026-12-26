@@ -7,24 +7,37 @@ $windowsDirectory = Split-Path -Parent $scriptDirectory
 $manifestPath = Join-Path $windowsDirectory 'src/CaptureApp.ModelInstall/ModelManifest.cs'
 $configPath = Join-Path $windowsDirectory 'src/CaptureApp.Embed/GemmaModelConfig.cs'
 if (-not $Destination) { $Destination = Join-Path $windowsDirectory '.semantic-models' }
-New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-$Destination = (Resolve-Path -LiteralPath $Destination).Path
 
 function Get-Sha256([string] $Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
 $source = Get-Content -Raw -Path $manifestPath
-$repo = [regex]::Match($source, 'const string Repo = "([^"]+)"').Groups[1].Value
+$repo = [regex]::Match($source, '(?m)^\s*(?:private\s+)?const string Repo = "([^"]+)";').Groups[1].Value
 # Revision lives in GemmaModelConfig.cs; ModelManifest.cs references it.
-$revision = [regex]::Match((Get-Content -Raw -Path $configPath), 'const string Revision = "([^"]+)"').Groups[1].Value
+$revision = [regex]::Match((Get-Content -Raw -Path $configPath), '(?m)^\s*(?:(?:public|private|internal)\s+)?const string Revision = "([^"]+)";').Groups[1].Value
 if (-not $repo -or -not $revision) { throw "Could not read model repo/revision from $manifestPath and $configPath" }
 $baseUrl = "https://huggingface.co/$repo/resolve/$revision"
 
-foreach ($match in [regex]::Matches($source, 'Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\)')) {
-    $path = $match.Groups[1].Value
-    $expectedSha = $match.Groups[2].Value
-    $expectedBytes = [long]$match.Groups[3].Value
+$rows = @($source -split "\r?\n" | Where-Object { $_ -cmatch '^\s*Artifact\s*\(' })
+if ($rows.Count -ne 10) { throw "Expected 10 valid model artifacts" }
+$artifacts = foreach ($row in $rows) {
+    $match = [regex]::Match($row, '^\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*$')
+    if (-not $match.Success) { throw "Invalid model artifact entry" }
+    $size = [long]$match.Groups[3].Value
+    if ($size -le 0) { throw "Model artifact sizes must be positive" }
+    [pscustomobject]@{ Path = $match.Groups[1].Value; Sha = $match.Groups[2].Value; Size = $size }
+}
+if (@($artifacts.Path | Select-Object -Unique).Count -ne $artifacts.Count) {
+    throw "Model artifact paths must be unique"
+}
+
+New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+$Destination = (Resolve-Path -LiteralPath $Destination).Path
+foreach ($artifact in $artifacts) {
+    $path = $artifact.Path
+    $expectedSha = $artifact.Sha
+    $expectedBytes = $artifact.Size
     $target = Join-Path $Destination $path
 
     if (Test-Path -LiteralPath $target -PathType Leaf) {
