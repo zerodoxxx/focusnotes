@@ -70,8 +70,10 @@ public sealed class CaptureService(Vault vault, SessionStore sessions, NoteWrite
     {
         lock (gate)
         {
-            var notes = LoadNotesForRouting(vault.ExternalRegistrySnapshot, vault.ListNotes);
-            return new(capture, Router.Destination(noteTitle, sessions.Current(), notes, vault));
+            var snapshot = vault.ExternalRegistrySnapshot();
+            IReadOnlyList<NoteRef> Headings() => LoadNotesForRouting(() => snapshot,
+                registry => vault.ListNotes(Vault.ListingScope.CaptureTitles, registry));
+            return new(capture, Router.Destination(noteTitle, sessions.Current(), vault, Headings));
         }
     }
 
@@ -269,7 +271,8 @@ public sealed class CaptureService(Vault vault, SessionStore sessions, NoteWrite
     private Destination Route(string? title)
     {
         vault.Prepare();
-        return Router.Destination(title, sessions.Current(), vault.ListNotes(), vault);
+        var snapshot = vault.ExternalRegistrySnapshot();
+        return Router.Destination(title, sessions.Current(), vault, () => vault.ListNotes(Vault.ListingScope.CaptureTitles, snapshot));
     }
 
     private void Register(Destination destination)

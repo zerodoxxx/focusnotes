@@ -46,6 +46,19 @@ func checkCaptureService() async throws {
                 "preparing a capture for an unavailable vault must not create the missing root")
     try checkCaptureRoutingUnavailableVaultCases(base: base)
 
+    // A transient obstruction prevents enumeration. The destination can still be journaled.
+    try checkWrite("obstruction", to: unavailableRoot)
+    let automatic = try await unavailableService.resolve(queuedCapture, intent: CaptureIntent(), calendar: calendar)
+    try require(automatic.destination.url == unavailableVault.inboxURL, "default routing must not need a vault listing")
+    do {
+        _ = try await unavailableService.save(automatic)
+        throw CheckFailure.failed("saving must still validate the vault root")
+    } catch is POSIXError {}
+    try FileManager.default.removeItem(at: unavailableRoot)
+    _ = try await unavailableService.save(automatic)
+    let recovered = try checkRead(unavailableVault.inboxURL)
+    try require(recovered.contains(checkCaptureMarker(queuedCapture.id)), "the same prepared capture must save after recovery")
+
     // No active session: text goes to Inbox.md.
     let inboxSave = try await service.saveText("Hello inbox", source: CaptureSource(appName: "Safari"), noteTitle: nil)
     try require(inboxSave.captureID == captureID, "saveText should return the capture id")

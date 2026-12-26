@@ -45,6 +45,16 @@ public enum Router {
         notes: [NoteRef],
         vault: Vault
     ) throws -> Destination {
+        try destination(noteTitle: noteTitle, activeSession: activeSession, vault: vault) { notes }
+    }
+
+    /// Only bare titles need a catalog of existing headings.
+    static func destination(
+        noteTitle: String?,
+        activeSession: Session?,
+        vault: Vault,
+        loadNotes: () throws -> [NoteRef]
+    ) throws -> Destination {
         let cleaned = NoteTitle.cleanTitle(noteTitle ?? "")
         if !cleaned.isEmpty {
             let pathName = try NoteTitle.resolvedPathName(for: noteTitle ?? "")
@@ -55,6 +65,7 @@ public enum Router {
                 return Destination(url: location.url, title: NoteTitle.cleanTitle(leafTitle), kind: .note)
             }
 
+            let notes = try loadNotes()
             let key = NoteTitle.matchKey(cleaned)
             let vaultRoot = vault.root.standardizedFileURL.path
             let rootNotes = notes.filter {

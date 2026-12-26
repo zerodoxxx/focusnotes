@@ -8,6 +8,19 @@ namespace CaptureApp.Core.Tests;
 public sealed class CaptureServiceTests
 {
     [Fact]
+    public void DefaultCaptureCanBePreparedWithoutListingAnUnavailableVault()
+    {
+        using var e = new CheckVault();
+        File.WriteAllText(e.Vault.Root, "obstruction");
+        var prepared = e.Service.Resolve(CheckVault.Capture(), new(), CheckVault.Zone);
+        Assert.Equal(e.Vault.InboxUrl, prepared.Destination.Url);
+        Assert.ThrowsAny<IOException>(() => e.Service.Save(prepared));
+        File.Delete(e.Vault.Root);
+        e.Service.Save(prepared);
+        Assert.Contains(CheckVault.Marker(prepared.Capture.Id), CheckVault.Read(e.Vault.InboxUrl), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DirectSaveRoutingTextImagesAndFixedDestinationReplay()
     {
         using var e = new CheckVault();
@@ -70,6 +83,7 @@ public sealed class CaptureServiceTests
         Assert.False(Directory.Exists(e.Vault.Root));
         using var external = new CheckVault(registry: true);
         external.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}x");
+        Assert.Throws<ExternalNoteRegistryException>(() => external.Service.Prepare(capture));
         var scanned = false;
         var error = Assert.Throws<ExternalNoteRegistryException>(() => CaptureService.LoadNotesForRouting(external.Vault.ExternalRegistrySnapshot, _ =>
         {

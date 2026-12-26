@@ -14,6 +14,10 @@ public static class Router
     /// 2. Otherwise the active session's note.
     /// 3. Otherwise Inbox.md.
     public static Destination Destination(string? noteTitle, Session? activeSession, IReadOnlyList<NoteRef> notes, Vault vault)
+        => Destination(noteTitle, activeSession, vault, () => notes);
+
+    // Only bare titles need a catalog of existing headings.
+    internal static Destination Destination(string? noteTitle, Session? activeSession, Vault vault, Func<IReadOnlyList<NoteRef>> loadNotes)
     {
         var cleaned = NoteTitle.CleanTitle(noteTitle ?? "");
         if (cleaned.Length > 0)
@@ -26,6 +30,7 @@ public static class Router
                 return new(location.Url, NoteTitle.LastSegmentTitle(text), NoteKind.Note);
             }
 
+            var notes = loadNotes();
             var key = NoteTitle.MatchKey(cleaned);
             if (Unique(notes.Where(n => n.Kind == NoteKind.Note && NoteTitle.MatchKey(n.Title) == key && IsRootNote(n, vault)), NoteKind.Note) is { } rootNote)
             {

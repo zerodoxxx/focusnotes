@@ -155,7 +155,7 @@ public sealed class SessionStore
         }
     }
 
-    private IReadOnlyList<NoteRef> Existing() => vault.ListNotes().Where(n => n.Kind == NoteKind.Session).ToArray();
+    private IReadOnlyList<NoteRef> Existing() => vault.ListNotes(Vault.ListingScope.Sessions, vault.ExternalRegistrySnapshot());
     private Session StartFlat(string title, IReadOnlyList<NoteRef>? existingSessions = null, string directory = Vault.SessionsDirectoryName)
     {
         if (title.Length == 0) throw new NotePathNameException(NotePathNameError.EmptyPath);
