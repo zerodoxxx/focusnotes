@@ -810,10 +810,30 @@ private func checkSessionRenameIdentity() async throws {
                 throw SelfTestFailure("Expected journal record read to fail")
             } catch let error as CocoaError where error.code == .fileReadNoPermission {}
         })
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path)
     guard faultOutcome.identityUpdatePending, try await reopened.selfCheck.renames.pending() != nil else {
         throw SelfTestFailure("Journal read failure cleared the pending session rename")
     }
+    // The record can remain unreadable across launches. Keep the intent and redirect,
+    // and prevent other writes until a later recovery succeeds.
+    let blockedReopened = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    let blockedRedirect = try await blockedReopened.selfCheck.journal.redirected(faultJob)
+    guard try await blockedReopened.selfCheck.renames.pending() != nil,
+          blockedRedirect.prepared.destination.url == vaultRoot.appendingPathComponent(faultOutcome.session.notePath),
+          await blockedReopened.replayUnsaved() == 0 else {
+        throw SelfTestFailure("Unreadable journal record did not leave rename recovery pending at startup")
+    }
+    let later = PendingCapture(trigger: .selection, content: .text("blocked while rename pending"),
+                               source: capture.source, subtitle: "check")
+    do {
+        _ = try await blockedReopened.prepare(later)
+        throw SelfTestFailure("Capture preparation bypassed the pending rename")
+    } catch let error as CaptureJournal.RelocationReadError {
+        guard (error.underlying as NSError).code == CocoaError.fileReadNoPermission.rawValue else { throw error }
+    }
+    guard try await blockedReopened.selfCheck.renames.pending() != nil else {
+        throw SelfTestFailure("Capture preparation bypassed the pending rename")
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path)
     let faultReopened = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
     let faultReplayed = await faultReopened.replayUnsaved()
     let faultContents = try String(contentsOf: vaultRoot.appendingPathComponent(faultOutcome.session.notePath), encoding: .utf8)
