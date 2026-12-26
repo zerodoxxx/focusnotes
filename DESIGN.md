@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-12-27 (previous commit: `e688235`)
+Last Updated: 2026-12-27 (previous commit: `bec02e4`)
 
 ## Product surfaces
 
@@ -48,7 +48,7 @@ The editor saves with ⌘Return, toggles Actions with ⌘K, and maps ⌘P to Bro
 
 The note begins at 400 points wide and can grow to 600 points based on content or footer width; its text viewport has a two-line minimum and a cap derived from the lower of 60% of the visible screen height or 680 points, less the top and bottom bands. ([Sources/OverlayKit/Theme.swift](Sources/OverlayKit/Theme.swift#L69-L71), [Sources/OverlayKit/Theme.swift](Sources/OverlayKit/Theme.swift#L98-L102), [Sources/OverlayKit/NoteEditorPanel.swift](Sources/OverlayKit/NoteEditorPanel.swift#L898-L921)) Longer text scrolls, and width only grows while the panel remains open. ([Sources/OverlayKit/NoteEditorPanel.swift](Sources/OverlayKit/NoteEditorPanel.swift#L898-L917)) The editor can be dragged from its top or bottom band and remembers its position as fractions of the visible screen; it remains open when it resigns key or the active Space changes. The thought editor is also sticky, while other interactive panels dismiss when they resign key. ([Sources/OverlayKit/NoteEditorPanel.swift](Sources/OverlayKit/NoteEditorPanel.swift#L587-L593), [Sources/OverlayKit/NoteEditorPanel.swift](Sources/OverlayKit/NoteEditorPanel.swift#L1030-L1032), [Sources/OverlayKit/OverlayPanel.swift](Sources/OverlayKit/OverlayPanel.swift#L12-L18), [Sources/OverlayKit/OverlayPanel.swift](Sources/OverlayKit/OverlayPanel.swift#L41-L68), [Sources/OverlayKit/OverlayPanel.swift](Sources/OverlayKit/OverlayPanel.swift#L161-L185), [Sources/OverlayKit/OverlayPanel.swift](Sources/OverlayKit/OverlayPanel.swift#L230-L238), [Sources/OverlayKit/OverlayPanel.swift](Sources/OverlayKit/OverlayPanel.swift#L255-L271))
 
-When a quick note fails before the Markdown write succeeds, retrying the same text with the same choice keeps its capture ID. Clearing a Browse selection returns the retry to automatic routing on both platforms. If the write already succeeded and only draft or journal cleanup failed, the retry verifies the original capture at its saved destination before clearing recovery state. Restart recovery continues to use the journaled destination. ([macOS](Sources/App/CaptureCommitQueue.swift), [Windows](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs))
+When a quick note fails before the Markdown write succeeds, retrying the same text with the same choice keeps its capture ID. Clearing a Browse selection returns the retry to automatic routing on both platforms. If the write succeeded and only draft or journal cleanup failed, retrying that draft verifies the original capture at its saved destination. Reopening the draft through a different folder shortcut changes which folder’s draft is cleared on retry. Discarding the draft or successfully saving another note ends the cleanup retry for that draft. A fresh note with the same text follows its own destination, and quit cleanup leaves its draft and pin setting alone. Restart recovery continues to use the journaled destination. ([macOS](Sources/App/CaptureCommitQueue.swift), [Windows](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs))
 
 ### Actions and Browse cards
 
