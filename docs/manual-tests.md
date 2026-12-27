@@ -1,6 +1,6 @@
 # CaptureKit manual checks
 
-Last Updated: 2026-12-28 (previous commit: `0837388`)
+Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
 
 The macOS app wires CaptureKit into its Carbon hotkey handlers. Run these checks
 from a signed development build. The handlers capture
@@ -602,6 +602,14 @@ language not covered, any exception to the focus, OCR and resource gates, and th
     click the missing PDF while the capture toast is visible. Use the capture shortcut again to
     choose a different destination. Confirm the capture lands there and the warning waits until
     the capture is released.
+11. Start a thought from the capture toast in a session and press Escape. Reopen it in review,
+    change the draft and press Escape again. Open the same capture from search with Shift+Enter.
+    Save the latest text. Reopen it in review and confirm the older draft never returns.
+12. Remove only the excerpt from a capture with a source link and a thought in Markdown. Refresh
+    review. Check that the link, thought, source grouping and any PDF page number remain visible.
+13. On Windows, open a source or thought in a slow-loading session and start Capture Area while
+    the file is loading. Confirm the selector keeps focus until completion or cancellation. The
+    action should resume only if still current and leave the capture's destination choice available.
 
 ## Personal thoughts on captures
 

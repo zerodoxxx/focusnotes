@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-12-28 (previous commit: `b9d057a`)
+Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
 
 ## Product surfaces
 
@@ -34,9 +34,9 @@ Starting a session with a bare name resumes its only matching note at the existi
 
 **By source** starts with the earliest source and groups its captures under one heading. The header repeats that source when its heading scrolls out of sight. **By time** repeats the heading for every entry in chronological order. Switching views or refreshing preserves a visible capture and its offset where space permits. A visible search match stays in view. After the reader scrolls away, the highlight remains on the match and the viewport follows the reader. ⌥↑/⌥↓ on macOS and Alt+↑/Alt+↓ on Windows move between captures.
 
-Each entry shows the time, excerpt or image, saved thought and available source. A readable section anchor becomes the web link label. Text fragments use **Open passage** when no readable section is available. Local PDF links display the saved page and request it from supported readers. Missing images have a placeholder. **Add a thought** and **Edit thought** open the existing editor above review. Saving updates the displayed session. Escape in the editor keeps its draft for that file and capture. Escape in review closes the panel.
+Each entry shows the time, excerpt or image, saved thought and available source. A readable section anchor becomes the web link label. Text fragments use **Open passage** when no readable section is available. Local PDF links display the saved page and request it from supported readers. Missing images have a placeholder. **Add a thought** and **Edit thought** open the existing editor above review. Saving updates the displayed session. Escape in the editor keeps one draft for that file and capture. Search and review both reopen that draft, including text started from the capture toast. Escape in review closes the panel.
 
-Review stays visible when the reader switches apps. A normal selection or area capture hides the panel temporarily and restores it without taking focus. A saved capture in the displayed file shows **New captures available**. Other edits can show **Session changed**. The reader can use the refresh action or press ⌘R or Ctrl+R in review to load the latest snapshot. ([macOS](Sources/OverlayKit/SessionReviewPanel.swift), [Windows](windows/src/CaptureApp.Overlay/SessionReviewView.cs))
+Review stays visible when the reader switches apps. A normal selection or area capture hides the panel temporarily and restores it without taking focus. On Windows, a pending source or thought action waits for capture to finish and verifies the selected entry again. A saved capture in the displayed file shows **New captures available**. Other edits can show **Session changed**. The reader can use the refresh action or press ⌘R or Ctrl+R in review to load the latest snapshot. ([macOS](Sources/OverlayKit/SessionReviewPanel.swift), [Windows](windows/src/CaptureApp.Overlay/SessionReviewView.cs))
 
 ### Quick note
 

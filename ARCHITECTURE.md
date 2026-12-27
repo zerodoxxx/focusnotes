@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-28 (previous commit: `b9d057a`)
+Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
 
 ## Runtime and package boundaries
 
@@ -102,7 +102,7 @@ The panels track a visible capture UUID and its position in the viewport separat
 
 Successful captures notify the review of the destination file. Existing vault watchers also trigger a comparison with the displayed session for matching note changes or a full sync. Readers choose when to apply changes. An event during a snapshot read causes a second comparison after display. A closed or replaced review ignores late callbacks. A failed refresh keeps the last readable snapshot. ([Mac controller](Sources/App/AppController.swift), [Mac monitor](Sources/App/VaultMonitor.swift), [Windows controller](windows/src/CaptureApp.App/AppController.Review.cs))
 
-Review editors reread the selected session. Each composer keys review drafts, saved text, destinations and pending saves by the relative path and capture UUID. Search and toast edits keep their index-following identity. A review save targets the chosen file regardless of which copy is indexed and refreshes the open review on success. ([Swift composer](Sources/App/ThoughtComposer.swift), [Windows composer](windows/src/CaptureApp.AppCore/ThoughtComposer.cs))
+Review, Search and the capture toast share a draft for each session path and capture UUID. Search uses the path of the note it actually read. The Windows composer queues writes in submission order for that same pair. Review writes to the selected file even when a copy is indexed elsewhere. Search and toast saves follow the index. On Windows, a review action that overlaps capture acquisition waits for it to finish, checks that the request is still current and rereads the session before opening a source or editor. ([Swift composer](Sources/App/ThoughtComposer.swift), [Windows composer](windows/src/CaptureApp.AppCore/ThoughtComposer.cs))
 
 Source actions reread the capture and compare its destination with the displayed link before launching it. A readable web anchor supplies the action label, excluding text directives. Local PDFs retain their page number. The Mac sends a page link directly to Skim when it is the selected reader. Windows queries the PDF association and supplies page arguments only to recognized readers. Other associations use the standard document open action. ([Mac source opening](Sources/App/ReviewSource.swift), [Windows PDF opening](windows/src/CaptureApp.App/ReviewPdf.cs))
 

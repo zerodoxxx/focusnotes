@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-28 (previous commit: `0837388`)
+Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -207,8 +207,9 @@ from oldest to newest. Switching views keeps your place in the same Markdown fil
 match stays highlighted even when you scroll on to other entries.
 
 The review stays open while you work in another app. A normal capture temporarily hides it.
-On macOS it returns behind any open thought editor. On Windows a missing or changed source
-warning waits while you choose where to save a pending capture.
+On macOS it returns behind any open thought editor. On Windows, if a capture starts while
+review is loading a source or thought, the action waits until capture finishes and checks the
+entry again. A missing or changed source warning waits while you choose where to save a pending capture.
 After a new capture saves to this file, choose **New captures available** on Windows or **Refresh**
 beside that notice on macOS. **Session changed** indicates another edit. You can also refresh
 with the keyboard at any time. If the file is unavailable, the last readable review stays visible.
@@ -218,12 +219,14 @@ Web links show a readable section name when the saved URL supplies one. Otherwis
 FocusNotes requests that page in Skim on macOS or SumatraPDF, Acrobat, Acrobat Reader, Edge or
 Chrome on Windows when it recognizes the default reader. Other readers open the document normally.
 The saved page number remains visible for reference. If an editor changes the source link while
-review is open, check the updated destination before opening it again.
+review is open, check the updated destination before opening it again. If you remove an excerpt
+in Markdown, leave the source line in place to keep the link and any saved page number in review.
 
 An unlinked capture shows its window title, app or **Unknown source**. A missing screenshot keeps
 its thought and source visible. **Add a thought** and **Edit thought** save under the original
 capture and refresh the review. Escape in the editor keeps your draft until quit. Reopen the
-same capture in that session to resume it. A copied session has its own review drafts.
+same capture from search or review to resume it, even if you started from the capture toast.
+Each copy of a session file has its own drafts.
 
 ## Search index
 
