@@ -361,7 +361,7 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
     private var editedRange: NSRange?
     private var editedDelta = 0
     private var styling = false
-    private var restyleForAppearance = false
+    private var needsFullRestyle = false
     private var measurementTask: Task<Void, Never>?
     private var pendingMeasuredWidth: CGFloat = 0
     private var lastMeasuredAt = Date.distantPast
@@ -450,7 +450,10 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
         textView.string = text
         textView.delegate = self
         textView.textStorage?.delegate = self
-        textView.onUnmark = { [weak self] in self?.refreshText() }
+        textView.onUnmark = { [weak self] in
+            guard let self, self.editedRange != nil || self.needsFullRestyle else { return }
+            self.refreshText()
+        }
         textView.onPreviewChange = { [weak self] in
             guard let self, !self.styling else { return }
             self.measure()
@@ -780,12 +783,17 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
         guard !styling, let manager = textView.layoutManager as? MarkdownLayoutManager else { return }
         manager.synchronize(textView)
     }
-    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int) {
         if !styling, editedMask.contains(.editedCharacters) {
-            // The active AppKit SDK reports the affected character range in post-edit
-            // coordinates; changeInLength recovers the replaced pre-edit span.
-            editedRange = range
-            editedDelta = delta
+            // Capture post-edit character coordinates before AppKit expands the range for attribute fixes.
+            if let previous = editedRange, range.location == previous.location {
+                // Replacing the same marked span can retain affected characters after it.
+                editedRange = NSRange(location: range.location, length: max(range.length, previous.length + delta))
+            } else {
+                if editedRange != nil { needsFullRestyle = true }
+                editedRange = range
+            }
+            editedDelta += delta
             (textView.layoutManager as? MarkdownLayoutManager)?.textDidEdit(range: range, changeInLength: delta)
         }
     }
@@ -794,15 +802,14 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
         updateTitle()
         guard let storage = textView.textStorage else { return }
         let source = storage.string as NSString
-        if editedDelta != 0, let editedRange, source.length > 0 {
-            let changedLine = MarkdownStyler.paragraphRange(around: editedRange, in: source)
-            MarkdownStyler.rebaseElementRanges(in: storage, after: NSMaxRange(changedLine), by: editedDelta)
+        let localEdit = needsFullRestyle ? nil : editedRange
+        let changedParagraph = localEdit.map { MarkdownStyler.paragraphRange(around: $0, in: source) }
+        if editedDelta != 0, let changedParagraph, source.length > 0 {
+            MarkdownStyler.rebaseElementRanges(in: storage, after: NSMaxRange(changedParagraph), by: editedDelta)
             editedDelta = 0
         }
         guard !textView.hasMarkedText() else { return }
         let manager = textView.layoutManager as? MarkdownLayoutManager
-        let localEdit = !restyleForAppearance && source.length > OverlayTheme.editorRestyleLimit ? editedRange : nil
-        let changedParagraph = localEdit.map { MarkdownStyler.paragraphRange(around: $0, in: source) }
         let fullRestyle = changedParagraph == nil
         styling = true
         textView.undoManager?.disableUndoRegistration()
@@ -811,7 +818,7 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
         }
         manager?.finishRestyle(in: processed, for: textView)
         textView.undoManager?.enableUndoRegistration()
-        styling = false; editedRange = nil; editedDelta = 0; restyleForAppearance = false
+        styling = false; editedRange = nil; editedDelta = 0; needsFullRestyle = false
         textView.typingAttributes = typingAttributes
         if source.length > OverlayTheme.editorRestyleLimit {
             if let changedParagraph, !fullRestyle, currentWidth < OverlayTheme.quickMaxWidth {
@@ -865,7 +872,7 @@ final class NoteEditorView: FlippedView, NSTextViewDelegate, @MainActor NSTextSt
     }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        restyleForAppearance = true
+        needsFullRestyle = true
         refreshText() // Defer attributes until unmarkText if an IME is composing.
         textView.needsDisplay = true
     }

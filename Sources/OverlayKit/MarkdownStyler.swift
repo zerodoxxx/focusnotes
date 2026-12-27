@@ -145,9 +145,15 @@ public enum MarkdownStyler {
                 .paragraphStyle: paragraph]
     }
 
+    private static func safeEditRange(_ edit: NSRange, in source: NSString) -> NSRange {
+        // NSIntersectionRange loses the location of an empty range at EOF.
+        if edit.length == 0 { return NSRange(location: min(max(0, edit.location), source.length), length: 0) }
+        return NSIntersectionRange(edit, NSRange(location: 0, length: source.length))
+    }
+
     /// The paragraph containing `edit`, clamped to `source`.
     @_spi(Checks) public static func paragraphRange(around edit: NSRange, in source: NSString) -> NSRange {
-        let safe = NSIntersectionRange(edit, NSRange(location: 0, length: source.length))
+        let safe = safeEditRange(edit, in: source)
         let probe = min(safe.location, max(0, source.length - 1))
         return source.paragraphRange(for: NSRange(location: probe, length: min(max(1, safe.length), source.length - probe)))
     }
@@ -163,16 +169,18 @@ public enum MarkdownStyler {
         let source = text as NSString
         let scan: ScanResult
         if let editedRange {
-            let safeEdit = NSIntersectionRange(editedRange, NSRange(location: 0, length: source.length))
+            let safeEdit = safeEditRange(editedRange, in: source)
             let paragraph = paragraphRange(around: editedRange, in: source)
             let start = paragraph.location
             let incomingFence = start > 0
                 ? storage.attribute(fenceStateAfter, at: start - 1, effectiveRange: nil) as? FenceState ?? .outside
                 : .outside
-            let minimumEnd = max(NSMaxRange(paragraph), NSMaxRange(safeEdit))
+            let editEnd = NSMaxRange(safeEdit)
             scan = Self.scan(text, from: start, startingFence: incomingFence) { line, state in
-                guard NSMaxRange(line) >= minimumEnd, line.location < source.length,
-                      let previousState = storage.attribute(fenceStateAfter, at: line.location,
+                let lineEnd = NSMaxRange(line)
+                // Compare the old outgoing state on an untouched character, including a split line's suffix.
+                guard lineEnd >= NSMaxRange(paragraph), lineEnd > editEnd,
+                      let previousState = storage.attribute(fenceStateAfter, at: lineEnd - 1,
                                                             effectiveRange: nil) as? FenceState else { return false }
                 return state == previousState
             }
