@@ -1,6 +1,6 @@
 # CaptureKit manual checks
 
-Last Updated: 2026-12-27 (previous commit: `b2825b6`)
+Last Updated: 2026-12-28 (previous commit: `b9d057a`)
 
 The macOS app wires CaptureKit into its Carbon hotkey handlers. Run these checks
 from a signed development build. The handlers capture
@@ -572,15 +572,29 @@ language not covered, any exception to the focus, OCR and resource gates, and th
 
 1. Start a session. Capture two passages from one article with a PDF or image capture between them.
    Add a thought to the second passage and capture text from an app without a source link.
-2. Choose **Review Session…** and open the active session. Check that **By source** groups both
+2. Choose **Review Current Session**. Check that **By source** groups both
    passages together and that **By time** restores their sequence. Check the image, thought,
    source labels and unlinked capture. Verify that switching views leaves the Markdown unchanged.
-3. End the session and start one with the same name in another folder. Review the first by path.
-   Check that the next capture still goes to the second session.
-4. Search for the thought and press ⌘R or Ctrl+R. Check that the second passage is highlighted in
+3. Leave review open, switch to another app and capture an area. Confirm the review stays out of
+   the screenshot and reappears without taking focus. Wait for the save. Check that **New captures
+   available** appears without changing the entries. Refresh and confirm the new capture appears once.
+4. End the session. Check that **Review Current Session** disappears. Start one with the same name
+   in another folder. Open **Review Session…**, check recent-first order and active selection, then
+   review the first session by path. Check that the next capture still goes to the second session.
+5. Search for the thought and press ⌘R or Ctrl+R. Check that the second passage is highlighted in
    both views. Edit the thought and save. Confirm the review and the first session file reflect
    the change. Open the passage and check its link. For a local PDF, compare the displayed page
-   with the saved page and confirm the document opens.
+   with the saved page and confirm the document opens. Check the page jump with Skim on macOS or
+   SumatraPDF on Windows as the default reader, then check the document fallback with another reader.
+6. In a long session, scroll past the highlighted result and the source heading. Check the source
+   in the header. Switch views and use ⌥↑/⌥↓ or Alt+↑/Alt+↓ to move between entries. Edit the
+   Markdown externally, then press ⌘R or Ctrl+R. Confirm the same visible capture stays in view.
+   Change a source link externally and try to open it. Check that the new link needs another click.
+7. Copy a session file with a saved thought. Leave an unsaved draft on the original with Escape.
+   Confirm the copy opens with its own saved thought. Edit and save the copy, then reopen the
+   original and confirm its draft is intact.
+8. Scroll through a screenshot-heavy session on Windows. Confirm that offscreen previews reload
+   when revisited, memory use settles, and a missing image still leaves its thought readable.
 
 ## Personal thoughts on captures
 

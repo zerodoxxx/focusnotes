@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-27 (previous commit: `b2825b6`)
+Last Updated: 2026-12-28 (previous commit: `b9d057a`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -189,21 +189,39 @@ same file and clears the draft after saving, including when the title line was r
 
 ## Session review
 
-Choose **Review Session…** in the menu bar or Windows tray. Filter by title or folder, select the
-session by its path and press Return. The active session stays active even when you review a
-different one. You can also select a session capture in search and press **⌘R** on macOS or
-**Ctrl+R** on Windows. Review highlights the matching entry, including when the search matched
-your thought.
+Choose **Review Current Session** in the menu bar or Windows tray to open the active session
+directly. **Review Session…** lists all session files by most recent edit and preselects the active
+one. Filter by title or folder, select the path and press Return. Reviewing a different session
+leaves your capture destination unchanged.
 
-**By source** groups clips from the same page even if you switched to another document between
-captures. **By time** lists captures and typed notes from oldest to newest. Both views read the
-same Markdown file. Switching views leaves the file untouched.
+| Action | macOS | Windows |
+| --- | --- | --- |
+| Jump from a session search result to its capture | ⌘R | Ctrl+R |
+| Move to the previous or next capture in review | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
+| Refresh the open review | ⌘R | Ctrl+R |
+| Close review | Esc | Esc |
 
-Use **Open passage** or **Open source** to follow a saved web link. **Open PDF** opens the
-document in its reader. Use the displayed page number to find the passage. If a link is missing,
-review shows the available window title or app, or **Unknown source**. A missing image leaves its
-thought and source information visible. Use **Add a thought** or **Edit thought** to save a
-reflection under the original capture. Reopen the review to pick up external edits.
+**By source** brings clips from the same article or PDF together. When the group's heading
+scrolls out of view, the header shows the source. **By time** lists captures and typed notes
+from oldest to newest. Switching views keeps your place in the same Markdown file. A search
+match stays highlighted even when you scroll on to other entries.
+
+The review stays open while you work in another app. A normal capture temporarily hides it.
+After a new capture saves to this file, choose **New captures available** on Windows or **Refresh**
+beside that notice on macOS. **Session changed** indicates another edit. You can also refresh
+with the keyboard at any time. If the file is unavailable, the last readable review stays visible.
+
+Web links show a readable section name when the saved URL supplies one. Otherwise choose
+**Open passage** or **Open source**. **Open PDF** uses your default reader. With a saved page,
+FocusNotes requests that page in Skim on macOS or SumatraPDF, Acrobat, Acrobat Reader, Edge or
+Chrome on Windows when it recognizes the default reader. Other readers open the document normally.
+The saved page number remains visible for reference. If an editor changes the source link while
+review is open, check the updated destination before opening it again.
+
+An unlinked capture shows its window title, app or **Unknown source**. A missing screenshot keeps
+its thought and source visible. **Add a thought** and **Edit thought** save under the original
+capture and refresh the review. Escape in the editor keeps your draft until quit. Reopen the
+same capture in that session to resume it. A copied session has its own review drafts.
 
 ## Search index
 

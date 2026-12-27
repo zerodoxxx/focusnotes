@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-27 (previous commit: `b2825b6`)
+Last Updated: 2026-12-28 (previous commit: `b9d057a`)
 
 ## Runtime and package boundaries
 
@@ -94,11 +94,19 @@ Vault and external HOME reads and writes use their selected root's retained dire
 
 ## Session review
 
-The review picker lists existing notes under `Sessions/` and keeps the selected relative path. Search provides that path and a capture UUID from the displayed result. Review reads a managed snapshot of that file through the vault and parses it with the existing Markdown parser. It leaves session routing, Markdown order and the index schema unchanged. A missing target produces a warning. ([macOS model](Sources/Core/SessionReview.swift), [Windows model](windows/src/CaptureApp.AppCore/SessionReview.cs))
+The current-session command uses the active session path. The picker lists notes under `Sessions/` by descending modification time with the relative path as the tie-breaker. Search supplies the path and capture UUID of the displayed result. Review reads a managed snapshot through the vault and parses it with the existing Markdown parser. It leaves session routing, Markdown order and the index schema unchanged. A missing search target produces a warning. ([macOS model](Sources/Core/SessionReview.swift), [Windows model](windows/src/CaptureApp.AppCore/SessionReview.cs))
 
 The timeline sorts timestamped capture and typed-note blocks by capture time, preserving file order for ties. Grouping that timeline keeps the first occurrence of each source and the time order within each group. Web keys retain the path and query but omit the fragment. PDF keys use the document location independent of the page. Entries retain their own passage or page. A heading and app identify captures without a usable link, with a fallback for unknown sources.
 
-The panels load image previews from vault assets. Editing a thought rereads the selected session and uses the existing thought editor and writer. Review saves bind to the chosen file and capture UUID, so an indexed copy in another file cannot redirect the edit. A successful save refreshes an open review. ([Mac controller](Sources/App/AppController.swift), [Mac panel](Sources/OverlayKit/SessionReviewPanel.swift), [Windows controller](windows/src/CaptureApp.App/AppController.Review.cs), [Windows panel](windows/src/CaptureApp.Overlay/SessionReviewView.cs))
+The panels track a visible capture UUID and its position in the viewport separately from the search highlight. They load image previews from vault assets within one screen of the viewport and release previews outside that range. Preview dimensions are capped at 1,200 pixels on the longer side. Windows also limits concurrent decodes to two. ([Mac panel](Sources/OverlayKit/SessionReviewPanel.swift), [Windows panel](windows/src/CaptureApp.Overlay/SessionReviewView.cs))
+
+Successful captures notify the review of the destination file. Existing vault watchers also trigger a comparison with the displayed session for matching note changes or a full sync. Readers choose when to apply changes. An event during a snapshot read causes a second comparison after display. A closed or replaced review ignores late callbacks. A failed refresh keeps the last readable snapshot. ([Mac controller](Sources/App/AppController.swift), [Mac monitor](Sources/App/VaultMonitor.swift), [Windows controller](windows/src/CaptureApp.App/AppController.Review.cs))
+
+Review editors reread the selected session. Each composer keys review drafts, saved text, destinations and pending saves by the relative path and capture UUID. Search and toast edits keep their index-following identity. A review save targets the chosen file regardless of which copy is indexed and refreshes the open review on success. ([Swift composer](Sources/App/ThoughtComposer.swift), [Windows composer](windows/src/CaptureApp.AppCore/ThoughtComposer.cs))
+
+Source actions reread the capture and compare its destination with the displayed link before launching it. A readable web anchor supplies the action label, excluding text directives. Local PDFs retain their page number. The Mac sends a page link directly to Skim when it is the selected reader. Windows queries the PDF association and supplies page arguments only to recognized readers. Other associations use the standard document open action. ([Mac source opening](Sources/App/ReviewSource.swift), [Windows PDF opening](windows/src/CaptureApp.App/ReviewPdf.cs))
+
+The Swift Core checks and Windows AppCore tests read the same [sample session](conformance/session-review/session.md) and [expected review](conformance/session-review/expected.json). They compare capture identities, time order, groups, source labels, locations, thoughts and image paths. The sample Mac PDF has a distinct Windows availability label. These application-level fixtures live outside the generated Core scenarios.
 
 ## Keyword index and change monitoring
 
