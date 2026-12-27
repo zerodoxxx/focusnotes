@@ -210,7 +210,8 @@ jobs:
       run:
         working-directory: windows
     strategy:
-      fail-fast: true
+      # Keep independent results for every suite and architecture.
+      fail-fast: false
       matrix:
         runner: ${{ fromJSON(needs.select.outputs.windows-runners) }}
         # Separate desktops let full workloads run alongside functional tests.
@@ -322,7 +323,7 @@ jobs:
           if-no-files-found: error
 
       - name: Probe runner desktop capabilities
-        if: ${{ !cancelled() && (failure() || matrix.suite == 'workloads') }}
+        if: ${{ !cancelled() && (failure() || needs.select.outputs.full == 'true') }}
         continue-on-error: true
         timeout-minutes: 2
         shell: pwsh
@@ -332,7 +333,7 @@ jobs:
           Get-Content ../runner-probe.md | Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Upload runner capability table
-        if: ${{ always() && (failure() || matrix.suite == 'workloads') }}
+        if: ${{ !cancelled() && (failure() || needs.select.outputs.full == 'true') }}
         uses: actions/upload-artifact@v7
         with:
           name: runner-probe-${{ matrix.runner }}-${{ matrix.suite }}

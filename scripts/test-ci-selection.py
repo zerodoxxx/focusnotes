@@ -65,6 +65,8 @@ def workflow_expression(source, values):
                 return True
             if node.func.id == "cancelled":
                 return values.get("cancelled", False)
+            if node.func.id == "failure":
+                return values.get("failure", False)
         raise AssertionError(f"Unsupported workflow expression: {ast.dump(node)}")
 
     return visit(ast.parse(source, mode="eval"))
@@ -164,6 +166,29 @@ class SelectionTests(unittest.TestCase):
                     active = [suite for suite in suites if workflow_expression(guard, {"full": full, "suite": suite})]
                     expected = "functional" if "Category!=Perf" in marker else "workloads"
                     self.assertEqual(active, [expected] if expected in suites else [])
+
+    def test_windows_suite_failures_do_not_cancel_other_matrix_jobs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow_scalar(workflow_job(workflow, "windows"), "fail-fast", indent=6), "false")
+
+    def test_windows_runner_diagnostics_follow_each_full_suite_and_quick_failures(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        steps = workflow_steps(workflow_job(workflow, "windows"))
+        probe, = [step for step in steps if "dotnet run --project tools/RunnerProbe/" in step]
+        upload, = [step for step in steps if "path: runner-probe.md" in step]
+        self.assertIn("runner-probe-${{ matrix.runner }}-${{ matrix.suite }}", upload)
+        for suite, full, failure, cancelled, expected in [
+            ("functional", "true", False, False, True),  # Desktop-dependent skips still give a successful run.
+            ("workloads", "true", False, False, True),
+            ("functional", "true", True, False, True),
+            ("functional", "false", False, False, False),
+            ("functional", "false", True, False, True),
+            ("workloads", "true", False, True, False),
+        ]:
+            values = {"suite": suite, "full": full, "failure": failure, "cancelled": cancelled}
+            for step in (probe, upload):
+                with self.subTest(step=step.splitlines()[0], **values):
+                    self.assertEqual(workflow_expression(workflow_scalar(step, "if", indent=8), values), expected)
 
     def test_manual_mac_checks_and_full_pr_still_run_on_hosted_macs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
