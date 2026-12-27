@@ -1,6 +1,6 @@
 # Contributing
 
-Last Updated: 2026-12-27 (previous commit: `314d7ee`)
+Last Updated: 2026-12-27 (previous commit: `84aba6e`)
 
 Thanks for considering a contribution to focusnotes. The macOS edition targets macOS 14 or later and uses Swift 6.4; the Windows edition uses .NET 10. For substantial changes, open a GitHub issue first to agree on scope.
 
@@ -50,7 +50,9 @@ The installer uses the versioned `.githooks` directory and preserves existing cu
 The live-focus sticky-note checks wait for initial on-screen layout before recording the caret and scroll baseline, and report draft, caret and scroll failures separately.
 Recovery smoke checks wait for each failed commit's feedback before staging another capture, so asynchronous notifications cannot consume the next fixture.
 
-On macOS, local checks build Swift targets and run core, capture, overlay, model-install and embedding checks, plus path-safety checks. The build uses a temporary SwiftPM `--scratch-path` that is deleted on exit, on failure and on Ctrl-C, so the worktree's `.build` is never created. Every run is a fresh build, but SwiftPM's shared dependency cache is still used. The functional `CoreChecks --skip-performance` invocation leaves the benchmark to the separate performance step. On Windows, they restore locked dependencies, build Release with warnings as errors, and run functional tests serially. The separate performance step reuses that build for the .NET index and bundled OCR workloads. On a capable Windows desktop, the hook checks clipboard restoration across 1,000 captures. Set `CAPTUREAPP_RUN_INTERACTIVE_TESTS=1` to run that workload in the performance step with the hold-time limit enforced.
+On macOS, local checks build Swift targets and run core, capture, overlay, model-install and embedding checks, plus path-safety checks. The build uses a temporary SwiftPM `--scratch-path` that is deleted on exit, on failure and on Ctrl-C, so the worktree's `.build` is never created. Every run is a fresh build, but SwiftPM's shared dependency cache is still used. The functional `CoreChecks --skip-performance` invocation leaves the benchmark to the separate performance step.
+
+On Windows, local checks restore locked dependencies, build Release with warnings as errors, and run functional tests serially. The separate performance step reuses that build for the .NET index and bundled OCR workloads. On a capable desktop, the hook checks clipboard restoration across 1,000 captures. Set `CAPTUREAPP_RUN_INTERACTIVE_TESTS=1` to move that workload to the performance step and enforce the hold-time limit. With `CI=true` or `GITHUB_ACTIONS=true`, the hook skips the performance step and keeps the clipboard check in the functional tests without enforcing the limit.
 
 Windows filesystem safety tests require permission to create symbolic links. A missing privilege fails by default. For a local account without that privilege, explicitly set `CAPTUREAPP_ALLOW_MISSING_SYMLINK_PRIVILEGE=1` before running checks or pushing. Only fixtures that encounter Windows error 1314 (`ERROR_PRIVILEGE_NOT_HELD`) are then reported as skipped; other errors still fail. The opt-in is ignored when `CI` or `GITHUB_ACTIONS` is set, so native CI continues to exercise these safety fixtures. Keep the local hooks enabled and record any skipped coverage in the PR.
 
