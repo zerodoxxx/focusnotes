@@ -1,6 +1,6 @@
 # Contributing
 
-Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
+Last Updated: 2026-12-27 (previous commit: `314d7ee`)
 
 Thanks for considering a contribution to focusnotes. The macOS edition targets macOS 14 or later and uses Swift 6.4; the Windows edition uses .NET 10. For substantial changes, open a GitHub issue first to agree on scope.
 
@@ -101,7 +101,8 @@ semantic assets are missing.
 - `CaptureApp.Core`, `CaptureApp.AppCore`, `CaptureApp.Core.Tests`, `CaptureApp.AppCore.Tests`, `CaptureApp.Updates.Tests`, `CaptureApp.Embed.Tests` and `CaptureApp.Conformance.Tests` are platform neutral and run on any OS with the .NET SDK. `CaptureApp.Platform.Tests` and `CaptureApp.App.Tests` target Windows and are only built as test projects on a Windows host. Tests tagged `Needs=Windows` (file-layer behaviour such as reparse points and reserved names), `Needs=InteractiveDesktop` (hotkeys, focus, UI Automation, clipboard; also set `CAPTUREAPP_RUN_INTERACTIVE_TESTS=1`) and `Needs=OcrModels` (the English OCR corpus, using the NuGet-bundled assets; set `CAPTUREAPP_REQUIRE_OCR_MODELS=1` to fail instead of skip if those assets are missing) require a Windows desktop. `Category=Perf` workloads always retain correctness assertions and report timings; run them serially with `--filter "Category=Perf" -m:1 --logger "console;verbosity=detailed"` to see the measurements. The local pre-push script also opts into their speed assertions.
 - Behaviour shared with the Mac app is specified by `conformance/scenarios`. Swift is the reference, so change the Swift behaviour first, then regenerate the expected values with `swift run CoreChecks --write-conformance` and review the diff. Never edit an `expected` block by hand. `swift run CoreChecks` and `dotnet test` must both pass against the same files. See [`conformance/README.md`](conformance/README.md).
 - Lean CI runs the Windows build and functional tests on `windows-latest` (x64). Full CI adds `windows-11-arm` (arm64), model-backed and performance checks, published-app self-tests, galleries, and the `windows-package` installer/update tests. `windows/scripts/pack.ps1 -Arch x64|arm64 -Version <ver> -OutDir <dir>` builds one architecture's installer locally on a matching Windows machine.
-- Run solution tests with `-m:1` so model inference and other test assemblies do not compete with desktop fixtures. Full CI runs functional and performance tests on separate runners for each architecture. The 1,000-capture clipboard workload runs with the performance tests. Shorter clipboard correctness tests stay in quick CI. TRX reports are in `test-results-<runner>` and `perf-results-<runner>`. Check the skipped count and runner diagnostics when comparing architectures, since ARM64 can lack interactive desktop support.
+- Run solution tests with `-m:1` so model inference and other test assemblies do not compete with desktop fixtures. Full CI runs functional and performance tests on separate runners for each architecture. A failure in one suite leaves the others running. The 1,000-capture clipboard workload runs with the performance tests. Shorter clipboard correctness tests stay in quick CI.
+- When a desktop test skips in full CI, check the capability report from that same runner. Pair `test-results-<runner>` with `runner-probe-<runner>-functional` and `perf-results-<runner>` with `runner-probe-<runner>-workloads`. Desktop capabilities can differ even on the same architecture. Quick CI collects diagnostics only on failure.
 
 ## Security reports
 

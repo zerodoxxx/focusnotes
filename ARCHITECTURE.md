@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
+Last Updated: 2026-12-27 (previous commit: `314d7ee`)
 
 ## Runtime and package boundaries
 
@@ -224,7 +224,7 @@ Pre-commit checks staged whitespace. Pre-push selects host-relevant source chang
 
 | Workflow job | What it does |
 | --- | --- |
-| `checks.yml` / `windows` | Runs an x64 locked restore, warnings-as-errors build and serial functional tests including bundled English OCR. Full CI adds arm64 and verified semantic models. A separate `windows-workloads` job per architecture runs the performance suite, published-app self-test, gallery and runner diagnostics alongside functional tests on a separate desktop. ([.github/workflows/checks.yml](.github/workflows/checks.yml)) |
+| `checks.yml` / `windows` | Runs an x64 locked restore, warnings-as-errors build and serial functional tests including bundled English OCR. Full CI adds arm64 and verified semantic models. A separate `windows-workloads` job per architecture runs the performance suite, published-app self-test and gallery. A failure in this matrix leaves the other suites and architectures running. Each full CI job in the matrix probes its own desktop, including when tests skip. Quick CI probes only on failure. ([.github/workflows/checks.yml](.github/workflows/checks.yml)) |
 | `checks.yml` / `windows-release-gate` | Exercises unsigned mode, fully configured signing mode, missing update keys, and partial signing configuration through the same shell gate used by releases. ([scripts/test-windows-release-gate.sh](scripts/test-windows-release-gate.sh)) |
 | `checks.yml` / `windows-package` (full profile) | Packs two CI versions per architecture, installs the first without administrator rights, proves a signed-index update to the second, and checks that a tampered or unsigned index is refused; uploads the signing inventory. ([.github/workflows/checks.yml](.github/workflows/checks.yml)) |
 | `release.yml` / `windows-gate`, `windows` | Windows assets are built for every release push when K1 update signing is configured. Authenticode signing is optional; it is enforced only when all three signing inputs are set, while partial configuration fails. Without those inputs the Windows matrix records a report-only inventory and still uploads unsigned assets. The Mac `release` job signs the indexes with `WINDOWS_UPDATE_ED_KEY_1`, adds Windows files to `SHA256SUMS.txt`, attests the DMG and Windows binaries, then uploads everything to the same draft release. ([.github/workflows/release.yml](.github/workflows/release.yml), [scripts/windows-release-gate.sh](scripts/windows-release-gate.sh)) |
