@@ -162,7 +162,12 @@ case "$host" in
       cd windows
       dotnet restore CaptureApp.sln --locked-mode
       dotnet build CaptureApp.sln -c Release --no-restore -m:1 -warnaserror
-      FOCUSNOTES_PERF_GATES=0 dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter 'Category!=Perf'
+      filter='Category!=Perf'
+      # Keep clipboard correctness coverage when local timing assertions are off.
+      if [[ "${CAPTUREAPP_RUN_INTERACTIVE_TESTS:-}" != "1" ]]; then
+        filter+='|Needs=InteractiveDesktop'
+      fi
+      FOCUSNOTES_PERF_GATES=0 dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter "$filter"
     )
     ;;
   *) echo "Local app checks require macOS or Windows." >&2; exit 1 ;;
