@@ -267,10 +267,12 @@ func acquireCheckLock() throws {
     }
 }
 
-NSApplication.shared.setActivationPolicy(.accessory)
+let arguments = Array(CommandLine.arguments.dropFirst())
+// AppKit may activate an accessory process at launch even with no visible windows.
+// Only the simulated run has no need to accept real keyboard focus.
+NSApplication.shared.setActivationPolicy(arguments == ["--check"] ? .prohibited : .accessory)
 NSApplication.shared.finishLaunching()
 do {
-    let arguments = Array(CommandLine.arguments.dropFirst())
     if arguments.first == "--live" {
         guard arguments.count == 2 else { throw GalleryError("Usage: OverlayGallery --live <toast|input|search>") }
         let live = LiveGallery()
