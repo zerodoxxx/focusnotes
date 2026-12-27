@@ -177,7 +177,7 @@ final class ChoiceRowView: FlippedView {
     let secondary: NSTextField
     let meta: NSTextField
     let icon: NSImageView
-    var onClick: (() -> Void)?
+    var onClick: ((Int) -> Void)?
     private var selected: Bool
     private let kind: Kind
 
@@ -218,8 +218,8 @@ final class ChoiceRowView: FlippedView {
         setAccessibilitySelectedValue(selected)
         needsLayout = true
     }
-    override func accessibilityPerformPress() -> Bool { onClick?(); return onClick != nil }
-    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func accessibilityPerformPress() -> Bool { onClick?(0); return onClick != nil }
+    override func mouseDown(with event: NSEvent) { onClick?(event.clickCount) }
     override func layout() {
         super.layout()
         effectiveAppearance.performAsCurrentDrawingAppearance {

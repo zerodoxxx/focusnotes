@@ -15,7 +15,8 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     private readonly TextBlock spinner = Ui.Icon("arrow.triangle.2.circlepath", "Secondary", Tokens.SpinnerSize);
     private readonly RotateTransform rotation = new();
     private readonly List<ChoiceRowView> resultRows = [];
-    private readonly List<SearchRowKind> resultKinds = [];
+    private readonly List<(string Id, SearchRowKind Kind, double Top)> resultInfo = [];
+    private string? firstClickId;
     private CancellationTokenSource? thumbnails;
     private ChoiceRowView? selectedRow;
     private WrapPanel? footer;
@@ -31,6 +32,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         fieldHost = Ui.Field(Field, "Search notes"); Field.Text = query;
         spinner.RenderTransformOrigin = new Point(Tokens.Center, Tokens.Center); spinner.RenderTransform = rotation;
         AutomationProperties.SetName(spinner, "Searching");
+        PreviewMouseLeftButtonDown += (_, e) => { if (e.ClickCount == 1) firstClickId = null; };
         Update([], null);
     }
     public void SetLoading(bool value, bool animate = true)
@@ -58,19 +60,43 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         else selectedRow.BringIntoView();
     }
     public void Update(IReadOnlyList<SearchSection> value, int? selected)
+        => Update(value, selected, refinement: false, navigated: false);
+
+    internal void Update(IReadOnlyList<SearchSection> value, int? selected, bool refinement, bool navigated)
     {
+        var anchor = refinement ? CaptureAnchor(value, navigated) : null;
+        if (!refinement) firstClickId = null;
         thumbnails?.Cancel(); thumbnails?.Dispose(); thumbnails = new CancellationTokenSource();
-        Rebuild(value, selected);
+        Rebuild(value, selected, anchor);
+    }
+    private readonly record struct ScrollAnchor(string? Id, double Offset);
+    private ScrollAnchor? CaptureAnchor(IReadOnlyList<SearchSection> sections, bool navigated)
+    {
+        var offset = scroll.VerticalOffset;
+        if (offset <= 0) return null;
+        var surviving = sections.SelectMany(section => section.Rows).Select(row => row.Id).ToHashSet();
+        // Prefer a visible user selection, then the first visible hit that survives the cap.
+        var anchor = new ScrollAnchor(null, offset);
+        for (var i = 0; i < resultRows.Count; i++)
+        {
+            var (id, _, top) = resultInfo[i];
+            if (top >= offset + scroll.ViewportHeight) break;
+            if (top + Tokens.ResultHeight <= offset || !surviving.Contains(id)) continue;
+            var preferred = navigated && resultRows[i] == selectedRow;
+            if (anchor.Id is null || preferred) anchor = new ScrollAnchor(id, offset - top);
+            if (preferred || !navigated) break;
+        }
+        return anchor;
     }
     public async Task WaitForThumbnailsAsync()
     {
         await Task.WhenAll(thumbnailTasks);
     }
     private readonly List<Task> thumbnailTasks = [];
-    private void Rebuild(IReadOnlyList<SearchSection> sections, int? selected)
+    private void Rebuild(IReadOnlyList<SearchSection> sections, int? selected, ScrollAnchor? anchor)
     {
         resultRows.Clear();
-        resultKinds.Clear();
+        resultInfo.Clear();
         selectedRow = null;
         thumbnailTasks.Clear(); Body.Children.Clear();
         var width = Width - Tokens.Padding * 2;
@@ -93,20 +119,33 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         Ui.Place(Body, Ui.Separator(), Tokens.Padding, top, width, Tokens.BorderWidth);
         top += Tokens.BorderWidth;
         var document = new StackPanel();
+        var documentTop = Tokens.Zero;
         foreach (var section in sections.Where(s => s.Rows.Count > 0))
         {
             var header = Ui.Text(section.Title.ToUpperInvariant(), "Header", "Secondary");
             header.Margin = new Thickness(Tokens.RowInset, Tokens.Zero, Tokens.RowInset, Tokens.Zero);
             document.Children.Add(new Grid { Height = Tokens.HeaderHeight, Children = { header } });
+            documentTop += Tokens.HeaderHeight;
             foreach (var model in section.Rows)
             {
                 var rowIndex = resultRows.Count;
                 var row = new ChoiceRowView(model, selected == rowIndex) { Height = Tokens.ResultHeight };
-                row.Click += (_, _) => Selected?.Invoke(rowIndex);
-                row.MouseDoubleClick += (_, e) => { Primary?.Invoke(rowIndex); e.Handled = true; };
+                row.Click += (_, _) =>
+                {
+                    firstClickId = model.Id;
+                    Selected?.Invoke(rowIndex);
+                };
+                row.MouseDoubleClick += (_, e) =>
+                {
+                    e.Handled = true;
+                    var sameHit = firstClickId == model.Id;
+                    firstClickId = null;
+                    if (sameHit && e.ChangedButton == MouseButton.Left) Primary?.Invoke(rowIndex);
+                };
                 document.Children.Add(row);
                 resultRows.Add(row);
-                resultKinds.Add(model.Kind);
+                resultInfo.Add((model.Id, model.Kind, documentTop));
+                documentTop += Tokens.ResultHeight;
                 if (selected == rowIndex) selectedRow = row;
                 if (model.ThumbnailLoader is { } loader && row.Thumbnail is { } image && thumbnails is not null)
                     thumbnailTasks.Add(LoadThumbnail(loader, image, thumbnails.Token));
@@ -116,7 +155,14 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         {
             scroll.Content = document;
             Ui.Place(Body, scroll, Tokens.Padding, top, width, listHeight);
-            if (selectedRow is not null) { scroll.UpdateLayout(); ScrollToSelection(); }
+            if (anchor is { } saved)
+            {
+                scroll.UpdateLayout();
+                var index = resultInfo.FindIndex(info => info.Id == saved.Id);
+                var rowTop = index < 0 ? 0 : resultInfo[index].Top;
+                scroll.ScrollToVerticalOffset(rowTop + saved.Offset);
+            }
+            else if (selectedRow is not null) { scroll.UpdateLayout(); ScrollToSelection(); }
         }
         else
         {
@@ -141,8 +187,8 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     }
     private void UpdateThoughtHint(int? selection)
     {
-        var show = hasThought && selection is { } index && index >= 0 && index < resultKinds.Count
-            && resultKinds[index] is SearchRowKind.Text or SearchRowKind.Image;
+        var show = hasThought && selection is { } index && index >= 0 && index < resultInfo.Count
+            && resultInfo[index].Kind is SearchRowKind.Text or SearchRowKind.Image;
         if (footer is null || show == (thoughtHint is not null)) return;
         if (show)
         {
@@ -165,12 +211,15 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     }
     public void Dispose() { thumbnails?.Cancel(); thumbnails?.Dispose(); thumbnails = null; SetLoading(false); thumbnailTasks.Clear(); }
 }
+internal delegate Task<bool> PublishSearchResults(IReadOnlyList<SearchSection> sections, bool refinement, Action commit);
+
 public sealed class SearchPanelController
 {
     private OverlayWindow? panel;
     private SearchPanelView? view;
     private SearchActions? actions;
-    private Func<string, CancellationToken, Task<IReadOnlyList<SearchSection>>>? provider;
+    private Func<string, PublishSearchResults, CancellationToken, Task>? provider;
+    private bool navigated;
     private CancellationTokenSource? query;
     private IReadOnlyList<SearchRow> rows = [];
     private int? selection;
@@ -179,6 +228,17 @@ public sealed class SearchPanelController
     internal SearchPanelView? ViewForChecks => view;
     public bool IsVisible => panel?.IsVisible == true;
     public void Present(Func<string, CancellationToken, Task<IReadOnlyList<SearchSection>>> provider, SearchActions actions, bool typingNeeded = true)
+    {
+        PresentProgressive(async (text, publish, token) =>
+        {
+            var result = await provider(text, token);
+            await publish(result, false, () => { });
+        }, actions, typingNeeded);
+    }
+
+    internal void PresentProgressive(
+        Func<string, PublishSearchResults, CancellationToken, Task> provider,
+        SearchActions actions, bool typingNeeded = true)
     {
         panel?.Dismiss(DismissReason.Replaced, false);
         this.provider = provider; this.actions = actions; rows = []; selection = null; pendingAction = null;
@@ -203,39 +263,69 @@ public sealed class SearchPanelController
     private void CancelQuery() { generation++; query?.Cancel(); query?.Dispose(); query = null; }
     private void Schedule(bool debounce)
     {
-        CancelQuery(); query = new CancellationTokenSource();
+        CancelQuery(); query = new CancellationTokenSource(); navigated = false;
         view?.SetLoading(false);
         _ = RunQuery(debounce, generation, query.Token);
     }
     private async Task RunQuery(bool debounce, int version, CancellationToken token)
     {
-        var currentProvider = provider; var text = view?.Field.Text ?? "";
-        if (currentProvider is null) return;
+        var currentProvider = provider;
+        if (currentProvider is null || view is null) return;
+        var dispatcher = view.Dispatcher;
+        var text = view.Field.Text;
         try
         {
             if (debounce) await Task.Delay(Tokens.QueryDebounceMilliseconds, token);
             using var spinner = CancellationTokenSource.CreateLinkedTokenSource(token);
             var loadingTask = DelayedLoading(version, spinner.Token);
-            IReadOnlyList<SearchSection> result;
-            try { result = await currentProvider(text, token); }
+            async Task<bool> Publish(IReadOnlyList<SearchSection> result, bool refinement, Action commit)
+            {
+                return await dispatcher.InvokeAsync(() =>
+                {
+                    if (token.IsCancellationRequested || version != generation || view is null) return false;
+                    var updated = result.SelectMany(section => section.Rows).ToArray();
+                    if (!SelectAfterRefresh(rows, selection, navigated && refinement, updated, out var next)) return false;
+                    commit();
+                    if (!refinement) navigated = false;
+                    spinner.Cancel();
+                    view.SetLoading(false); rows = updated; selection = next;
+                    view.Update(result, selection, refinement, navigated); panel?.ResizeVisible(view.SurfaceSize);
+                    return true;
+                });
+            }
+            try { await currentProvider(text, Publish, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-            catch (Exception) { result = [new SearchSection("", [], "Search unavailable. Try again.")]; }
+            catch (Exception) { await Publish([new SearchSection("", [], "Search unavailable. Try again.")], false, () => { }); }
             finally { spinner.Cancel(); await loadingTask; }
-            if (token.IsCancellationRequested || version != generation || view is null) return;
-            view.SetLoading(false); rows = result.SelectMany(s => s.Rows).ToArray(); selection = rows.Count == 0 ? null : 0;
-            view.Update(result, selection); panel?.ResizeVisible(view.SurfaceSize);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
+    internal static bool SelectAfterRefresh(IReadOnlyList<SearchRow> previous, int? selected, bool preserve,
+        IReadOnlyList<SearchRow> updated, out int? next)
+    {
+        next = updated.Count == 0 ? null : 0;
+        if (!preserve || selected is not { } oldIndex || oldIndex < 0 || oldIndex >= previous.Count) return true;
+        var id = previous[oldIndex].Id;
+        for (var i = 0; i < updated.Count; i++)
+        {
+            if (updated[i].Id == id) { next = i; return true; }
+        }
+        return false;
+    }
     private async Task DelayedLoading(int version, CancellationToken token)
     {
-        try { await Task.Delay(Tokens.LoadingDelayMilliseconds, token); if (version == generation) view?.SetLoading(true); }
+        try
+        {
+            await Task.Delay(Tokens.LoadingDelayMilliseconds, token);
+            if (!token.IsCancellationRequested && version == generation) view?.SetLoading(true);
+        }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
     private void Select(int index)
     {
         if (index < 0 || index >= rows.Count) return;
         selection = index;
+        navigated = true;
         view?.Select(index);
         if (view is not null) panel?.ResizeVisible(view.SurfaceSize);
     }

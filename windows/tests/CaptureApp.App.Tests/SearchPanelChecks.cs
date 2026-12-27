@@ -11,8 +11,20 @@ internal static class SearchPanelChecks
 {
     internal static void Run()
     {
+        SelectionFollowsItsResultDuringRefinement();
         ResolveActionFallsBackToPrimaryForNoteRows();
         FooterShowsThoughtHintOnlyForCaptureRows();
+    }
+
+    private static void SelectionFollowsItsResultDuringRefinement()
+    {
+        SearchRow[] previous = [new("a", "A"), new("b", "B")];
+        SearchRow[] reordered = [new("b", "B"), new("a", "A")];
+        Assert.True(SearchPanelController.SelectAfterRefresh(previous, 1, true, reordered, out var selected));
+        Assert.Equal(0, selected);
+        Assert.False(SearchPanelController.SelectAfterRefresh(previous, 1, true, [new("a", "A")], out _));
+        Assert.True(SearchPanelController.SelectAfterRefresh(previous, 1, false, reordered, out var fresh));
+        Assert.Equal(0, fresh);
     }
 
     private static void ResolveActionFallsBackToPrimaryForNoteRows()
