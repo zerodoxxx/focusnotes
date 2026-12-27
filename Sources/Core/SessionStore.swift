@@ -174,7 +174,7 @@ public actor SessionStore {
         }
 
         if matches.count > 1 {
-            throw SessionStoreError.ambiguous(try candidates(from: matches))
+            throw SessionStoreError.ambiguous(candidates(from: matches))
         }
 
         let existing = matches.first
@@ -295,23 +295,18 @@ public actor SessionStore {
     }
 
     private func existingSessions() throws -> [ExistingSession] {
-        try vault.listNotes().filter { $0.kind == .session }.map { note in
+        try vault.listNotes(.sessions, externalRegistrySnapshot: vault.externalRegistrySnapshot()).map { note in
             ExistingSession(note: note, notePath: try vault.noteID(for: note.url))
         }
     }
 
-    private func candidates(from matches: [ExistingSession]) throws -> [SessionCandidate] {
-        var modifiedByPath: [String: Date] = [:]
-        for file in try vault.listNoteFiles() where file.kind == .session {
-            guard let snapshot = file.snapshot else { continue }
-            modifiedByPath[file.id] = snapshot.modifiedAt
-        }
-
-        return matches.map { match in
-            SessionCandidate(
+    private func candidates(from matches: [ExistingSession]) -> [SessionCandidate] {
+        matches.map { match in
+            let snapshot = try? vault.fileSnapshot(relativePath: match.notePath, includingContents: false)
+            return SessionCandidate(
                 name: match.note.title,
                 notePath: match.notePath,
-                modifiedAt: modifiedByPath[match.notePath] ?? .distantPast
+                modifiedAt: snapshot?.modifiedAt ?? .distantPast
             )
         }.sorted { left, right in
             if left.modifiedAt != right.modifiedAt { return left.modifiedAt > right.modifiedAt }

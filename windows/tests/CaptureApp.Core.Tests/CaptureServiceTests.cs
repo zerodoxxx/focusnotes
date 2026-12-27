@@ -8,6 +8,47 @@ namespace CaptureApp.Core.Tests;
 public sealed class CaptureServiceTests
 {
     [Fact]
+    public void DefaultCaptureCanBePreparedWithoutListingAnUnavailableVault()
+    {
+        using var e = new CheckVault();
+        File.WriteAllText(e.Vault.Root, "obstruction");
+        var prepared = e.Service.Resolve(CheckVault.Capture(), new(), CheckVault.Zone);
+        Assert.Equal(e.Vault.InboxUrl, prepared.Destination.Url);
+        Assert.ThrowsAny<IOException>(() => e.Service.Save(prepared));
+        File.Delete(e.Vault.Root);
+        e.Service.Save(prepared);
+        Assert.Contains(CheckVault.Marker(prepared.Capture.Id), CheckVault.Read(e.Vault.InboxUrl), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void QualifiedCaptureWaitsForExistingVaultBeforeChoosingFileCase()
+    {
+        using var e = new CheckVault(registry: true);
+        e.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}");
+        var existing = e.Write("Science/Math.md", "# Math\n\nOriginal\n");
+        var capture = CheckVault.Capture("Recovered");
+        var note = CheckVault.Capture("science/math\nBody", CaptureContentKind.Note);
+        Assert.Equal(existing, e.Service.Prepare(capture, "science/math").Destination.Url);
+
+        var detached = Path.Combine(e.Base, "Detached");
+        Directory.Move(e.Vault.Root, detached);
+        Assert.ThrowsAny<IOException>(() => e.Service.Prepare(capture, "science/math"));
+        Assert.ThrowsAny<IOException>(() => e.Service.PrepareNote(note, CheckVault.Zone));
+        Assert.False(Directory.Exists(e.Vault.Root));
+
+        Directory.Move(detached, e.Vault.Root);
+        var retry = e.Service.Prepare(capture, "science/math");
+        Assert.Equal(existing, retry.Destination.Url);
+        var typedRetry = e.Service.PrepareNote(note, CheckVault.Zone);
+        Assert.Equal(existing, typedRetry.Destination.Url);
+        Assert.Null(typedRetry.CreatesNote);
+        e.Service.Save(retry);
+        var contents = CheckVault.Read(existing);
+        Assert.Contains("Original", contents, StringComparison.Ordinal);
+        Assert.Contains("Recovered", contents, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DirectSaveRoutingTextImagesAndFixedDestinationReplay()
     {
         using var e = new CheckVault();
@@ -70,6 +111,7 @@ public sealed class CaptureServiceTests
         Assert.False(Directory.Exists(e.Vault.Root));
         using var external = new CheckVault(registry: true);
         external.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}x");
+        Assert.Throws<ExternalNoteRegistryException>(() => external.Service.Prepare(capture));
         var scanned = false;
         var error = Assert.Throws<ExternalNoteRegistryException>(() => CaptureService.LoadNotesForRouting(external.Vault.ExternalRegistrySnapshot, _ =>
         {

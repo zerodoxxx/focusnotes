@@ -54,6 +54,12 @@ final class VaultDirectoryAnchor: @unchecked Sendable {
         close(descriptor)
     }
 
+    var hasOpenedRoot: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return rootDescriptor != nil
+    }
+
     func duplicateRoot(createIfMissing: Bool) throws -> Int32 {
         lock.lock()
         defer { lock.unlock() }
@@ -269,20 +275,23 @@ public struct Vault: Sendable {
         }
     }
 
+    enum ListingScope { case all, captureTitles, sessions }
+
     /// Lists Markdown notes recursively under the vault, except files inside `assets/`.
     /// Hidden files and directories are skipped.
     public func listNotes() throws -> [NoteRef] {
-        try listNotes(externalRegistrySnapshot: externalRegistrySnapshot())
+        try listNotes(.all, externalRegistrySnapshot: externalRegistrySnapshot())
     }
 
     /// Lists notes using the registry snapshot already validated by the caller.
     /// Capture routing uses one snapshot for both its fail-closed check and list.
-    func listNotes(externalRegistrySnapshot: ExternalNoteRegistry.Snapshot?) throws -> [NoteRef] {
+    func listNotes(_ scope: ListingScope, externalRegistrySnapshot: ExternalNoteRegistry.Snapshot?) throws -> [NoteRef] {
         var refs: [NoteRef] = []
-        for note in try markdownFilePaths() {
+        for note in try markdownFilePaths(scope: scope) {
             guard let prefix = listedPrefix(in: rootAnchor, relativePath: note.id) else { continue }
             refs.append(NoteRef(url: note.url, title: title(of: note.url, prefix: prefix), kind: note.kind))
         }
+        guard scope == .all else { return refs }
         for location in try externalNoteLocations(snapshot: externalRegistrySnapshot) {
             guard let prefix = listedPrefix(in: homeAnchor, relativePath: location.relativePath) else { continue }
             refs.append(NoteRef(url: location.url, title: title(of: location.url, prefix: prefix), kind: .note))
@@ -342,6 +351,12 @@ public struct Vault: Sendable {
         try resolveNoteName(NoteTitle.pathName(for: rawName))
     }
 
+    /// Replay uses the prepared spelling verbatim. Never guess it when a qualified lookup fails.
+    func resolveCaptureName(_ name: NotePathName) throws -> VaultNoteLocation {
+        if name.scope == .vault, name.components.count == 1 { return try resolveNoteName(name) }
+        return try canonicalNoteLocation(for: name)
+    }
+
     public func resolveNoteName(_ pathName: NotePathName) throws -> VaultNoteLocation {
         do {
             return try canonicalNoteLocation(for: pathName)
@@ -378,14 +393,16 @@ public struct Vault: Sendable {
         try validate(pathName)
         let root = pathName.scope == .vault ? self.root : homeRoot
         let anchor = pathName.scope == .vault ? rootAnchor : homeAnchor
-        var components = pathName.components
+        let components = pathName.components
 
         var parent: [String] = []
+        var missingParent = false
         for index in components.indices.dropLast() {
             let requested = components[index]
             guard let existing = try matchingName(requested, in: parent, anchor: anchor) else {
                 // No deeper component can exist until this directory is created.
                 parent.append(contentsOf: components[index..<(components.count - 1)])
+                missingParent = true
                 break
             }
             let candidate = (parent + [existing]).joined(separator: "/")
@@ -398,11 +415,10 @@ public struct Vault: Sendable {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
             parent.append(existing)
-            components[index] = existing
         }
 
         let requestedFileName = Self.noteFileName(pathName.leafName)
-        let existingFileName = try matchingName(requestedFileName, in: parent, anchor: anchor)
+        let existingFileName = missingParent ? nil : try matchingName(requestedFileName, in: parent, anchor: anchor)
         let leafFileName = existingFileName ?? requestedFileName
         let canonicalRelativePath = (parent + [leafFileName]).joined(separator: "/")
         let candidateURL = append(relativePath: canonicalRelativePath, to: root)
@@ -481,7 +497,8 @@ public struct Vault: Sendable {
         let names: [String]
         do {
             names = try NoteFile.listManagedDirectoryNames(in: anchor, relativePath: parentPath)
-        } catch let error as POSIXError where error.code == .ENOENT {
+        } catch let error as POSIXError where error.code == .ENOENT && parent.isEmpty && !anchor.hasOpenedRoot {
+            // A new vault may not have been created yet.
             return nil
         }
         let matches = names.filter { $0.caseInsensitiveCompare(requested) == .orderedSame }
@@ -746,16 +763,23 @@ public struct Vault: Sendable {
         return .note
     }
 
-    private func markdownFilePaths(in relativeDirectory: String = "",
+    private func markdownFilePaths(scope: ListingScope = .all,
                                    includeNoteMetadata: Bool = false) throws -> [VaultNoteFile] {
         let entries: [NoteFile.ManagedDirectoryEntry]
         do {
-            entries = try NoteFile.listManagedDirectoryEntries(in: rootAnchor, relativePath: relativeDirectory,
+            entries = try NoteFile.listManagedDirectoryEntries(in: rootAnchor, relativePath: "",
                                                                includeNoteMetadata: includeNoteMetadata)
         } catch let error as POSIXError where error.code == .ENOENT {
             return []
         }
-        return try markdownFilePaths(in: relativeDirectory, entries: entries, includeNoteMetadata: includeNoteMetadata)
+        // Only Sessions can contribute nested heading matches. Scope the traversal at the root.
+        let roots: [NoteFile.ManagedDirectoryEntry]
+        switch scope {
+        case .all: roots = entries
+        case .captureTitles: roots = entries.filter { !$0.isDirectory || $0.name == Self.sessionsDirectoryName }
+        case .sessions: roots = entries.filter { $0.isDirectory && $0.name == Self.sessionsDirectoryName }
+        }
+        return try markdownFilePaths(in: "", entries: roots, includeNoteMetadata: includeNoteMetadata)
     }
 
     private func markdownFilePaths(in relativeDirectory: String,

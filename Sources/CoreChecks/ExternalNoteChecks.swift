@@ -353,6 +353,12 @@ private func checkExternalRegistryCorruptionPreserved(base: URL, now: Date, cale
         )
         let localMatch = vaultRoot.appendingPathComponent("A.md")
         let routedCapture = Capture(id: UUID(), createdAt: now, content: .text("must not be misrouted"), source: CaptureSource())
+        do {
+            _ = try await service.prepare(routedCapture, noteTitle: nil)
+            throw CheckFailure.failed("default routing must validate the external registry")
+        } catch let error as ExternalNoteRegistryError {
+            try require(error == expectedError, "default routing must preserve the registry error")
+        }
         let routingError: Error?
         do {
             let routed = try await service.prepare(routedCapture, noteTitle: "A")

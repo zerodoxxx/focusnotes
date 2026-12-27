@@ -110,19 +110,14 @@ public actor CaptureService {
     /// not prevent journaling a deterministic destination. Registry failures
     /// remain visible so a capture cannot be routed around unseen external notes.
     public func prepare(_ capture: Capture, noteTitle: String?) async throws -> PreparedCapture {
-        let notes = try Self.loadNotesForRouting(
-            registrySnapshot: {
-                guard let snapshot = try vault.externalRegistrySnapshot() else { return nil }
-                return (paths: snapshot.paths, value: snapshot)
-            },
-            loadNotes: { snapshot in
-                try vault.listNotes(externalRegistrySnapshot: snapshot)
-            }
-        )
+        let snapshot = try vault.externalRegistrySnapshot()
         let active = await sessions.current()
-        return PreparedCapture(capture: capture, destination: try Router.destination(
-            noteTitle: noteTitle, activeSession: active, notes: notes, vault: vault
-        ))
+        let destination = try Router.destination(noteTitle: noteTitle, activeSession: active, vault: vault) {
+            try Self.loadNotesForRouting(registrySnapshot: { snapshot.map { ($0.paths, $0) } }) {
+                try vault.listNotes(.captureTitles, externalRegistrySnapshot: $0)
+            }
+        }
+        return PreparedCapture(capture: capture, destination: destination)
     }
 
     /// Turns a capture intent into its destination, once; the single answer to "where does this capture go?".
@@ -265,13 +260,13 @@ public actor CaptureService {
         }
 
         var selectedName = pathName
-        var location = try vault.resolveNoteName(selectedName)
+        var location = try vault.resolveCaptureName(selectedName)
         let locationExists = FileManager.default.fileExists(atPath: location.url.path)
         if !appendsToMatch, locationExists || preparedNoteURLs.contains(location.url) {
             var suffix = 2
             while true {
                 let reservedName = try Self.numberedName(pathName, suffix: suffix)
-                let candidate = try vault.resolveNoteName(reservedName)
+                let candidate = try vault.resolveCaptureName(reservedName)
                 if !preparedNoteURLs.contains(candidate.url), !FileManager.default.fileExists(atPath: candidate.url.path) {
                     selectedName = reservedName
                     location = candidate
@@ -325,7 +320,7 @@ public actor CaptureService {
            Destination.isInboxTitle(note.title) {
             return .inbox(in: vault)
         }
-        let location = try vault.resolveNoteName(pathName)
+        let location = try vault.resolveCaptureName(pathName)
         if FileManager.default.fileExists(atPath: location.url.path) {
             return Destination(url: location.url, title: note.title, kind: .note)
         }
@@ -348,9 +343,11 @@ public actor CaptureService {
 
     private func route(noteTitle: String?) async throws -> Destination {
         try vault.prepare()
-        let notes = try vault.listNotes()
+        let snapshot = try vault.externalRegistrySnapshot()
         let active = await sessions.current()
-        return try Router.destination(noteTitle: noteTitle, activeSession: active, notes: notes, vault: vault)
+        return try Router.destination(noteTitle: noteTitle, activeSession: active, vault: vault) {
+            try vault.listNotes(.captureTitles, externalRegistrySnapshot: snapshot)
+        }
     }
 
     private func registerExternalLocation(for destination: Destination) throws {
