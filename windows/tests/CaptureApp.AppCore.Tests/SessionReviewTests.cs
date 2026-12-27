@@ -65,6 +65,35 @@ public sealed class SessionReviewTests
         Assert.Equal("An excerpt", entry.Excerpt);
     }
 
+    [Theory]
+    [InlineData("[Source](<file:///C:/Docs/Paper.pdf>) · page 12", @"C:\Docs\Paper.pdf", 12)]
+    [InlineData("[Source](<https://example.org/reading#intro>)", "https://example.org/reading#intro", null)]
+    public async Task RemovingTheExcerptKeepsTheSourceAndThought(string source, string target, int? page)
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var session = pipeline.StartSession("Reading");
+        var saved = pipeline.Commit(pipeline.PrepareText($"{source}\n\nremove me", new()));
+        var file = saved.Destination.Url;
+        await pipeline.SetThoughtAsync("keep me", saved.CaptureId, file);
+        File.WriteAllText(file, File.ReadAllText(file).Replace("remove me", ""));
+
+        var entry = Assert.Single(SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).ByTime);
+        Assert.Equal(target, entry.Link?.Target);
+        Assert.Equal(page, entry.Link?.Page);
+        Assert.Equal("", entry.Excerpt);
+        Assert.Equal("keep me", entry.Thought);
+        Assert.Null(entry.AssetPath);
+    }
+
+    [Fact]
+    public void ImageMarkdownImmediatelyBelowASourceRemainsText()
+    {
+        var entry = Assert.Single(ReadBlocks(("Paper", "Reader", "[Source](<https://example.org/paper>)\n![](../assets/shot.png)")).ByTime);
+        Assert.Equal("![](../assets/shot.png)", entry.Excerpt);
+        Assert.Null(entry.AssetPath);
+    }
+
     [Fact]
     public void KeepsImagesAndGroupsPdfPagesWithoutCombiningDifferentDocuments()
     {

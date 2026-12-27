@@ -525,6 +525,17 @@ public sealed class CaptureCoordinator
     /// Waits for an in-flight acquisition to hand its capture to the processing queue (drainCaptures).
     internal Task WaitForAcquisitionAsync() { Task? task; lock (gate) { task = acquisitionTask; } return TryWait(task); }
 
+    // A delayed review action must leave the capture's destination choice open.
+    internal async Task<bool> WaitForReviewActionAsync(Func<bool> isCurrent)
+    {
+        while (isCurrent())
+        {
+            if (!AcquisitionInProgress) return true;
+            await WaitForAcquisitionAsync().ConfigureAwait(true);
+        }
+        return false;
+    }
+
     internal Task WaitForProcessingAsync() { Task? tail; lock (gate) { tail = processingTail; } return TryWait(tail); }
 
     internal Task WaitForCommitsAsync() => Pipeline.Unsaved.WaitForCommitsAsync();

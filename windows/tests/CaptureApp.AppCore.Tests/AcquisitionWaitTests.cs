@@ -8,6 +8,29 @@ public sealed class AcquisitionWaitTests
 {
     private const string Needle = "acquired in session needle";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReviewWaitsForAcquisitionAndRechecksTheRequestWithoutCommittingTheCapture(bool stillCurrent)
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost(presentsUi: true));
+        var release = new TaskCompletionSource<PendingCapture?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(coordinator.BeginAcquisition(() => release.Task));
+
+        var current = true;
+        var action = coordinator.WaitForReviewActionAsync(() => current);
+        Assert.False(action.IsCompleted);
+        current = stillCurrent;
+        var capture = PendingCaptures.Selection(Needle, new());
+        release.SetResult(capture);
+        Assert.Equal(stillCurrent, await action.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        await coordinator.WaitForProcessingAsync();
+        Assert.Equal(capture.Id, coordinator.PendingWithToast?.Id);
+        await coordinator.CommitPending()!;
+    }
+
     [Fact]
     public async Task SettleReturnsAtOnceWhenNothingIsBeingAcquired()
     {

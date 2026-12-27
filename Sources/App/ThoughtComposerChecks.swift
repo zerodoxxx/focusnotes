@@ -48,8 +48,8 @@ func checkThoughtComposer() async throws {
     try await checkThoughtSaveDuringQuit()
     // Copies can contain the same capture ID; each review keeps its own draft and destination.
     let copiedID = UUID()
-    let copyA = ThoughtComposer.Identity(captureID: copiedID, reviewPath: "A.md")
-    let copyB = ThoughtComposer.Identity(captureID: copiedID, reviewPath: "B.md")
+    let copyA = ThoughtComposer.Identity(captureID: copiedID, sessionPath: "A.md")
+    let copyB = ThoughtComposer.Identity(captureID: copiedID, sessionPath: "B.md")
     let copyURLA = URL(fileURLWithPath: "/vault/A.md")
     let copyURLB = URL(fileURLWithPath: "/vault/B.md")
     var copyWrites: [(String, URL)] = []

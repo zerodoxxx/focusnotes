@@ -216,6 +216,44 @@ public sealed class ThoughtTests
     }
 
     [Fact]
+    public async Task SearchResumesReviewDraftAndSavesInOrderInTheResolvedSession()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var session = pipeline.StartSession("Study");
+        var capture = pipeline.Commit(pipeline.PrepareText("passage", new()));
+        var id = capture.CaptureId;
+        var composer = new ThoughtComposer(coordinator.SetThoughtAsync);
+        var review = new ThoughtComposer.Identity(id, session.NotePath);
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        composer.Begin(review, null, () => release.Task);
+        var older = composer.SaveAsync(review, "older", coordinator.SetReviewThoughtAsync);
+        composer.Close(review, "unfinished");
+
+        // A stale search hit must use the file actually read, even if its fallback path is different.
+        var read = await pipeline.ReadThoughtAsync(id, pipeline.Vault.ManagedUrl("Sessions/Old.md"));
+        var search = ThoughtComposer.Identity.ForNote(id, read.NoteId);
+        var started = false;
+        var draft = composer.Begin(search, read.Thought, () =>
+        {
+            started = true;
+            return Task.FromResult(capture.Destination.Url);
+        }, savedStateLoaded: true);
+        var newer = composer.SaveAsync(search, "newer");
+        var overtook = started;
+        release.SetResult(capture.Destination.Url);
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await older);
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await newer);
+
+        Assert.Equal("unfinished", draft);
+        Assert.False(overtook);
+        var persisted = SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).Find(id)?.Thought;
+        Assert.Equal("newer", persisted);
+        Assert.Equal("newer", composer.Begin(review, persisted, () => Task.FromResult(capture.Destination.Url)));
+    }
+
+    [Fact]
     public void ComposerRestoresDraftBeforeDifferentSavedTextAndDropsUnchangedDraft()
     {
         var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);

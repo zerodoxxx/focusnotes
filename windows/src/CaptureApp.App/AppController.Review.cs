@@ -122,7 +122,16 @@ internal sealed partial class AppController
                 var beforeRead = changeGeneration;
                 var thoughtRequest = edit ? Interlocked.Increment(ref latestThoughtRequest) : 0;
                 SessionReview snapshot;
-                try { snapshot = await Task.Run(() => SessionReview.Read(pipeline.Vault, path, pipeline.TimeZone)); }
+                try
+                {
+                    while (true)
+                    {
+                        snapshot = await Task.Run(() => SessionReview.Read(pipeline.Vault, path, pipeline.TimeZone));
+                        if ((!edit && open is null) || !c.AcquisitionInProgress) break;
+                        // Revalidate the link or thought after the region selector closes.
+                        if (!await c.WaitForReviewActionAsync(() => Current(request))) return;
+                    }
+                }
                 catch (Exception error)
                 {
                     if (!Current(request)) return;
@@ -151,7 +160,7 @@ internal sealed partial class AppController
                         ? () => LoadReviewImageAsync(asset, lifetime.Token) : null;
                     PresentThought(entry.Id, new(entry.Title, entry.Detail, image is null ? entry.Excerpt : null, image), entry.Thought,
                         ReviewDestination(path), savedStateLoaded: true, returnPanel: window,
-                        refreshReview: () => _ = Reload(target), reviewPath: path);
+                        refreshReview: () => _ = Reload(target), notePath: path, followIndex: false);
                     return;
                 }
 

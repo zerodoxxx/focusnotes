@@ -1296,7 +1296,8 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                       controller.thoughtOpenGeneration == generation else { return }
                 let content = entry.thoughtContent(pipeline: controller.pipeline)
                 let vault = controller.pipeline.vault
-                controller.presentThought(id, content: content, savedThought: entry.thought, savedStateLoaded: true, reviewPath: path) {
+                controller.presentThought(id, content: content, savedThought: entry.thought, savedStateLoaded: true,
+                                          sessionPath: path, followIndex: false) {
                     try vault.noteLocation(forID: path).url
                 }
             } catch {
@@ -1476,7 +1477,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     /// From the confirmation toast: saves the capture now so the thought has a note to land in.
-    func openThought(for capture: PendingCapture) {
+    func openThought(for capture: PendingCapture, sessionPath: String? = nil) {
         thoughtOpenGeneration += 1
         let commit = captures.pending?.id == capture.id ? captures.commitPending() : nil
         let excerpt: ThoughtEditorContent.Excerpt = switch capture.content {
@@ -1486,7 +1487,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let content = ThoughtEditorContent(sourceTitle: CaptureFormat.sourceHeading(capture.source),
                                            sourceDetail: Self.thoughtDetail(app: capture.source.appName, url: capture.source.url),
                                            excerpt: excerpt)
-        presentThought(capture.id, content: content, savedThought: nil) { try await commit?.value.destination.url }
+        presentThought(capture.id, content: content, savedThought: nil, sessionPath: sessionPath) { try await commit?.value.destination.url }
     }
 
     /// From search: revisits a saved capture, starting from its saved thought.
@@ -1499,8 +1500,11 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let found = try? pipeline.vault.noteLocation(forID: hit.notePath).url
         return Task { [weak self] in
             let saved: String?
+            let sessionPath: String?
             do {
                 guard let url = await pipeline.noteURL(forCapture: captureID, fallback: found) else { throw ThoughtWriteError.captureNotFound }
+                let noteID = try pipeline.vault.noteID(for: url)
+                sessionPath = noteID.hasPrefix("\(Vault.sessionsDirectoryName)/") ? noteID : nil
                 if let readSavedThought { saved = try await readSavedThought(url) }
                 else { saved = try await pipeline.savedThought(forCapture: captureID, inNoteAt: url) }
             } catch {
@@ -1517,12 +1521,12 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             let content = ThoughtEditorContent(sourceTitle: CaptureFormat.sourceHeading(CaptureSource(appName: hit.sourceApp, windowTitle: hit.windowTitle)),
                                                sourceDetail: Self.thoughtDetail(app: hit.sourceApp, url: nil), excerpt: excerpt)
             // Reaching here means the note was read, so a missing thought is confirmed deleted.
-            presentThought(captureID, content: content, savedThought: saved, savedStateLoaded: true) { found }
+            presentThought(captureID, content: content, savedThought: saved, savedStateLoaded: true, sessionPath: sessionPath) { found }
         }
     }
 
     private func presentThought(_ captureID: UUID, content: ThoughtEditorContent, savedThought: String?, savedStateLoaded: Bool = false,
-                                reviewPath: String? = nil, knownNote: @escaping () async throws -> URL?) {
+                                sessionPath: String? = nil, followIndex: Bool = true, knownNote: @escaping () async throws -> URL?) {
         guard presentsUI, !isTerminating else { return }
         let pipeline = pipeline
         var content = content
@@ -1531,9 +1535,8 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             thoughts.close(previous, text: text)
             thoughtEditor.dismiss()
         }
-        let identity = ThoughtComposer.Identity(captureID: captureID, reviewPath: reviewPath)
+        let identity = ThoughtComposer.Identity(captureID: captureID, sessionPath: sessionPath)
         thoughtIdentity = identity
-        let followIndex = reviewPath == nil
         // Review targets a particular file, even when a copy of its capture is indexed elsewhere.
         let write: ThoughtComposer.Write? = followIndex ? nil : { text, id, note in
             try await pipeline.setThought(text, forCapture: id, inNoteAt: note, followIndex: false)
@@ -1559,8 +1562,8 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         guard !isTerminating else { return Task {} }
         let saveID = UUID()
         let composer = thoughts
-        let reviewPath = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance ? thoughtIdentity?.reviewPath : nil
-        let identity = ThoughtComposer.Identity(captureID: captureID, reviewPath: reviewPath)
+        let sessionPath = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance ? thoughtIdentity?.sessionPath : nil
+        let identity = ThoughtComposer.Identity(captureID: captureID, sessionPath: sessionPath)
         let task = Task { [weak self] in
             let outcome = await composer.save(identity, text: text)
             guard let self else { return }
@@ -1573,7 +1576,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                     thoughtEditor.saveSucceeded(text)
                     if !thoughtEditor.isVisible { thoughtIdentity = nil }
                 }
-                refreshReview(afterSaving: captureID, in: reviewPath)
+                refreshReview(afterSaving: captureID, in: sessionPath)
                 // A newer capture's confirmation stays visible.
                 if captures.pending == nil { showPreviousCaptureNotice("Thought saved") }
             case .failed(let message):
@@ -2072,7 +2075,9 @@ extension AppController: CaptureQueueHost {
         let saved = Toast(style: .success,
                           title: session.map { "Added to \($0.name)\(sectionSuffix)" } ?? "Saved to \(Vault.inboxTitle)",
                           subtitle: subtitle, hint: .init(key: capture.trigger.hotkey.displayString, label: "choose note"),
-                          action: .init(title: "Add a thought") { [weak self] in self?.openThought(for: capture) })
+                          action: .init(title: "Add a thought") { [weak self, path = session?.notePath] in
+                              self?.openThought(for: capture, sessionPath: path)
+                          })
         if previousNotice != nil { onToast?(saved) }
         toast.show(saved)
     }

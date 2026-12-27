@@ -83,6 +83,23 @@ func checkSessionReviewFlow() async throws {
     guard editor.captureID == saved.captureID, editor.currentText == "Original", panel.isVisible else {
         throw SelfTestFailure("Review opened the wrong thought or lost the session")
     }
+    guard let editing = keyPanel(), let draft = editing.firstResponder as? NSTextView else {
+        throw SelfTestFailure("Missing review thought editor")
+    }
+    draft.string = "Draft from review"
+    editing.sendEvent(try keyDownEvent(53))
+    await controller.openThought(for: hit, captureID: saved.captureID).value
+    guard editor.currentText == "Draft from review", let searching = keyPanel(),
+          let searchDraft = searching.firstResponder as? NSTextView else {
+        throw SelfTestFailure("Search did not resume the draft from review")
+    }
+    searchDraft.string = "Draft from search"
+    searching.sendEvent(try keyDownEvent(53))
+    guard edit.sendAction(edit.action, to: edit.target) else { throw SelfTestFailure("Could not reopen the review thought") }
+    await controller.queuedActionForChecks?.value
+    guard editor.currentText == "Draft from search" else {
+        throw SelfTestFailure("Review restored an older draft after editing in search")
+    }
     // The cache can point to a different Markdown file containing a copy of the marker.
     let original = try Data(contentsOf: saved.destination.url)
     let copy = pipeline.vault.root.appendingPathComponent("Copy.md")
@@ -146,6 +163,21 @@ func checkSessionReviewFlow() async throws {
         throw SelfTestFailure("Refresh did not update the open session in place")
     }
     live.dismiss()
+
+    let pending = PendingCapture(trigger: .selection, content: .text("Toast excerpt"), source: source, subtitle: "Toast excerpt")
+    await controller.captures.stage(pending)
+    let buttons = NSApp.windows.filter(\.isVisible).compactMap(\.contentView).flatMap(descendants).compactMap { $0 as? NSButton }
+    guard let add = buttons.first(where: { $0.title == "Add a thought" }), add.sendAction(add.action, to: add.target),
+          let toastEditor = keyPanel(), let toastDraft = toastEditor.firstResponder as? NSTextView else {
+        throw SelfTestFailure("Capture toast did not open its thought editor")
+    }
+    toastDraft.string = "Draft from toast"
+    toastEditor.sendEvent(try keyDownEvent(53))
+    await controller.drainCaptures()
+    guard let toastHit = try await pipeline.index.capture(id: pending.id) else { throw SelfTestFailure("Missing toast capture") }
+    await controller.openThought(for: toastHit, captureID: pending.id).value
+    guard editor.currentText == "Draft from toast" else { throw SelfTestFailure("Search lost a session draft from the toast") }
+    editor.dismiss()
 
     controller.chooseSessionToReview()
     await controller.queuedActionForChecks?.value

@@ -33,26 +33,28 @@ internal sealed partial class AppController
     private void OnThoughtRequested(ThoughtTarget target)
     {
         var request = Interlocked.Increment(ref latestThoughtRequest);
+        var sessionPath = Coordinator.ActiveSession?.NotePath;
         _ = dispatcher.BeginInvoke(() =>
         {
             if (!CanPresentThought(request)) { return; }
             // The PNG in hand, since the index may not have the asset until the queued commit runs.
             Func<Task<ImageSource?>>? image = target.ExcerptImagePng is { } png ? () => LoadThoughtImage(() => png) : null;
             PresentThought(target.CaptureId, new(target.SourceTitle, target.SourceDetail, target.ExcerptText, image), null,
-                ToastThoughtDestination(target));
+                ToastThoughtDestination(target), notePath: sessionPath);
         });
     }
 
-    private Task OpenThoughtAsync(SearchHit hit, Guid id) =>
-        OpenThoughtAsync(hit, id, () => pipeline.SavedThoughtAsync(id, pipeline.Vault.NoteLocation(hit.NotePath).Url));
+    internal Task OpenThoughtAsync(SearchHit hit, Guid id) =>
+        OpenThoughtAsync(hit, id, () => pipeline.ReadThoughtAsync(id, pipeline.Vault.NoteLocation(hit.NotePath).Url));
 
-    internal async Task OpenThoughtAsync(SearchHit hit, Guid id, Func<Task<string?>> read)
+    internal async Task OpenThoughtAsync(SearchHit hit, Guid id, Func<Task<(string NoteId, string? Thought)>> read)
     {
         var request = Interlocked.Increment(ref latestThoughtRequest);
+        string noteId;
         string? saved;
         try
         {
-            saved = await read().ConfigureAwait(true);
+            (noteId, saved) = await read().ConfigureAwait(true);
         }
         catch (Exception error)
         {
@@ -71,7 +73,7 @@ internal sealed partial class AppController
             ? () => LoadThoughtImage(() => pipeline.AssetData(asset)) : null;
         PresentThought(id, new(title, string.IsNullOrWhiteSpace(hit.SourceApp) ? null : hit.SourceApp,
             hit.BlockKind == BlockKind.Image ? null : hit.Body, image), saved,
-            SearchThoughtDestination(hit, id), savedStateLoaded: true);
+            SearchThoughtDestination(hit, id), savedStateLoaded: true, notePath: noteId);
     }
 
     private bool CanPresentThought(int request) =>
@@ -104,17 +106,18 @@ internal sealed partial class AppController
         () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(notePath).Url);
 
     internal void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination,
-        bool savedStateLoaded = false, OverlayWindow? returnPanel = null, Action? refreshReview = null, string? reviewPath = null)
+        bool savedStateLoaded = false, OverlayWindow? returnPanel = null, Action? refreshReview = null,
+        string? notePath = null, bool followIndex = true)
     {
         if (disposed || quitting || Coordinator.IsTerminating) { return; }
         // Present closes the old editor after Begin, so preserve it before invalidating its callback.
         if (thoughtIdentity is { } previous && thoughtEditor.CurrentText is { } text) { thoughts.Close(previous, text); }
         var presentation = ++thoughtPresentation;
-        var identity = new ThoughtComposer.Identity(id, reviewPath);
+        var identity = ThoughtComposer.Identity.ForNote(id, notePath);
         thoughtIdentity = identity;
         content = content with { Text = thoughts.Begin(identity, saved, destination, savedStateLoaded) };
         var editorInstance = 0;
-        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(identity, text, editorInstance, refreshReview),
+        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(identity, text, editorInstance, refreshReview, followIndex),
             text =>
             {
                 if (thoughtPresentation != presentation) { return; }
@@ -127,9 +130,9 @@ internal sealed partial class AppController
     internal Task SaveThoughtAsync(Guid id, string text, int editorInstance, Action? refreshReview = null) =>
         SaveThoughtAsync(new ThoughtComposer.Identity(id, null), text, editorInstance, refreshReview);
 
-    private Task SaveThoughtAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview)
+    private Task SaveThoughtAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview, bool followIndex = true)
     {
-        var task = SaveThoughtCoreAsync(identity, text, editorInstance, refreshReview);
+        var task = SaveThoughtCoreAsync(identity, text, editorInstance, refreshReview, followIndex);
         lock (thoughtSavesGate) { thoughtSaves.Add(task); }
         _ = task.ContinueWith(completed =>
         {
@@ -138,10 +141,10 @@ internal sealed partial class AppController
         return task;
     }
 
-    private async Task SaveThoughtCoreAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview)
+    private async Task SaveThoughtCoreAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview, bool followIndex)
     {
         var outcome = await thoughts.SaveAsync(identity, text,
-            identity.ReviewPath is null ? Coordinator.SetThoughtAsync : Coordinator.SetReviewThoughtAsync).ConfigureAwait(false);
+            followIndex ? Coordinator.SetThoughtAsync : Coordinator.SetReviewThoughtAsync).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>
         {
             if (disposed || quitting) { return; }

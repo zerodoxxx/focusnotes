@@ -328,9 +328,9 @@ public static class NoteParser
         const string sourceSuffix = ">)";
         if (!body.StartsWith(sourcePrefix, StringComparison.Ordinal)) return null;
         var end = body.IndexOf('\n');
-        if (end < 0 || end + 1 >= body.Length) return null;
-        var start = end + 1;
-        if (body[start] == '\n') start++;
+        if (end < 0) end = body.Length;
+        var start = Math.Min(end + 1, body.Length);
+        if (start < body.Length && body[start] == '\n') start++;
         else if (forImage) return null;
         var line = body[..end];
         var closing = line.IndexOf(sourceSuffix, sourcePrefix.Length, StringComparison.Ordinal);

@@ -10,7 +10,7 @@ final class ThoughtComposer {
 
     struct Identity: Hashable {
         let captureID: UUID
-        let reviewPath: String?
+        let sessionPath: String?
     }
 
     enum SaveOutcome: Equatable { case saved, failed(String) }
@@ -22,7 +22,7 @@ final class ThoughtComposer {
     private var draftsByIdentity: [Identity: String] = [:]
     var drafts: [UUID: String] {
         Dictionary(uniqueKeysWithValues: draftsByIdentity.compactMap { key, value in
-            key.reviewPath == nil ? (key.captureID, value) : nil
+            key.sessionPath == nil ? (key.captureID, value) : nil
         })
     }
     private var savedThoughts: [Identity: String] = [:]
@@ -37,10 +37,10 @@ final class ThoughtComposer {
         return try await known()
     }
 
-    /// The unscoped identity follows the index for search and toast editors.
+    /// Captures outside sessions have no file-scoped review editor.
     func begin(_ captureID: UUID, savedThought: String?, savedStateLoaded: Bool = false,
                write: Write? = nil, destination: @escaping Destination) -> String {
-        begin(Identity(captureID: captureID, reviewPath: nil), savedThought: savedThought,
+        begin(Identity(captureID: captureID, sessionPath: nil), savedThought: savedThought,
               savedStateLoaded: savedStateLoaded, write: write, destination: destination)
     }
 
@@ -52,7 +52,7 @@ final class ThoughtComposer {
     }
 
     func close(_ captureID: UUID, text: String) {
-        close(Identity(captureID: captureID, reviewPath: nil), text: text)
+        close(Identity(captureID: captureID, sessionPath: nil), text: text)
     }
 
     func close(_ identity: Identity, text: String) {
@@ -61,7 +61,7 @@ final class ThoughtComposer {
     }
 
     func save(_ captureID: UUID, text: String) async -> SaveOutcome {
-        await save(Identity(captureID: captureID, reviewPath: nil), text: text)
+        await save(Identity(captureID: captureID, sessionPath: nil), text: text)
     }
 
     func save(_ identity: Identity, text: String) async -> SaveOutcome {

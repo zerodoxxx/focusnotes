@@ -10,7 +10,11 @@ public abstract record ThoughtSaveOutcome
 
 public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
 {
-    internal readonly record struct Identity(Guid CaptureId, string? ReviewPath);
+    internal readonly record struct Identity(Guid CaptureId, string? SessionPath)
+    {
+        internal static Identity ForNote(Guid id, string? noteId) =>
+            new(id, noteId?.StartsWith(Vault.SessionsDirectoryName + "/", StringComparison.Ordinal) == true ? noteId : null);
+    }
 
     public const string SaveFailedMessage = "Couldn't save your thought. Your text is kept.";
     public const string CaptureNotFoundMessage = "Couldn't find that capture in its note. Your text is kept.";
@@ -25,7 +29,7 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
         {
             lock (gate)
             {
-                return drafts.Where(entry => entry.Key.ReviewPath is null)
+                return drafts.Where(entry => entry.Key.SessionPath is null)
                     .ToDictionary(entry => entry.Key.CaptureId, entry => entry.Value);
             }
         }
