@@ -66,6 +66,7 @@ public sealed class CaptureCoordinator
     public SemanticIndexer? Semantic { get; set; }
     public Action<Guid>? ChooseNoteRequested { get; set; }
     public event Action<ThoughtTarget>? ThoughtRequested;
+    internal event Action<SavedCapture>? CaptureCommitted;
     public Session? ActiveSession { get; private set; }
     public bool IsTerminating { get { lock (gate) { return isTerminating; } } }
     public bool AcquisitionInProgress { get { lock (gate) { return acquisitionInProgress; } } }
@@ -414,6 +415,8 @@ public sealed class CaptureCoordinator
         try
         {
             var saved = await task.ConfigureAwait(false);
+            try { CaptureCommitted?.Invoke(saved); }
+            catch (Exception error) { log.Error($"Capture observer failed: {error.GetType().Name}"); }
             bool noPending;
             lock (gate) { noPending = pending is null; }
 

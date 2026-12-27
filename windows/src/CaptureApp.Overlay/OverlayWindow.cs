@@ -160,7 +160,7 @@ public class OverlayWindow : Window
                 activePanel = parent;
                 parent.ActivateForTyping();
             }
-            else if (!parent.IsActive) parent.Dismiss(DismissReason.ClickAway, false);
+            else if (!parent.IsActive && !parent.IsSticky) parent.Dismiss(DismissReason.ClickAway, false);
         }
         else if (reason == DismissReason.Explicit && ownedForeground) focus.RestoreExplicit(returnTarget);
         Dismissed?.Invoke(reason);

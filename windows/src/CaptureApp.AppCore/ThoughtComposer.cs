@@ -10,61 +10,83 @@ public abstract record ThoughtSaveOutcome
 
 public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
 {
+    internal readonly record struct Identity(Guid CaptureId, string? ReviewPath);
+
     public const string SaveFailedMessage = "Couldn't save your thought. Your text is kept.";
     public const string CaptureNotFoundMessage = "Couldn't find that capture in its note. Your text is kept.";
     private readonly object gate = new();
-    private readonly Dictionary<Guid, string> drafts = [];
-    private readonly Dictionary<Guid, string> saved = [];
-    private readonly Dictionary<Guid, Func<Task<string>>> destinations = [];
-    private readonly Dictionary<Guid, Task> saveTails = [];
-    public IReadOnlyDictionary<Guid, string> Drafts { get { lock (gate) { return new Dictionary<Guid, string>(drafts); } } }
+    private readonly Dictionary<Identity, string> drafts = [];
+    private readonly Dictionary<Identity, string> saved = [];
+    private readonly Dictionary<Identity, Func<Task<string>>> destinations = [];
+    private readonly Dictionary<Identity, Task> saveTails = [];
+    public IReadOnlyDictionary<Guid, string> Drafts
+    {
+        get
+        {
+            lock (gate)
+            {
+                return drafts.Where(entry => entry.Key.ReviewPath is null)
+                    .ToDictionary(entry => entry.Key.CaptureId, entry => entry.Value);
+            }
+        }
+    }
 
     public string Begin(Guid captureId, string? savedThought, Func<Task<string>> destination, bool savedStateLoaded = false)
+        => Begin(new Identity(captureId, null), savedThought, destination, savedStateLoaded);
+
+    internal string Begin(Identity identity, string? savedThought, Func<Task<string>> destination, bool savedStateLoaded = false)
     {
         lock (gate)
         {
-            if (savedThought is not null) saved[captureId] = savedThought;
-            else if (savedStateLoaded) saved.Remove(captureId);
-            destinations[captureId] = destination;
-            return drafts.GetValueOrDefault(captureId) ?? saved.GetValueOrDefault(captureId) ?? "";
+            if (savedThought is not null) saved[identity] = savedThought;
+            else if (savedStateLoaded) saved.Remove(identity);
+            destinations[identity] = destination;
+            return drafts.GetValueOrDefault(identity) ?? saved.GetValueOrDefault(identity) ?? "";
         }
     }
 
-    public void Close(Guid captureId, string text)
+    public void Close(Guid captureId, string text) => Close(new Identity(captureId, null), text);
+
+    internal void Close(Identity identity, string text)
     {
         lock (gate)
         {
-            if (!saveTails.ContainsKey(captureId) && text == (saved.GetValueOrDefault(captureId) ?? "")) drafts.Remove(captureId);
-            else drafts[captureId] = text;
+            if (!saveTails.ContainsKey(identity) && text == (saved.GetValueOrDefault(identity) ?? "")) drafts.Remove(identity);
+            else drafts[identity] = text;
         }
     }
 
-    public Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text) => SaveAsync(captureId, text, write);
+    public Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text) => SaveAsync(new Identity(captureId, null), text, write);
 
-    internal async Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text, Func<string?, Guid, string, Task> save)
+    internal Task<ThoughtSaveOutcome> SaveAsync(Identity identity, string text) => SaveAsync(identity, text, write);
+
+    internal Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text, Func<string?, Guid, string, Task> save) =>
+        SaveAsync(new Identity(captureId, null), text, save);
+
+    internal async Task<ThoughtSaveOutcome> SaveAsync(Identity identity, string text, Func<string?, Guid, string, Task> save)
     {
         Task predecessor;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<Task<string>> destination;
         lock (gate)
         {
-            drafts[captureId] = text;
-            if (!destinations.TryGetValue(captureId, out destination!))
+            drafts[identity] = text;
+            if (!destinations.TryGetValue(identity, out destination!))
                 return new ThoughtSaveOutcome.Failed(CaptureNotFoundMessage);
-            predecessor = saveTails.GetValueOrDefault(captureId) ?? Task.CompletedTask;
-            saveTails[captureId] = completion.Task;
+            predecessor = saveTails.GetValueOrDefault(identity) ?? Task.CompletedTask;
+            saveTails[identity] = completion.Task;
         }
         try
         {
             await predecessor.ConfigureAwait(false);
-            await save(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
+            await save(string.IsNullOrWhiteSpace(text) ? null : text, identity.CaptureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
             lock (gate)
             {
-                if (string.IsNullOrWhiteSpace(text)) saved.Remove(captureId); else saved[captureId] = text;
-                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                if (string.IsNullOrWhiteSpace(text)) saved.Remove(identity); else saved[identity] = text;
+                if (saveTails.TryGetValue(identity, out var tail) && ReferenceEquals(tail, completion.Task))
                 {
-                    if (drafts.TryGetValue(captureId, out var draft) && draft == text) drafts.Remove(captureId);
-                    saveTails.Remove(captureId);
+                    if (drafts.TryGetValue(identity, out var draft) && draft == text) drafts.Remove(identity);
+                    saveTails.Remove(identity);
                 }
             }
             return new ThoughtSaveOutcome.Saved();
@@ -74,11 +96,11 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
             // Leave any newer draft written via Close() while the save was running intact.
             lock (gate)
             {
-                if (saveTails.TryGetValue(captureId, out var tail) && ReferenceEquals(tail, completion.Task))
+                if (saveTails.TryGetValue(identity, out var tail) && ReferenceEquals(tail, completion.Task))
                 {
-                    if (drafts.TryGetValue(captureId, out var draft) && draft != text
-                        && draft == (saved.GetValueOrDefault(captureId) ?? "")) drafts.Remove(captureId);
-                    saveTails.Remove(captureId);
+                    if (drafts.TryGetValue(identity, out var draft) && draft != text
+                        && draft == (saved.GetValueOrDefault(identity) ?? "")) drafts.Remove(identity);
+                    saveTails.Remove(identity);
                 }
             }
             return new ThoughtSaveOutcome.Failed(error is ThoughtWriteException { Kind: ThoughtWriteError.CaptureNotFound } ? CaptureNotFoundMessage : SaveFailedMessage);

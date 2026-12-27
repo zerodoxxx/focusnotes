@@ -190,6 +190,32 @@ public sealed class ThoughtTests
     }
 
     [Fact]
+    public async Task CopiedCaptureKeepsReviewDraftAndPendingSaveBoundToEachFile()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = new List<(string? Text, string Path)>();
+        var composer = new ThoughtComposer(async (text, _, path) =>
+        {
+            writes.Add((text, path));
+            if (path == "a.md") { started.SetResult(); await finish.Task; }
+        });
+        var id = Guid.NewGuid();
+        var a = new ThoughtComposer.Identity(id, "a.md");
+        var b = new ThoughtComposer.Identity(id, "b.md");
+        composer.Begin(a, "saved A", () => Task.FromResult("a.md"));
+        var saving = composer.SaveAsync(a, "submitted A");
+        await started.Task;
+        Assert.Equal("saved B", composer.Begin(b, "saved B", () => Task.FromResult("b.md")));
+        composer.Close(b, "submitted A");
+        finish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await saving);
+        Assert.Equal("submitted A", composer.Begin(b, "saved B", () => Task.FromResult("b.md")));
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(b, "submitted A"));
+        Assert.Equal(new (string? Text, string Path)[] { ("submitted A", "a.md"), ("submitted A", "b.md") }, writes);
+    }
+
+    [Fact]
     public void ComposerRestoresDraftBeforeDifferentSavedTextAndDropsUnchangedDraft()
     {
         var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);

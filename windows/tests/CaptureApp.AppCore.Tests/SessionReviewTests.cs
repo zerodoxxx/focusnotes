@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CaptureApp.AppCore.Shell;
 using CaptureApp.Core;
 using CaptureApp.Core.Index;
@@ -8,6 +9,22 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class SessionReviewTests
 {
     private static readonly DateTimeOffset Start = new(2026, 10, 5, 10, 4, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task ReviewNoticesDistinguishAnAppendFromAThoughtEditOrAnUnchangedFile()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var session = pipeline.StartSession("Reading");
+        SessionReview Read() => SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone);
+        var before = Read();
+        var capture = pipeline.Commit(pipeline.PrepareText("Passage", new(), createdAt: Start));
+        var added = Read();
+        Assert.Equal("New captures available", added.UpdateNoticeSince(before));
+        Assert.Null(Read().UpdateNoticeSince(added));
+        await pipeline.SetThoughtAsync("Read it again", capture.CaptureId, capture.Destination.Url);
+        Assert.Equal("Session changed", Read().UpdateNoticeSince(added));
+    }
 
     [Fact]
     public void OrdersByInstantWithFileOrderForTiesAndGroupsByDocumentAcrossHeadings()
@@ -209,6 +226,78 @@ public sealed class SessionReviewTests
         var entry = Assert.Single(ReadBlocks(("Heading", "App", line + "\n\nVisible excerpt")).ByTime);
         Assert.Null(entry.Link?.Target);
         Assert.Contains("Visible excerpt", entry.Excerpt);
+    }
+
+    [Fact]
+    public void SharedFixtureMatchesChronologyGroupingAndProvenance()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Package.swift")))
+            directory = directory.Parent;
+        Assert.NotNull(directory);
+        var fixtures = Path.Combine(directory.FullName, "conformance", "session-review");
+        using var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtures, "expected.json")));
+        var root = expected.RootElement;
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var session = pipeline.StartSession("Shared review");
+        File.WriteAllText(pipeline.Vault.ManagedUrl(session.NotePath), File.ReadAllText(Path.Combine(fixtures, "session.md")));
+        var review = SessionReview.Read(pipeline.Vault, session.NotePath, TimeZoneInfo.Utc);
+        static string?[] Strings(JsonElement value) => value.EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Equal(root.GetProperty("captureIDs").EnumerateArray().Select(x => x.GetGuid()), review.ByTime.Select(x => x.Id));
+        Assert.Equal(Strings(root.GetProperty("timeline")), review.ByTime.Select(x => x.Excerpt));
+        var groups = review.ByTime.GroupBy(x => x.SourceKey).Select(g => g.Select(x => x.Excerpt).ToArray()).ToArray();
+        var expectedGroups = root.GetProperty("groups").EnumerateArray().Select(Strings).ToArray();
+        Assert.Equal(expectedGroups.Length, groups.Length);
+        for (var i = 0; i < groups.Length; i++) Assert.Equal(expectedGroups[i], groups[i]);
+        Assert.Equal(expectedGroups.SelectMany(group => group), review.BySource.Select(x => x.Excerpt));
+        Assert.Equal(Strings(root.GetProperty("windowsLabels")), review.ByTime.Select(x => x.Link?.Label));
+        Assert.Equal(Strings(root.GetProperty("sources")), review.ByTime.Select(x => x.Title));
+        Assert.Equal(Strings(root.GetProperty("details")), review.ByTime.Select(x => x.Detail));
+        Assert.Equal(root.GetProperty("pages").EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Null ? (int?)null : x.GetInt32()),
+            review.ByTime.Select(x => x.Link?.Page));
+        Assert.Equal(root.GetProperty("thought").GetString(), review.ByTime[0].Thought);
+        Assert.Equal(root.GetProperty("asset").GetString(), review.ByTime[1].AssetPath);
+        var links = Strings(root.GetProperty("links"));
+        Assert.Equal(links[0], review.ByTime[0].Link?.Target);
+        Assert.Equal(links[2], review.ByTime[2].Link?.Target);
+    }
+
+    [Theory]
+    [InlineData("#:~:text=secret", "Open passage")]
+    [InlineData("#%73ecret", "Open passage")]
+    [InlineData("#12345", "Open passage")]
+    [InlineData("", "Open source")]
+    [InlineData("#choosing-a-time-slice", "Choosing a time slice")]
+    [InlineData("#part-two:~:text=private%20text", "Part two")]
+    public void LabelsOnlySuitableSectionSlugs(string fragment, string expected)
+    {
+        var entry = Assert.Single(ReadBlocks(("Article", "Reader", $"[Source](<https://example.org/{fragment}>)\n\nClip")).ByTime);
+        Assert.Equal(expected, entry.Link?.Label);
+        Assert.Equal("https://example.org/" + fragment, entry.Link?.Target);
+    }
+
+    [Fact]
+    public void DoesNotDisplayOverlongSectionNames()
+    {
+        var fragment = "#" + new string('a', 81);
+        var entry = Assert.Single(ReadBlocks(("Article", "Reader", $"[Source](<https://example.org/{fragment}>)\n\nClip")).ByTime);
+        Assert.Equal("Open passage", entry.Link?.Label);
+    }
+
+    [Fact]
+    public void ChoicesAreMostRecentFirstWithPathAsTieBreaker()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var older = pipeline.StartSession("Z older");
+        var tiedZ = pipeline.StartSession("Z tied");
+        var tiedA = pipeline.StartSession("A tied");
+        var oldTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(pipeline.Vault.ManagedUrl(older.NotePath), oldTime);
+        File.SetLastWriteTimeUtc(pipeline.Vault.ManagedUrl(tiedZ.NotePath), oldTime.AddDays(1));
+        File.SetLastWriteTimeUtc(pipeline.Vault.ManagedUrl(tiedA.NotePath), oldTime.AddDays(1));
+        Assert.Equal([tiedA.NotePath, tiedZ.NotePath, older.NotePath], SessionReview.Choices(pipeline.Vault).Select(x => x.NotePath));
     }
 
     private static SessionReview ReadBlocks(params (string Heading, string App, string Body)[] blocks)

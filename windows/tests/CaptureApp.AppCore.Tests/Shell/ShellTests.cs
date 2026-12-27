@@ -260,6 +260,8 @@ public sealed class TrayMenuTests
     {
         var items = TrayMenuBuilder.Build(State(session: "Standup"));
         Assert.Equal("End Session “Standup”", items.Single(i => i.Id == MenuIds.Session).Title);
+        Assert.Equal("Review Current Session", items.Single(i => i.Id == MenuIds.ReviewCurrentSession).Title);
+        Assert.DoesNotContain(TrayMenuBuilder.Build(State()), i => i.Id == MenuIds.ReviewCurrentSession);
         Assert.Equal("Review Session…", items.Single(i => i.Id == MenuIds.ReviewSession).Title);
         Assert.Equal("Alt+Shift+F", items.Single(i => i.Id == MenuIds.Search).Shortcut);
         Assert.Equal("Enable Semantic Search…", items.Single(i => i.Id == MenuIds.Semantic).Title);

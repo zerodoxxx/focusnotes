@@ -66,8 +66,9 @@ internal static class Fixtures
             var view = new SessionReviewView(new Size(Tokens.SearchWidth, 560), "Operating Systems");
             var first = new ReviewRow(Guid.NewGuid(), "article", "Round-robin scheduling", "example.org", "10:04",
                 "A shorter time slice improves responsiveness.", "Switching more often has a cost.",
-                null, "Open passage", "https://example.org/post#time", () => { }, () => { });
-            var second = first with { Id = Guid.NewGuid(), Time = "10:12", Excerpt = "Workloads respond differently.", Thought = null };
+                null, "Choosing a time slice", "https://example.org/post#choosing-a-time-slice", () => { }, () => { });
+            var second = first with { Id = Guid.NewGuid(), Time = "10:12", Excerpt = "Workloads respond differently.",
+                Thought = null, SourceLabel = "Open passage", Target = "https://example.org/post#:~:text=Workloads%20respond%20differently" };
             var pdf = new ReviewRow(Guid.NewGuid(), "document", "Lecture 4.pdf", "PDF", "10:08",
                 "Every process gets one time quantum.", null, null, "Page 12 · Open PDF", @"C:\Lecture 4.pdf", () => { }, () => { });
             view.Update("Scheduling", grouped => grouped ? [first, second, pdf] : [first, pdf, second], null);

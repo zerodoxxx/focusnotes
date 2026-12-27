@@ -20,6 +20,7 @@ internal static class ThoughtEditorChecks
     internal static void Run(Application app)
     {
         SaveCompletionKeepsNewerText();
+        CopiedReviewEditorsKeepTheirDrafts(app);
         AnotherPanelKeepsTheDraftOpen();
         IndexFailureFallsBackToCommitAndSearchHit(app);
         ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: false);
@@ -54,6 +55,29 @@ internal static class ThoughtEditorChecks
             Assert.NotEqual(stale, editor.InstanceId);
         }
         finally { editor.Dismiss(); }
+    }
+
+    private static void CopiedReviewEditorsKeepTheirDrafts(Application app)
+    {
+        WithController(app, controller =>
+        {
+            var id = Guid.NewGuid();
+            var content = new ThoughtEditorContent("Source", null, "capture", null, "");
+            var editor = controller.ThoughtEditorForChecks;
+            void Open(string path, string saved) => controller.PresentThought(id, content, saved,
+                () => Task.FromResult(path), savedStateLoaded: true, reviewPath: path);
+
+            Open("a.md", "saved A");
+            editor.ViewForChecks!.Editor.Text = "draft A";
+            Open("b.md", "saved B");
+            Assert.Equal("saved B", editor.CurrentText);
+            editor.ViewForChecks!.Editor.Text = "draft B";
+            Open("a.md", "saved A");
+            Assert.Equal("draft A", editor.CurrentText);
+            Open("b.md", "saved B");
+            Assert.Equal("draft B", editor.CurrentText);
+            editor.Dismiss();
+        });
     }
 
     private static void AnotherPanelKeepsTheDraftOpen()

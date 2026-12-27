@@ -11,12 +11,29 @@ internal sealed record SessionReview(string Title, IReadOnlyList<ReviewEntry> By
 
     internal ReviewEntry? Find(Guid id) => ByTime.FirstOrDefault(entry => entry.Id == id);
 
+    internal string? UpdateNoticeSince(SessionReview previous)
+    {
+        if (Title == previous.Title && ByTime.SequenceEqual(previous.ByTime)) return null;
+        var known = previous.ByTime.Select(entry => entry.Id).ToHashSet();
+        return ByTime.Any(entry => !known.Contains(entry.Id)) ? "New captures available" : "Session changed";
+    }
+
     internal static Guid? Target(SearchHit hit) => hit.NoteKind == NoteKind.Session ? hit.CaptureID : null;
 
-    internal static IReadOnlyList<(string Title, string NotePath)> Choices(Vault vault) =>
-        vault.ListNotes(Vault.ListingScope.Sessions, null)
+    internal static IReadOnlyList<(string Title, string NotePath)> Choices(Vault vault)
+    {
+        DateTimeOffset Modified(string path)
+        {
+            try { return vault.FileSnapshotForNoteId(path, includingContents: false)?.ModifiedAt ?? DateTimeOffset.MinValue; }
+            catch (IOException) { return DateTimeOffset.MinValue; }
+            catch (UnauthorizedAccessException) { return DateTimeOffset.MinValue; }
+        }
+        return vault.ListNotes(Vault.ListingScope.Sessions, null)
             .Select(note => (note.Title, NotePath: vault.NoteId(note.Url)))
-            .OrderBy(note => note.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            .Select(note => (note.Title, note.NotePath, Modified: Modified(note.NotePath)))
+            .OrderByDescending(note => note.Modified).ThenBy(note => note.NotePath, StringComparer.Ordinal)
+            .Select(note => (note.Title, note.NotePath)).ToArray();
+    }
 
     internal static SessionReview Read(Vault vault, string notePath, TimeZoneInfo zone)
     {
@@ -55,20 +72,21 @@ internal sealed record ReviewEntry(Guid Id, DateTimeOffset CreatedAt, string Tit
                 var path = ReviewLink.WindowsPdfPath(source.Url);
                 key = "pdf:" + (path ?? uri.GetLeftPart(UriPartial.Path));
                 var label = path is null ? "PDF unavailable on this device" : "Open PDF";
-                if (source.Page is { } page) label = $"Page {page} · {label}";
-                link = new(label, path, true);
+                int? page = int.TryParse(source.Page, out var parsedPage) ? parsedPage : null;
+                if (page is not null) label = $"Page {page} · {label}";
+                link = new(label, path, true, page);
                 excerpt = source.Excerpt;
             }
             else if (uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 && source.Url.Length <= 8192)
             {
                 if (title == "Unknown source" || title == block.SourceApp) title = uri.Host;
-                detail = uri.Host == title ? block.SourceApp : uri.Host;
+                detail = uri.Host == title ? null : uri.Host;
                 // LeadingSource validated the URL. Uri.AbsoluteUri unescapes %2D in text directives.
                 var tail = source.Url.IndexOfAny(['/', '?', '#'], uri.Scheme.Length + 3);
                 var location = tail < 0 ? "" : source.Url[tail..];
                 var target = uri.GetLeftPart(UriPartial.Authority) + (location.StartsWith('/') ? "" : "/") + location;
                 key = target.Split('#', 2)[0];
-                link = new(uri.Fragment.Length == 0 ? "Open source" : "Open passage", target, false);
+                link = new(ReviewLink.WebLabel(source.Url), target, false, null);
                 excerpt = source.Excerpt;
             }
         }
@@ -76,8 +94,20 @@ internal sealed record ReviewEntry(Guid Id, DateTimeOffset CreatedAt, string Tit
     }
 }
 
-internal sealed record ReviewLink(string Label, string? Target, bool IsPdf)
+internal sealed record ReviewLink(string Label, string? Target, bool IsPdf, int? Page)
 {
+    internal static string WebLabel(string url)
+    {
+        var hash = url.IndexOf('#');
+        if (hash < 0) return "Open source";
+        var slug = url[(hash + 1)..].Split(":~:", 2, StringSplitOptions.None)[0];
+        if (slug.Length is 0 or > 80 || slug[0] == '-' || slug[^1] == '-' || slug.Contains("--", StringComparison.Ordinal)
+            || !slug.Any(char.IsAsciiLetter)
+            || !slug.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) return "Open passage";
+        var title = slug.Replace('-', ' ');
+        return char.ToUpperInvariant(title[0]) + title[1..];
+    }
+
     // A Mac PDF can still be grouped and identified, but is not a Windows launch target.
     internal static string? WindowsPdfPath(string url)
     {

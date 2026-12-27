@@ -16,9 +16,12 @@ internal sealed partial class AppController
     private readonly object thoughtSavesGate = new();
     private readonly HashSet<Task> thoughtSaves = [];
     private int latestThoughtRequest;
+    private int thoughtPresentation;
+    private ThoughtComposer.Identity? thoughtIdentity;
     private (AppToast Toast, int? OpenRequest)? deferredThoughtWarning;
 
     internal Guid? ThoughtCaptureForChecks => thoughtEditor.CaptureId;
+    internal ThoughtEditorPanel ThoughtEditorForChecks => thoughtEditor;
 
     private void WireThoughts()
     {
@@ -101,19 +104,32 @@ internal sealed partial class AppController
         () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(notePath).Url);
 
     internal void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination,
-        bool savedStateLoaded = false, OverlayWindow? returnPanel = null, Action? refreshReview = null)
+        bool savedStateLoaded = false, OverlayWindow? returnPanel = null, Action? refreshReview = null, string? reviewPath = null)
     {
         if (disposed || quitting || Coordinator.IsTerminating) { return; }
-        // Preserve even when reopening the same capture: Present closes the previous panel after Begin.
-        if (thoughtEditor.CaptureId is { } previous && thoughtEditor.CurrentText is { } text) { thoughts.Close(previous, text); }
-        content = content with { Text = thoughts.Begin(id, saved, destination, savedStateLoaded) };
-        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(id, text, thoughtEditor.InstanceId, refreshReview),
-            text => thoughts.Close(id, text), returnPanel);
+        // Present closes the old editor after Begin, so preserve it before invalidating its callback.
+        if (thoughtIdentity is { } previous && thoughtEditor.CurrentText is { } text) { thoughts.Close(previous, text); }
+        var presentation = ++thoughtPresentation;
+        var identity = new ThoughtComposer.Identity(id, reviewPath);
+        thoughtIdentity = identity;
+        content = content with { Text = thoughts.Begin(identity, saved, destination, savedStateLoaded) };
+        var editorInstance = 0;
+        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(identity, text, editorInstance, refreshReview),
+            text =>
+            {
+                if (thoughtPresentation != presentation) { return; }
+                thoughts.Close(identity, text);
+                thoughtIdentity = null;
+            }, returnPanel);
+        editorInstance = thoughtEditor.InstanceId;
     }
 
-    internal Task SaveThoughtAsync(Guid id, string text, int editorInstance, Action? refreshReview = null)
+    internal Task SaveThoughtAsync(Guid id, string text, int editorInstance, Action? refreshReview = null) =>
+        SaveThoughtAsync(new ThoughtComposer.Identity(id, null), text, editorInstance, refreshReview);
+
+    private Task SaveThoughtAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview)
     {
-        var task = SaveThoughtCoreAsync(id, text, editorInstance, refreshReview);
+        var task = SaveThoughtCoreAsync(identity, text, editorInstance, refreshReview);
         lock (thoughtSavesGate) { thoughtSaves.Add(task); }
         _ = task.ContinueWith(completed =>
         {
@@ -122,18 +138,22 @@ internal sealed partial class AppController
         return task;
     }
 
-    private async Task SaveThoughtCoreAsync(Guid id, string text, int editorInstance, Action? refreshReview)
+    private async Task SaveThoughtCoreAsync(ThoughtComposer.Identity identity, string text, int editorInstance, Action? refreshReview)
     {
-        var outcome = await thoughts.SaveAsync(id, text,
-            refreshReview is null ? Coordinator.SetThoughtAsync : Coordinator.SetReviewThoughtAsync).ConfigureAwait(false);
+        var outcome = await thoughts.SaveAsync(identity, text,
+            identity.ReviewPath is null ? Coordinator.SetThoughtAsync : Coordinator.SetReviewThoughtAsync).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>
         {
             if (disposed || quitting) { return; }
-            var showing = thoughtEditor.CaptureId == id && thoughtEditor.InstanceId == editorInstance;
+            var showing = thoughtIdentity == identity && thoughtEditor.InstanceId == editorInstance;
             switch (outcome)
             {
                 case ThoughtSaveOutcome.Saved:
-                    if (showing) { thoughtEditor.SaveSucceeded(text); }
+                    if (showing)
+                    {
+                        thoughtEditor.SaveSucceeded(text);
+                        if (thoughtEditor.CurrentText is null) { thoughtIdentity = null; }
+                    }
                     refreshReview?.Invoke();
                     if (host is { StagedToastVisible: false } && Coordinator.Pending is null && !Coordinator.IsTerminating)
                     {

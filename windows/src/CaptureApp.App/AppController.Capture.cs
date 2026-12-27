@@ -23,8 +23,9 @@ internal sealed partial class AppController
     private void Capture(CaptureTrigger trigger, bool fromHotkey, FrontmostContext context, bool outsideSession = false)
     {
         if (Coordinator.IsTerminating || Coordinator.AcquisitionInProgress) { return; }
-        // A focused thought editor stays open; the capture reads the window it took focus from.
-        if (context.ProcessIdentifier == (uint)Environment.ProcessId && thoughtEditor.ReturnFocus()) { context = FrontmostContext.Capture(); }
+        // A sticky editor or review lends focus back to the window the user was reading.
+        if (context.ProcessIdentifier == (uint)Environment.ProcessId && (thoughtEditor.ReturnFocus() || review?.ReturnFocus() == true))
+            context = FrontmostContext.Capture();
         if (context.ProcessIdentifier == (uint)Environment.ProcessId) { return; }
         // An Unavailable capability names its cause and points at Setup; nothing partial is captured.
         var capability = Capabilities.Of(CapabilityTable(), trigger == CaptureTrigger.Selection ? CapabilityId.SelectionCapture : CapabilityId.AreaCapture);
@@ -47,7 +48,18 @@ internal sealed partial class AppController
         var fallback = Settings.ClipboardFallback == true;
         Coordinator.BeginAcquisition(async () =>
         {
-            if (!await ClosePanelsAsync()) { return null; }
+            if (!await ClosePanelsAsync(keepingReview: true)) { return null; }
+            var reading = review;
+            reading?.Hide();
+            try { return await AcquireAsync(); }
+            finally
+            {
+                if (reading is not null && review == reading && !Coordinator.IsTerminating) reading.Show();
+            }
+        }, PostprocessAsync);
+
+        async Task<PendingCapture?> AcquireAsync()
+        {
             if (trigger == CaptureTrigger.Selection)
             {
                 var result = await selectionReader.ReadAsync(fallback, context);
@@ -74,7 +86,9 @@ internal sealed partial class AppController
                 Coordinator.Report(error, Strings.CouldNotCaptureArea);
                 return null;
             }
-        }, async acquired =>
+        }
+
+        async Task<PendingCapture> PostprocessAsync(PendingCapture acquired)
         {
             if (acquired.Png is null) { return acquired; }
             var processed = await RegionProcessing.ProcessAsync(acquired.Png, acquired.Source, acquired.Id, acquired.CreatedAt, Recognize,
@@ -82,7 +96,7 @@ internal sealed partial class AppController
             var found = processed.Content.Kind == CaptureContentKind.Text || !string.IsNullOrWhiteSpace(processed.Ocr);
             CaptureObserved?.Invoke(CaptureTrigger.Region, processed.Subtitle, found);
             return processed;
-        });
+        }
     }
 
     /// OCR plus the classifier; null when the models are missing or recognition failed (the image is kept).
@@ -171,10 +185,10 @@ internal sealed partial class AppController
     }
 
     /// Closes the editor, review, input and search panels; false if an unsaved draft write failed.
-    private async Task<bool> ClosePanelsAsync()
+    private async Task<bool> ClosePanelsAsync(bool keepingReview = false)
     {
         if (!CloseEditor()) { return false; }
-        review?.Dismiss(animated: false);
+        if (!keepingReview) review?.Dismiss(animated: false);
         if (input is { } panel)
         {
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

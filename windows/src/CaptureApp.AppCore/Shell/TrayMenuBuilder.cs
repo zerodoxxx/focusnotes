@@ -16,6 +16,7 @@ public static class MenuIds
     public const string CaptureAreaOutsideSession = "capture-area-outside-session";
     public const string Search = "search";
     public const string Session = "session";
+    internal const string ReviewCurrentSession = "review-current-session";
     internal const string ReviewSession = "review-session";
     public const string WriteNote = "write-note";
     public const string WriteNoteOutsideSession = "write-note-outside-session";
@@ -80,6 +81,7 @@ public static class TrayMenuBuilder
         items.Add(Command(state, MenuIds.CaptureAreaOutsideSession, Strings.MenuCaptureAreaOutsideSession));
         items.Add(Command(state, MenuIds.Search, Strings.MenuSearch));
         items.Add(Command(state, MenuIds.Session, state.SessionName is { } name ? Strings.MenuEndSession(name) : Strings.MenuStartSession));
+        if (state.SessionName is not null) items.Add(new(MenuIds.ReviewCurrentSession, Strings.MenuReviewCurrentSession));
         items.Add(new(MenuIds.ReviewSession, Strings.MenuReviewSession));
         items.Add(Command(state, MenuIds.WriteNote, Strings.MenuWriteNote));
         items.Add(Command(state, MenuIds.WriteNoteOutsideSession, Strings.MenuWriteNoteOutsideSession));
