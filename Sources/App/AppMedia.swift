@@ -6,13 +6,13 @@ import UniformTypeIdentifiers
 
 enum AppMedia {
     @concurrent
-    static func thumbnail(pngData: Data) async -> CGImage? {
+    static func thumbnail(pngData: Data, maxPixelSize: Int = 72) async -> CGImage? {
         guard !Task.isCancelled,
               let source = CGImageSourceCreateWithData(pngData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 72,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceShouldCacheImmediately: true
         ] as CFDictionary)
     }

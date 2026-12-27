@@ -1,6 +1,6 @@
 # CaptureKit manual checks
 
-Last Updated: 2026-10-29 (previous commit: `f041974`)
+Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
 
 The macOS app wires CaptureKit into its Carbon hotkey handlers. Run these checks
 from a signed development build. The handlers capture
@@ -567,6 +567,49 @@ captures.
 
 The maintainer reviews and signs off deviations DV1-DV12 (see [DESIGN.md](../DESIGN.md#deviations-from-the-mac)), any OCR
 language not covered, any exception to the focus, OCR and resource gates, and the candidate itself.
+
+## Session review on macOS and Windows
+
+1. Start a session. Capture two passages from one article with a PDF or image capture between them.
+   Add a thought to the second passage and capture text from an app without a source link.
+2. Choose **Review Current Session**. Check that **By source** groups both
+   passages together and that **By time** restores their sequence. Check the image, thought,
+   source labels and unlinked capture. Verify that switching views leaves the Markdown unchanged.
+3. Leave review open, switch to another app and capture an area. Confirm the review stays out of
+   the screenshot and reappears without taking focus. Wait for the save. Check that **New captures
+   available** appears without changing the entries. Refresh and confirm the new capture appears once.
+4. End the session. Check that **Review Current Session** disappears. Start one with the same name
+   in another folder. Open **Review Session…**, check recent-first order and active selection, then
+   review the first session by path. Check that the next capture still goes to the second session.
+5. Search for the thought and press ⌘R or Ctrl+R. Check that the second passage is highlighted in
+   both views. Edit the thought and save. Confirm the review and the first session file reflect
+   the change. Open the passage and check its link. For a local PDF, compare the displayed page
+   with the saved page and confirm the document opens. Check the page jump with Skim on macOS or
+   SumatraPDF on Windows as the default reader, then check the document fallback with another reader.
+6. In a long session, scroll past the highlighted result and the source heading. Check the source
+   in the header. Switch views and use ⌥↑/⌥↓ or Alt+↑/Alt+↓ to move between entries. Edit the
+   Markdown externally, then press ⌘R or Ctrl+R. Confirm the same visible capture stays in view.
+   Change a source link externally and try to open it. Check that the new link needs another click.
+7. Copy a session file with a saved thought. Leave an unsaved draft on the original with Escape.
+   Confirm the copy opens with its own saved thought. Edit and save the copy, then reopen the
+   original and confirm its draft is intact.
+8. Scroll through a screenshot-heavy session on Windows. Confirm that offscreen previews reload
+   when revisited, memory use settles, and a missing image still leaves its thought readable.
+9. On macOS, open a thought in a long review and type a draft. Switch to another app and capture
+   a selection. Confirm the review returns behind the thought editor, the draft is intact and the
+   other app keeps keyboard focus.
+10. On Windows, move a linked PDF while review is open. Capture a selection in another app, then
+    click the missing PDF while the capture toast is visible. Use the capture shortcut again to
+    choose a different destination. Confirm the capture lands there and the warning waits until
+    the capture is released.
+11. Start a thought from the capture toast in a session and press Escape. Reopen it in review,
+    change the draft and press Escape again. Open the same capture from search with Shift+Enter.
+    Save the latest text. Reopen it in review and confirm the older draft never returns.
+12. Remove only the excerpt from a capture with a source link and a thought in Markdown. Refresh
+    review. Check that the link, thought, source grouping and any PDF page number remain visible.
+13. On Windows, open a source or thought in a slow-loading session and start Capture Area while
+    the file is loading. Confirm the selector keeps focus until completion or cancellation. The
+    action should resume only if still current and leave the capture's destination choice available.
 
 ## Personal thoughts on captures
 

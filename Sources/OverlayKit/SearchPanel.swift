@@ -11,6 +11,7 @@ public struct SearchRow: Sendable {
     public var meta: String
     public var kind: Kind
     public var thumbnailLoader: (@MainActor () async -> NSImage?)?
+    package var reviewSession: (@MainActor () -> Void)?
     public init(id: String, title: String, titleMatches: [NSRange] = [], snippet: String = "",
                 snippetMatches: [NSRange] = [], meta: String = "", kind: Kind = .text,
                 thumbnailLoader: (@MainActor () async -> NSImage?)? = nil) {
@@ -57,11 +58,13 @@ final class SearchPanelView: OverlaySurface {
     private let message = label("", font: OverlayTheme.messageFont, color: OverlayTheme.secondaryColor)
     private let footer = FlippedView()
     private let thoughtHint = KeycapView(key: "⇧↵", caption: "Thought", color: OverlayTheme.tertiaryColor)
+    private let reviewHint = KeycapView(key: PanelShortcuts.reviewSession.glyph, caption: "Review", color: OverlayTheme.tertiaryColor)
     private lazy var hints: [KeycapView] = [
         KeycapView(key: "↵", caption: "Copy", color: OverlayTheme.tertiaryColor),
         KeycapView(key: "⌘↵", caption: "Open", color: OverlayTheme.tertiaryColor),
         KeycapView(key: "⌥↵", caption: "Show in Finder", color: OverlayTheme.tertiaryColor),
         thoughtHint,
+        reviewHint,
         KeycapView(key: "esc", caption: "Close", color: OverlayTheme.tertiaryColor)
     ]
     private var entries: [(view: NSView, height: CGFloat)] = []
@@ -174,6 +177,11 @@ final class SearchPanelView: OverlaySurface {
         let hidden = !(selectedRow.map { $0.kind == .text || $0.kind == .image } ?? false)
         if thoughtHint.isHidden != hidden {
             thoughtHint.isHidden = hidden
+            needsLayout = true
+        }
+        let hideReview = selectedRow?.reviewSession == nil
+        if reviewHint.isHidden != hideReview {
+            reviewHint.isHidden = hideReview
             needsLayout = true
         }
         layoutSubtreeIfNeeded()
@@ -393,6 +401,12 @@ public final class SearchPanelController: NSObject, NSTextFieldDelegate {
         content.select(index)
     }
     private func handleKey(_ event: NSEvent) -> Bool {
+        if PanelShortcuts.reviewSession.matches(event) {
+            guard let selection, let review = rows[selection].reviewSession else { return false }
+            pendingAction = review
+            dismiss()
+            return true
+        }
         guard let command = OverlayKeyCommand(event) else { return false }
         switch command {
         case .moveDown, .moveUp:

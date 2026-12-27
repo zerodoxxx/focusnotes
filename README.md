@@ -34,9 +34,13 @@ quick note in a floating panel. Everything lands in plain Markdown files you own
   On macOS, focusnotes still opens if it can’t read a queued capture after a rename. While access is blocked,
   a capture shortcut shows a warning without reading your selection or taking a screenshot. Once you restore
   access, the next capture or save finishes the rename and replays queued captures without a restart.
+- **Session review.** Choose **Review Current Session** from the menu bar or Windows tray to jump
+  straight into your active session. **Review Session…** lists every session, most recent first.
+  Switch between **By source** and **By time** without losing your place. Read or edit thoughts
+  alongside excerpts and images, follow the original links, and refresh when new captures arrive.
+  Reviewing a different session leaves your capture destination unchanged.
 - **Search.** Add a personal thought to a text or image capture from its save toast or search result. FocusNotes saves the thought in the Markdown note under **My thought**. Both keyword search and optional on-device semantic search find the capture by its thought. Copy still copies the original text or image.
-- **No focus stealing.** focusnotes never activates itself; every action has a global shortcut and a toast confirms
-  the save.
+- **No focus stealing.** On macOS, your current app stays active while you capture. A toast confirms the save.
 - **Plain Markdown, on-device.** Notes are ordinary `.md` files that work with Obsidian or any editor. Note content,
   captures and search queries never leave your Mac.
 
@@ -63,7 +67,14 @@ Save as New Note still work. Press it again, or <kbd>⌘N</kbd> on a blank edito
 already on; <kbd>⇧⌘N</kbd> still switches it back to the session, and <kbd>⌘N</kbd> on a blank editor keeps it outside.
 Saving or closing resets that destination; the next quick note or normal capture uses the session again.
 
-In search, press <kbd>⇧↩</kbd> (Shift+Enter on Windows) on a text or image capture to open its thought editor. <kbd>⌘S</kbd> or <kbd>⌘↩</kbd> saves on macOS; Ctrl+S or Ctrl+Enter saves on Windows. Escape closes the editor and keeps a draft until quit, including edits made while a save is pending. If a capture excerpt ends inside an open code fence, close the fence in Markdown before retrying a nonempty thought save. The failed save leaves the note unchanged and keeps the draft until quit. Submitted thought saves are included in the bounded shutdown drain. If another editor replaces the note as FocusNotes saves a thought, FocusNotes retries with the replacement. If a further conflict prevents a safe save, it reports the failure and may keep a recovery copy beside the note.
+In search, select a session capture and press <kbd>⌘R</kbd> or <kbd>Ctrl+R</kbd> on Windows to
+highlight it in [session review](docs/reference.md#session-review). You can still open the Markdown
+file with <kbd>⌘↩</kbd> or <kbd>Ctrl+Enter</kbd> on Windows.
+
+In review, use <kbd>⌥↑</kbd> and <kbd>⌥↓</kbd> on macOS or <kbd>Alt+↑</kbd> and <kbd>Alt+↓</kbd>
+on Windows to move between captures. Press <kbd>⌘R</kbd> or <kbd>Ctrl+R</kbd> to refresh the open session.
+
+In search, press <kbd>⇧↩</kbd> (Shift+Enter on Windows) on a text or image capture to open its thought editor. <kbd>⌘S</kbd> or <kbd>⌘↩</kbd> saves on macOS; Ctrl+S or Ctrl+Enter saves on Windows. Escape closes the editor and keeps a draft until quit, including edits made while a save is pending. Search and review reopen the same draft for a capture in the same session file. If a capture excerpt ends inside an open code fence, close the fence in Markdown before retrying a nonempty thought save. The failed save leaves the note unchanged and keeps the draft until quit. Submitted thought saves are included in the bounded shutdown drain. If another editor replaces the note as FocusNotes saves a thought, FocusNotes retries with the replacement. If a further conflict prevents a safe save, it reports the failure and may keep a recovery copy beside the note.
 
 Outside-session capture shortcuts open **Add to note…** immediately, even without a session; <kbd>esc</kbd>
 saves to Inbox. For a normal capture, pressing the same shortcut again while its save toast is visible
@@ -343,7 +354,7 @@ swift run OverlayGallery                      # render UI snapshots to build/gal
 | `App` | The menu-bar app: shortcuts, capture flow, sessions, menu |
 | `Core` | Headless logic: the Markdown vault, journaling, the SQLite FTS5 search index |
 | `CaptureKit` | Global hotkeys, text selection and screen-area capture |
-| `OverlayKit` | Panels: quick note, search, toasts, capture input |
+| `OverlayKit` | Quick note, search, session review, toasts and capture input |
 | `EmbedKit` / `EmbedHelper` | The on-device embedding engine for semantic search |
 | `OverlayGallery` | UI snapshots and behaviour checks for `OverlayKit` |
 

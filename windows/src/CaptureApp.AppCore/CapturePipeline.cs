@@ -86,12 +86,15 @@ public sealed class CapturePipeline : IDisposable
     /// <summary>Vault-relative note id (like SearchHit.NotePath); resolve with Vault.NoteLocation before writing.</summary>
     public string? NotePathFor(Guid captureId) => Index.Capture(captureId)?.NotePath;
 
-    public Task SetThoughtAsync(string? text, Guid captureId, string notePath) => Task.Run(() =>
+    public Task SetThoughtAsync(string? text, Guid captureId, string notePath) =>
+        SetThoughtAsync(text, captureId, notePath, followIndex: true);
+
+    internal Task SetThoughtAsync(string? text, Guid captureId, string notePath, bool followIndex) => Task.Run(() =>
     {
         Locked(() =>
         {
             string? current = null;
-            try { current = Index.Capture(captureId)?.NotePath; }
+            try { if (followIndex) current = Index.Capture(captureId)?.NotePath; }
             catch (Exception error) { logger.Error($"Thought destination index lookup failed: {error}"); }
             var destination = current is null ? notePath : Vault.NoteLocation(current).Url;
             writer.SetThought(text, captureId, destination, DateTimeOffset.Now);
@@ -101,18 +104,22 @@ public sealed class CapturePipeline : IDisposable
         });
     });
 
-    public Task<string?> SavedThoughtAsync(Guid captureId, string notePath) => Task.Run(() =>
+    public async Task<string?> SavedThoughtAsync(Guid captureId, string notePath) =>
+        (await ReadThoughtAsync(captureId, notePath).ConfigureAwait(false)).Thought;
+
+    internal Task<(string NoteId, string? Thought)> ReadThoughtAsync(Guid captureId, string notePath) => Task.Run(() =>
     {
         string? current = null;
         try { current = Index.Capture(captureId)?.NotePath; }
         catch (Exception error) { logger.Error($"Thought destination index lookup failed: {error}"); }
         var destination = current is null ? notePath : Vault.NoteLocation(current).Url;
-        var bytes = Vault.FileSnapshotForNoteId(Vault.NoteId(destination))?.Contents ?? throw new FileNotFoundException(destination);
+        var noteId = Vault.NoteId(destination);
+        var bytes = Vault.FileSnapshotForNoteId(noteId)?.Contents ?? throw new FileNotFoundException(destination);
         var contents = new System.Text.UTF8Encoding(false, true).GetString(bytes);
         var parsed = NoteParser.Parse(contents, destination, "", TimeZone);
         var block = parsed.Blocks.FirstOrDefault(block => block.CaptureId == captureId)
             ?? throw new ThoughtWriteException(ThoughtWriteError.CaptureNotFound);
-        return block.Thought;
+        return (noteId, block.Thought);
     });
 
     public CaptureJob PrepareText(string text, CaptureSource source, string? noteTitle = null, string? noteDraft = null,

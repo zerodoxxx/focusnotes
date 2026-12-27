@@ -108,6 +108,7 @@ func generateGallery() async throws {
         func save(_ view: NSView, _ name: String) throws {
             try writePNG(view, appearance: appearance, to: directory.appendingPathComponent("\(name)-\(suffix).png"))
         }
+        try await saveSessionReviewPreviews(save)
         for (style, title, subtitle, stem) in [
             (Toast.Style.success, "Capture saved", "Added to System Design", "success"),
             (.warning, "Choose a destination", "Your capture is waiting for a note", "warning"),
@@ -266,10 +267,12 @@ func acquireCheckLock() throws {
     }
 }
 
-NSApplication.shared.setActivationPolicy(.accessory)
+let arguments = Array(CommandLine.arguments.dropFirst())
+// AppKit may activate an accessory process at launch even with no visible windows.
+// Only the simulated run has no need to accept real keyboard focus.
+NSApplication.shared.setActivationPolicy(arguments == ["--check"] ? .prohibited : .accessory)
 NSApplication.shared.finishLaunching()
 do {
-    let arguments = Array(CommandLine.arguments.dropFirst())
     if arguments.first == "--live" {
         guard arguments.count == 2 else { throw GalleryError("Usage: OverlayGallery --live <toast|input|search>") }
         let live = LiveGallery()

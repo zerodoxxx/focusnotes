@@ -15,12 +15,12 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
     private readonly TextBlock spinner = Ui.Icon("arrow.triangle.2.circlepath", "Secondary", Tokens.SpinnerSize);
     private readonly RotateTransform rotation = new();
     private readonly List<ChoiceRowView> resultRows = [];
-    private readonly List<(string Id, SearchRowKind Kind, double Top)> resultInfo = [];
+    private readonly List<(string Id, SearchRowKind Kind, double Top, bool CanReview)> resultInfo = [];
     private string? firstClickId;
     private CancellationTokenSource? thumbnails;
     private ChoiceRowView? selectedRow;
     private WrapPanel? footer;
-    private KeycapView? thoughtHint;
+    private KeycapView? thoughtHint, reviewHint;
     private double baseHeight;
     private bool loading;
     public event Action<int>? Selected;
@@ -50,7 +50,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
             next?.SetSearchSelected(true);
             selectedRow = next;
         }
-        UpdateThoughtHint(value);
+        UpdateActionHints(value);
         ScrollToSelection();
     }
     private void ScrollToSelection()
@@ -79,7 +79,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         var anchor = new ScrollAnchor(null, offset);
         for (var i = 0; i < resultRows.Count; i++)
         {
-            var (id, _, top) = resultInfo[i];
+            var (id, _, top, _) = resultInfo[i];
             if (top >= offset + scroll.ViewportHeight) break;
             if (top + Tokens.ResultHeight <= offset || !surviving.Contains(id)) continue;
             var preferred = navigated && resultRows[i] == selectedRow;
@@ -144,7 +144,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
                 };
                 document.Children.Add(row);
                 resultRows.Add(row);
-                resultInfo.Add((model.Id, model.Kind, documentTop));
+                resultInfo.Add((model.Id, model.Kind, documentTop, model.Review is not null));
                 documentTop += Tokens.ResultHeight;
                 if (selected == rowIndex) selectedRow = row;
                 if (model.ThumbnailLoader is { } loader && row.Thumbnail is { } image && thumbnails is not null)
@@ -175,7 +175,7 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
         top += listHeight;
         Ui.Place(Body, Ui.Separator(), Tokens.Padding, top, width, Tokens.BorderWidth);
         footer = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        thoughtHint = null;
+        thoughtHint = reviewHint = null;
         var hints = new List<(string, string)> { ("Enter", "Copy"), ("Ctrl+Enter", "Open"), ("Alt+Enter", "Show in File Explorer") };
         hints.Add(("Esc", "Close"));
         foreach (var (key, label) in hints)
@@ -183,25 +183,28 @@ public sealed class SearchPanelView : OverlaySurface, IDisposable
             var hint = new KeycapView(key, label) { Margin = new Thickness(Tokens.Zero, Tokens.Zero, Tokens.FooterHintGap, Tokens.Zero) }; footer.Children.Add(hint);
         }
         Ui.Place(Body, footer, Tokens.Padding, top + Tokens.BorderWidth, width, Tokens.FooterHeight);
-        UpdateThoughtHint(selected);
+        UpdateActionHints(selected);
     }
-    private void UpdateThoughtHint(int? selection)
+    private void UpdateActionHints(int? selection)
     {
-        var show = hasThought && selection is { } index && index >= 0 && index < resultInfo.Count
-            && resultInfo[index].Kind is SearchRowKind.Text or SearchRowKind.Image;
-        if (footer is null || show == (thoughtHint is not null)) return;
-        if (show)
+        if (footer is null) return;
+        var index = selection ?? -1;
+        var valid = index >= 0 && index < resultInfo.Count;
+        var thought = valid && hasThought && resultInfo[index].Kind is SearchRowKind.Text or SearchRowKind.Image;
+        var review = valid && resultInfo[index].CanReview;
+        if (thought == (thoughtHint is not null) && review == (reviewHint is not null)) return;
+        if (thoughtHint is not null) footer.Children.Remove(thoughtHint);
+        if (reviewHint is not null) footer.Children.Remove(reviewHint);
+        KeycapView Add(string key, string label)
         {
-            thoughtHint = new KeycapView("Shift+Enter", "Thought") { Margin = new Thickness(Tokens.Zero, Tokens.Zero, Tokens.FooterHintGap, Tokens.Zero) };
-            footer.Children.Insert(footer.Children.Count - 1, thoughtHint);
+            var hint = new KeycapView(key, label) { Margin = new Thickness(0, 0, Tokens.FooterHintGap, 0) };
+            footer.Children.Insert(footer.Children.Count - 1, hint);
+            return hint;
         }
-        else
-        {
-            if (thoughtHint is { } hint) footer.Children.Remove(hint);
-            thoughtHint = null;
-        }
-        footer.Height = show ? Tokens.FooterHeight * 2 : Tokens.FooterHeight;
-        Height = baseHeight + (show ? Tokens.FooterHeight : Tokens.Zero);
+        thoughtHint = thought ? Add("Shift+Enter", "Thought") : null;
+        reviewHint = review ? Add("Ctrl+R", "Review") : null;
+        footer.Height = thought || review ? Tokens.FooterHeight * 2 : Tokens.FooterHeight;
+        Height = baseHeight + (thought || review ? Tokens.FooterHeight : Tokens.Zero);
     }
     private static async Task LoadThumbnail(Func<CancellationToken, Task<ImageSource?>> loader, Image image, CancellationToken token)
     {
@@ -332,8 +335,17 @@ public sealed class SearchPanelController
     private void HandleKey(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (TryReview(key, Keyboard.Modifiers)) { e.Handled = true; return; }
         if (key == Key.Down || key == Key.Up) { if (rows.Count > 0) Select(Math.Clamp((selection ?? 0) + (key == Key.Down ? 1 : -1), 0, rows.Count - 1)); e.Handled = true; }
         if (key == Key.Enter) { if (selection is { } index) Perform(index, Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? SearchAction.Open : Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) ? SearchAction.Reveal : Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? SearchAction.Thought : SearchAction.Primary); e.Handled = true; }
+    }
+    internal bool TryReview(Key key, ModifierKeys modifiers)
+    {
+        if (key != Key.R || modifiers != ModifierKeys.Control || selection is not { } selected
+            || rows[selected].Review is not { } review || panel is null) return false;
+        pendingAction = review;
+        panel.Dismiss();
+        return true;
     }
     internal static SearchAction ResolveAction(SearchAction kind, SearchRow row, bool hasThought)
         => kind == SearchAction.Thought && (!hasThought || row.Kind is not (SearchRowKind.Text or SearchRowKind.Image))

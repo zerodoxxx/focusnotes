@@ -61,6 +61,20 @@ internal static class Fixtures
         yield return Input("session-picker-empty", "Select a session…", "zzz", [], null, "Multiple sessions found with the given name", "Enter resumes · Ctrl+Enter renames");
         yield return Input("session-rename", "Name this session", "System Design", [], null, "Rename and resume session", "Enter renames and resumes · Esc returns to sessions");
         yield return Input("session-rename-error", "Name this session", "Daily sync", [], null, "Rename and resume session", "Check the name and file access. Existing files are kept.");
+        SessionReviewView Review()
+        {
+            var view = new SessionReviewView(new Size(Tokens.SearchWidth, 560), "Operating Systems");
+            var first = new ReviewRow(Guid.NewGuid(), "article", "Round-robin scheduling", "example.org", "10:04",
+                "A shorter time slice improves responsiveness.", "Switching more often has a cost.",
+                null, "Choosing a time slice", "https://example.org/post#choosing-a-time-slice", () => { }, () => { });
+            var second = first with { Id = Guid.NewGuid(), Time = "10:12", Excerpt = "Workloads respond differently.",
+                Thought = null, SourceLabel = "Open passage", Target = "https://example.org/post#:~:text=Workloads%20respond%20differently" };
+            var pdf = new ReviewRow(Guid.NewGuid(), "document", "Lecture 4.pdf", "PDF", "10:08",
+                "Every process gets one time quantum.", null, null, "Page 12 · Open PDF", @"C:\Lecture 4.pdf", () => { }, () => { });
+            view.Update("Scheduling", grouped => grouped ? [first, second, pdf] : [first, pdf, second], null);
+            return view;
+        }
+        yield return new Fixture("session-review", Review, Tokens.SearchWidth, 560);
         ToastView ActionToast() => new(new Toast(ToastStyle.Success, "Saved to Biology", Action: new ToastAction("Add a thought", () => { })));
         yield return new Fixture("toast-thought-action", ActionToast, ActionToast().Width, Tokens.ToastHeight);
         var thought = new ThoughtEditorContent("Cell signalling", "Biology · Today", "Cells communicate through chemical signals. Receptors translate these signals into changes inside the cell.", null, "Connect this to the feedback loop from yesterday.");

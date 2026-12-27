@@ -15,7 +15,10 @@ public readonly record struct TextMatch(int Start, int Length);
 public enum SearchRowKind { Text, Image, Note }
 public sealed record SearchRow(string Id, string Title, string Snippet = "", string Meta = "", SearchRowKind Kind = SearchRowKind.Text,
     IReadOnlyList<TextMatch>? TitleMatches = null, IReadOnlyList<TextMatch>? SnippetMatches = null,
-    Func<CancellationToken, Task<ImageSource?>>? ThumbnailLoader = null);
+    Func<CancellationToken, Task<ImageSource?>>? ThumbnailLoader = null)
+{
+    internal Action? Review { get; init; }
+}
 public sealed record SearchSection(string Title, IReadOnlyList<SearchRow> Rows, string? ErrorMessage = null);
 public enum SearchAction { Primary, Open, Reveal, Thought }
 public sealed record SearchActions(Action<SearchRow> Primary, Action<SearchRow> Open, Action<SearchRow> Reveal,

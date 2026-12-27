@@ -165,6 +165,24 @@ struct CapturePipeline: Sendable {
 
     func currentSession() async -> Session? { await sessions.current() }
 
+    func sessionsForReview() async throws -> [SessionCandidate] {
+        try await sessions.reviewCandidates()
+    }
+
+    @concurrent
+    func sessionReview(notePath: String, focus: UUID? = nil) async throws -> SessionReview {
+        try SessionReview(vault: vault, notePath: notePath, calendar: calendar, focus: focus)
+    }
+
+    @concurrent
+    func reviewUpdateNotice(since previous: SessionReview) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        guard let latest = try? await sessionReview(notePath: previous.notePath) else { return "Session unavailable" }
+        if latest.title == previous.title, latest.timeline == previous.timeline { return nil }
+        let known = Set(previous.timeline.map(\.id))
+        return latest.timeline.contains { !known.contains($0.id) } ? "New captures available" : "Session changed"
+    }
+
     func startSession(name: String, in folder: NoteFolder) async throws -> Session {
         try await recoverSessionIdentity()
         return try await sessions.start(name: name, in: folder)
@@ -379,9 +397,9 @@ struct CapturePipeline: Sendable {
         return note.blocks.first { $0.captureID == id }?.thought
     }
 
-    func setThought(_ text: String, forCapture id: UUID, inNoteAt url: URL) async throws {
+    func setThought(_ text: String, forCapture id: UUID, inNoteAt url: URL, followIndex: Bool = true) async throws {
         try await recoverPendingRename(allowFileRename: false)
-        let destination = await noteURL(forCapture: id, fallback: url) ?? url
+        let destination = followIndex ? await noteURL(forCapture: id, fallback: url) ?? url : url
         try await writer.setThought(text, forCapture: id, inNoteAt: destination, at: Date())
         do {
             try await index.reindex(note: destination)

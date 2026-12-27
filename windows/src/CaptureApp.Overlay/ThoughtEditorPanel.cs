@@ -112,13 +112,16 @@ public sealed class ThoughtEditorPanel
     public int InstanceId => generation;
     internal ThoughtEditorView? ViewForChecks => view;
 
-    public void Present(Guid captureId, ThoughtEditorContent content, Action<string> onSave, Action<string> onClose)
+    public void Present(Guid captureId, ThoughtEditorContent content, Action<string> onSave, Action<string> onClose) =>
+        Present(captureId, content, onSave, onClose, null);
+
+    internal void Present(Guid captureId, ThoughtEditorContent content, Action<string> onSave, Action<string> onClose, OverlayWindow? returnPanel)
     {
         Finish(true);
         var token = ++generation;
         var editor = new ThoughtEditorView(content);
         // Sticky like the quick note, so session prompts, other panels and captures leave the draft open.
-        var window = new OverlayWindow(editor) { IsSticky = true, KeepsOpenOnHandoff = true };
+        var window = new OverlayWindow(editor) { IsSticky = true, KeepsOpenOnHandoff = true, ReturnPanel = returnPanel };
         panel = window; view = editor; close = onClose; CaptureId = captureId; saving = false;
         window.Dismissed += _ => { if (generation == token) Finish(true, alreadyDismissed: true); };
         window.Closed += (_, _) => { if (generation == token) Finish(true, alreadyDismissed: true); };

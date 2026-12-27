@@ -190,6 +190,70 @@ public sealed class ThoughtTests
     }
 
     [Fact]
+    public async Task CopiedCaptureKeepsReviewDraftAndPendingSaveBoundToEachFile()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = new List<(string? Text, string Path)>();
+        var composer = new ThoughtComposer(async (text, _, path) =>
+        {
+            writes.Add((text, path));
+            if (path == "a.md") { started.SetResult(); await finish.Task; }
+        });
+        var id = Guid.NewGuid();
+        var a = new ThoughtComposer.Identity(id, "a.md");
+        var b = new ThoughtComposer.Identity(id, "b.md");
+        composer.Begin(a, "saved A", () => Task.FromResult("a.md"));
+        var saving = composer.SaveAsync(a, "submitted A");
+        await started.Task;
+        Assert.Equal("saved B", composer.Begin(b, "saved B", () => Task.FromResult("b.md")));
+        composer.Close(b, "submitted A");
+        finish.SetResult();
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await saving);
+        Assert.Equal("submitted A", composer.Begin(b, "saved B", () => Task.FromResult("b.md")));
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(b, "submitted A"));
+        Assert.Equal(new (string? Text, string Path)[] { ("submitted A", "a.md"), ("submitted A", "b.md") }, writes);
+    }
+
+    [Fact]
+    public async Task SearchResumesReviewDraftAndSavesInOrderInTheResolvedSession()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var session = pipeline.StartSession("Study");
+        var capture = pipeline.Commit(pipeline.PrepareText("passage", new()));
+        var id = capture.CaptureId;
+        var composer = new ThoughtComposer(coordinator.SetThoughtAsync);
+        var review = new ThoughtComposer.Identity(id, session.NotePath);
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        composer.Begin(review, null, () => release.Task);
+        var older = composer.SaveAsync(review, "older", coordinator.SetReviewThoughtAsync);
+        composer.Close(review, "unfinished");
+
+        // A stale search hit must use the file actually read, even if its fallback path is different.
+        var read = await pipeline.ReadThoughtAsync(id, pipeline.Vault.ManagedUrl("Sessions/Old.md"));
+        var search = ThoughtComposer.Identity.ForNote(id, read.NoteId);
+        var started = false;
+        var draft = composer.Begin(search, read.Thought, () =>
+        {
+            started = true;
+            return Task.FromResult(capture.Destination.Url);
+        }, savedStateLoaded: true);
+        var newer = composer.SaveAsync(search, "newer");
+        var overtook = started;
+        release.SetResult(capture.Destination.Url);
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await older);
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await newer);
+
+        Assert.Equal("unfinished", draft);
+        Assert.False(overtook);
+        var persisted = SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).Find(id)?.Thought;
+        Assert.Equal("newer", persisted);
+        Assert.Equal("newer", composer.Begin(review, persisted, () => Task.FromResult(capture.Destination.Url)));
+    }
+
+    [Fact]
     public void ComposerRestoresDraftBeforeDifferentSavedTextAndDropsUnchangedDraft()
     {
         var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);

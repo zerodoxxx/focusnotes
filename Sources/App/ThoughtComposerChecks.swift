@@ -46,6 +46,45 @@ func checkThoughtComposer() async throws {
     try await checkThoughtReadScope()
     try await checkThoughtRenameDestination()
     try await checkThoughtSaveDuringQuit()
+    // Copies can contain the same capture ID; each review keeps its own draft and destination.
+    let copiedID = UUID()
+    let copyA = ThoughtComposer.Identity(captureID: copiedID, sessionPath: "A.md")
+    let copyB = ThoughtComposer.Identity(captureID: copiedID, sessionPath: "B.md")
+    let copyURLA = URL(fileURLWithPath: "/vault/A.md")
+    let copyURLB = URL(fileURLWithPath: "/vault/B.md")
+    var copyWrites: [(String, URL)] = []
+    var releaseCopy: CheckedContinuation<Void, Never>?
+    var copyStarted: CheckedContinuation<Void, Never>?
+    let copies = ThoughtComposer { text, _, url in
+        copyWrites.append((text, url))
+        if url == copyURLA {
+            await withCheckedContinuation { continuation in
+                releaseCopy = continuation
+                copyStarted?.resume()
+                copyStarted = nil
+            }
+        }
+    }
+    _ = copies.begin(copyA, savedThought: "saved A", destination: { copyURLA })
+    var savingCopy: Task<ThoughtComposer.SaveOutcome, Never>?
+    await withCheckedContinuation { started in
+        copyStarted = started
+        savingCopy = Task { @MainActor in await copies.save(copyA, text: "submitted A") }
+    }
+    guard copies.begin(copyB, savedThought: "saved B", destination: { copyURLB }) == "saved B" else {
+        throw SelfTestFailure("Copied capture inherited another file's thought")
+    }
+    copies.close(copyB, text: "submitted A")
+    releaseCopy?.resume()
+    guard await savingCopy?.value == .saved,
+          copies.begin(copyB, savedThought: "saved B", destination: { copyURLB }) == "submitted A",
+          copyWrites.count == 1, copyWrites[0].0 == "submitted A", copyWrites[0].1 == copyURLA else {
+        throw SelfTestFailure("A copied capture save changed another file's draft or destination")
+    }
+    guard await copies.save(copyB, text: "submitted A") == .saved,
+          copyWrites.count == 2, copyWrites[1].1 == copyURLB else {
+        throw SelfTestFailure("Copied capture saved to the wrong file")
+    }
     let a = UUID(), b = UUID()
     let noteA = URL(fileURLWithPath: "/vault/A.md"), noteB = URL(fileURLWithPath: "/vault/B.md")
     var writes: [(String, UUID, URL)] = []

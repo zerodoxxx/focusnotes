@@ -158,6 +158,10 @@ internal sealed partial class AppController
             case MenuIds.CaptureAreaOutsideSession: AfterMenu(() => Capture(CaptureTrigger.Region, false, FrontmostContext.Capture(), outsideSession: true)); break;
             case MenuIds.Search: OpenSearch(); break;
             case MenuIds.Session: ToggleSession(); break;
+            case MenuIds.ReviewCurrentSession:
+                if (RequireConsent() && Coordinator.ActiveSession is { } current) OpenReview(current.NotePath);
+                break;
+            case MenuIds.ReviewSession: OpenReviewPicker(); break;
             case MenuIds.WriteNote: OpenNoteEditor(); break;
             case MenuIds.WriteNoteOutsideSession: OpenNoteEditor(null, outsideSession: true); break;
             case MenuIds.AddSubheading: OpenSubheading(); break;

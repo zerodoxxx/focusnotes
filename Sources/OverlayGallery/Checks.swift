@@ -66,6 +66,7 @@ func settle(until condition: () -> Bool) async throws {
 func runBehaviorChecks() async throws {
     try checkMarkdownStyler()
     try await checkProgressiveSearch()
+    try await checkSessionReview()
     let interactive = OverlayPanel(interactive: true, size: .zero)
     let passive = OverlayPanel(interactive: false, size: .zero)
     try require(interactive.styleMask.contains(.nonactivatingPanel), "Missing permanent nonactivating style")

@@ -1,0 +1,21 @@
+{
+  "captureIDs": [
+    "00000000-0000-4000-8000-000000000001",
+    "00000000-0000-4000-8000-000000000002",
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000004",
+    "00000000-0000-4000-8000-000000000005",
+    "00000000-0000-4000-8000-000000000006",
+    "00000000-0000-4000-8000-000000000007"
+  ],
+  "timeline": ["First clip", "![](../assets/shot.png)", "Second clip", "Another page", "Offline clip", "Unattributed", "Typed note"],
+  "groups": [["First clip", "Second clip"], ["![](../assets/shot.png)", "Another page"], ["Offline clip"], ["Unattributed"], ["Typed note"]],
+  "labels": ["Choosing a time slice", "Page 12 · Open PDF", "Part two", "Page 13 · Open PDF", null, null, null],
+  "windowsLabels": ["Choosing a time slice", "Page 12 · PDF unavailable on this device", "Part two", "Page 13 · PDF unavailable on this device", null, null, null],
+  "sources": ["Article", "Paper.pdf", "Article", "Paper.pdf", "Local notes", "Unknown source", "Typed note"],
+  "details": ["example.org", "PDF", "example.org", "PDF", "Reader", null, null],
+  "pages": [null, 12, null, 13, null, null, null],
+  "links": ["https://example.org/read?id=1#choosing-a-time-slice", "file:///Users/Reader/Paper.pdf", "https://example.org/read?id=1#part-two:~:text=private%20text", "file:///Users/Reader/Paper.pdf", null, null, null],
+  "thought": "A thought",
+  "asset": "assets/shot.png"
+}

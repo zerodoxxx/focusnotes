@@ -7,6 +7,7 @@ enum OverlayKeyCode {
     static let v: UInt16 = 9
     static let x: UInt16 = 7
     static let z: UInt16 = 6
+    static let r: UInt16 = 15
     static let o: UInt16 = 31
     static let p: UInt16 = 35
     static let k: UInt16 = 40
@@ -36,6 +37,7 @@ struct KeyBinding {
 }
 
 enum PanelShortcuts {
+    static let reviewSession = KeyBinding(keyCodes: [OverlayKeyCode.r], modifiers: .command, exact: true, glyph: "⌘R")
     static let toggleActions = KeyBinding(keyCodes: [OverlayKeyCode.k], modifiers: .command, exact: true, glyph: "⌘K")
     static let toggleBrowse = KeyBinding(keyCodes: [OverlayKeyCode.p], modifiers: .command, exact: true, glyph: "⌘P")
     static let save = KeyBinding(keyCodes: [OverlayKeyCode.returnKey, OverlayKeyCode.keypadEnter], modifiers: .command, exact: false, glyph: "⌘↩")

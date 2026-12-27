@@ -20,10 +20,13 @@ internal static class ThoughtEditorChecks
     internal static void Run(Application app)
     {
         SaveCompletionKeepsNewerText();
+        CopiedReviewEditorsKeepTheirDrafts(app);
+        SearchAndReviewShareOneSessionDraft(app);
         AnotherPanelKeepsTheDraftOpen();
         IndexFailureFallsBackToCommitAndSearchHit(app);
         ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: false);
         ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: true);
+        MissingReviewSourceKeepsPendingCaptureRoutable(app);
         NewerEditorWinsOverDelayedSearchRead(app, readFails: false);
         NewerEditorWinsOverDelayedSearchRead(app, readFails: true);
         DestinationDoesNotRetainScreenshot(app);
@@ -54,6 +57,64 @@ internal static class ThoughtEditorChecks
             Assert.NotEqual(stale, editor.InstanceId);
         }
         finally { editor.Dismiss(); }
+    }
+
+    private static void CopiedReviewEditorsKeepTheirDrafts(Application app)
+    {
+        WithController(app, controller =>
+        {
+            var id = Guid.NewGuid();
+            var content = new ThoughtEditorContent("Source", null, "capture", null, "");
+            var editor = controller.ThoughtEditorForChecks;
+            void Open(string path, string saved) => controller.PresentThought(id, content, saved,
+                () => Task.FromResult(path), savedStateLoaded: true, notePath: "Sessions/" + path, followIndex: false);
+
+            Open("a.md", "saved A");
+            editor.ViewForChecks!.Editor.Text = "draft A";
+            Open("b.md", "saved B");
+            Assert.Equal("saved B", editor.CurrentText);
+            editor.ViewForChecks!.Editor.Text = "draft B";
+            Open("a.md", "saved A");
+            Assert.Equal("draft A", editor.CurrentText);
+            Open("b.md", "saved B");
+            Assert.Equal("draft B", editor.CurrentText);
+            editor.Dismiss();
+        });
+    }
+
+    private static void SearchAndReviewShareOneSessionDraft(Application app)
+    {
+        var host = new UiHost(app.Dispatcher, _ => "Ctrl+Q", () => "", () => { });
+        WithController(app, controller =>
+        {
+            Complete(controller.Coordinator.StartSessionAsync("Study"));
+            var session = Assert.IsType<Session>(controller.Coordinator.ActiveSession);
+            var capture = PendingCaptures.Selection("passage", new());
+            Complete(app.Dispatcher.InvokeAsync(() => controller.Coordinator.StageAsync(capture)).Task.Unwrap());
+            DrainDispatcher(app);
+            var add = Assert.Single(app.Windows.OfType<OverlayWindow>().Where(w => w.IsVisible)
+                .SelectMany(w => WpfTree.Descendants(w)).OfType<Button>(), b => AutomationProperties.GetName(b) == "Add a thought");
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Complete(controller.Coordinator.SettleCapturesAsync());
+            DrainDispatcher(app);
+            var hit = Assert.IsType<SearchHit>(controller.Pipeline.Index.Capture(capture.Id));
+            var editor = controller.ThoughtEditorForChecks;
+            void Review() => controller.PresentThought(capture.Id, new("Source", null, "passage", null), null,
+                () => Task.FromResult(controller.Pipeline.Vault.ManagedUrl(session.NotePath)),
+                savedStateLoaded: true, notePath: session.NotePath, followIndex: false);
+
+            Assert.Equal(capture.Id, editor.CaptureId);
+            editor.ViewForChecks!.Editor.Text = "from toast";
+            Review();
+            Assert.Equal("from toast", editor.CurrentText);
+            editor.ViewForChecks!.Editor.Text = "from review";
+            Complete(app.Dispatcher.InvokeAsync(() => controller.OpenThoughtAsync(hit, capture.Id)).Task.Unwrap());
+            Assert.Equal("from review", editor.CurrentText);
+            editor.ViewForChecks!.Editor.Text = "from search";
+            Review();
+            Assert.Equal("from search", editor.CurrentText);
+            editor.Dismiss();
+        }, host);
     }
 
     private static void AnotherPanelKeepsTheDraftOpen()
@@ -156,6 +217,29 @@ internal static class ThoughtEditorChecks
         }, host);
     }
 
+    private static void MissingReviewSourceKeepsPendingCaptureRoutable(Application app)
+    {
+        var host = new UiHost(app.Dispatcher, _ => "Ctrl+Q", () => "", () => { });
+        WithController(app, controller =>
+        {
+            var pending = PendingCaptures.Selection("Still choosing where to save", new());
+            Complete(controller.Coordinator.StageAsync(pending));
+            DrainDispatcher(app);
+            var missing = Path.Combine(controller.Pipeline.Vault.Root, "Moved.pdf");
+            Assert.False(controller.TryOpenReviewSource(new ReviewLink("Open PDF", missing, true, null)));
+            DrainDispatcher(app);
+            Assert.Equal(pending.Id, controller.Coordinator.PendingWithToast?.Id);
+            Assert.True(host.StagedToastVisible);
+            Assert.DoesNotContain("Couldn't open that source", VisibleToastNames(app));
+            var redirected = controller.Coordinator.CommitPending(noteTitle: "Chosen destination");
+            Assert.NotNull(redirected);
+            Complete(redirected);
+            DrainDispatcher(app);
+            Assert.Equal("Chosen destination", redirected.GetAwaiter().GetResult().Destination.Title);
+            Assert.Contains("Couldn't open that source", VisibleToastNames(app));
+        }, host);
+    }
+
     private static void NewerEditorWinsOverDelayedSearchRead(Application app, bool readFails)
     {
         var host = new UiHost(app.Dispatcher, _ => "", () => "", () => { });
@@ -164,7 +248,7 @@ internal static class ThoughtEditorChecks
             var older = Guid.NewGuid();
             var newer = Guid.NewGuid();
             var readStarted = new TaskCompletionSource();
-            var delayed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delayed = new TaskCompletionSource<(string, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var first = app.Dispatcher.InvokeAsync(() => controller.OpenThoughtAsync(Hit(older), older, () =>
             {
                 readStarted.SetResult();
@@ -173,12 +257,12 @@ internal static class ThoughtEditorChecks
             Complete(readStarted.Task);
 
             var second = app.Dispatcher.InvokeAsync(() => controller.OpenThoughtAsync(Hit(newer), newer, () =>
-                Task.FromResult<string?>("newer thought"))).Task.Unwrap();
+                Task.FromResult<(string, string?)>(("Inbox.md", "newer thought")))).Task.Unwrap();
             Complete(second);
             Assert.Equal(newer, controller.ThoughtCaptureForChecks);
 
             if (readFails) { delayed.SetException(new IOException("Simulated note read failure.")); }
-            else { delayed.SetResult("older thought"); }
+            else { delayed.SetResult(("Inbox.md", "older thought")); }
             Complete(first);
             DrainDispatcher(app);
             Assert.Equal(newer, controller.ThoughtCaptureForChecks);

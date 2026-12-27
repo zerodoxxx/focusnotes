@@ -12,12 +12,38 @@ using static CaptureApp.App.Tests.WpfTree;
 namespace CaptureApp.App.Tests;
 
 [Collection("WPF application")]
-public sealed class SearchPanelTests
+public sealed class SearchPanelTests(WpfApplication wpf)
 {
+    [Fact]
+    public void ReviewHintTracksEligibleRowsIndependentlyOfThought()
+    {
+        wpf.OnSta(() =>
+        {
+            using var view = new SearchPanelView(hasThought: true);
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
+            });
+            view.Update([new("Recent", [
+                new SearchRow("capture", "Text") { Review = () => { } },
+                new SearchRow("note", "Typed", Kind: SearchRowKind.Note) { Review = () => { } },
+                new SearchRow("other", "Elsewhere")
+            ])], 0);
+            bool Has(string label) => Descendants(view).OfType<TextBlock>().Any(text => text.Text == label);
+            Assert.True(Has("Thought") && Has("Ctrl+R") && Has("Review"));
+            view.Select(1);
+            Assert.True(Has("Review"));
+            Assert.False(Has("Thought"));
+            view.Select(2);
+            Assert.False(Has("Review"));
+            Assert.True(Has("Thought"));
+        });
+    }
+
     [Fact]
     public void SelectionUpdatesThoughtFooterAndKeepsRowsAndThumbnails()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView(hasThought: true);
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -63,7 +89,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void SelectingAnotherResultKeepsRowsAndLoadedThumbnails()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -127,7 +153,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void DoubleClickRequiresTheSameHitAcrossRefinement()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             SearchRow[] rows = [new("a", "A"), new("b", "B")];
@@ -153,7 +179,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void RefinementKeepsTheScrolledRowAtTheSameOffset()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -179,7 +205,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void ReplacingResultsReloadsThumbnailsAndCancelsStaleRequests()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var requests = new List<CancellationToken>();
             var pending = new TaskCompletionSource<ImageSource?>();
