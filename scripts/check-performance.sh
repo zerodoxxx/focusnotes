@@ -26,10 +26,9 @@ case "$(uname -s)" in
       dotnet restore CaptureApp.sln --locked-mode
     fi
     filter='Category=Perf'
-    if [[ "${CAPTUREAPP_RUN_INTERACTIVE_TESTS:-}" == "1" ]]; then
-      filter+='|FullyQualifiedName~I_ThousandCapturesRestoreByteIdenticalFormatsAndReportHoldTimes'
-    else
-      echo "Clipboard hold-time benchmark skipped; set CAPTUREAPP_RUN_INTERACTIVE_TESTS=1 on an interactive desktop to include it."
+    if [[ "${CAPTUREAPP_RUN_INTERACTIVE_TESTS:-}" != "1" ]]; then
+      filter+='&Needs!=InteractiveDesktop'
+      echo "Set CAPTUREAPP_RUN_INTERACTIVE_TESTS=1 on an interactive desktop to enforce the clipboard hold-time limit."
     fi
     export CAPTUREAPP_REQUIRE_OCR_MODELS=1
     dotnet "${test_args[@]}" -m:1 --filter "$filter" --logger 'console;verbosity=detailed'

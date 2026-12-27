@@ -214,6 +214,7 @@ public sealed class SelectionRaceTests
     }
 
     [Fact]
+    [Trait("Category", "Perf")]
     public async Task I_ThousandCapturesRestoreByteIdenticalFormatsAndReportHoldTimes()
     {
         await using var desktop = await DesktopProbe.RequireAsync();

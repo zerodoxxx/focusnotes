@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Regressions for CI cost selection, including safe revision handling."""
 
-import subprocess
 import ast
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -29,7 +30,7 @@ def workflow_expression(source, values):
         "github.event.label.name": "label", "github.run_id": "run_id",
         "needs.select.result": "select_result", "needs.select.outputs.macos": "macos",
         "needs.select.outputs.windows": "windows", "needs.select.outputs.full": "full",
-        "needs.build.result": "build_result",
+        "needs.build.result": "build_result", "matrix.suite": "suite",
     }
     for original, replacement in replacements.items():
         source = source.replace(original, replacement)
@@ -58,10 +59,14 @@ def workflow_expression(source, values):
             arguments = [visit(argument) for argument in node.args]
             if node.func.id == "contains":
                 return arguments[1] in arguments[0]
+            if node.func.id == "fromJSON":
+                return json.loads(arguments[0])
             if node.func.id == "always":
                 return True
             if node.func.id == "cancelled":
                 return values.get("cancelled", False)
+            if node.func.id == "failure":
+                return values.get("failure", False)
         raise AssertionError(f"Unsupported workflow expression: {ast.dump(node)}")
 
     return visit(ast.parse(source, mode="eval"))
@@ -144,10 +149,70 @@ class SelectionTests(unittest.TestCase):
             selected = ci.selection("pull_request", pr_event(), False)
         self.assertEqual((selected["macos"], selected["windows"], selected["full"]), ("false", "true", "false"))
 
-    def test_bad_diff_falls_back_to_both_platforms(self):
-        with patch.object(ci, "changed_paths", side_effect=subprocess.CalledProcessError(1, "git")), redirect_stdout(StringIO()):
+    def test_windows_matrix_runs_each_workload_once_per_architecture(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        windows = workflow_job(workflow, "windows")
+        matrix = workflow_scalar(windows, "suite", indent=8)
+        steps = workflow_steps(windows)
+        for full in ("false", "true"):
+            suites = workflow_expression(matrix, {"full": full})
+            self.assertEqual(suites, ["functional", "workloads"] if full == "true" else ["functional"])
+            for marker in ('--filter "Category!=Perf"', '--filter "Category=Perf"', "dotnet publish ", "id: gallery"):
+                with self.subTest(full=full, marker=marker):
+                    step, = [step for step in steps if marker in step]
+                    if "dotnet test " in step:
+                        self.assertIn("-m:1", step)
+                    guard = workflow_scalar(step, "if", indent=8)
+                    active = [suite for suite in suites if workflow_expression(guard, {"full": full, "suite": suite})]
+                    expected = "functional" if "Category!=Perf" in marker else "workloads"
+                    self.assertEqual(active, [expected] if expected in suites else [])
+
+    def test_windows_suite_failures_do_not_cancel_other_matrix_jobs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow_scalar(workflow_job(workflow, "windows"), "fail-fast", indent=6), "false")
+
+    def test_windows_runner_diagnostics_follow_each_full_suite_and_quick_failures(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        steps = workflow_steps(workflow_job(workflow, "windows"))
+        probe, = [step for step in steps if "dotnet run --project tools/RunnerProbe/" in step]
+        upload, = [step for step in steps if "path: runner-probe.md" in step]
+        self.assertIn("runner-probe-${{ matrix.runner }}-${{ matrix.suite }}", upload)
+        for suite, full, failure, cancelled, expected in [
+            ("functional", "true", False, False, True),  # Desktop-dependent skips still give a successful run.
+            ("workloads", "true", False, False, True),
+            ("functional", "true", True, False, True),
+            ("functional", "false", False, False, False),
+            ("functional", "false", True, False, True),
+            ("workloads", "true", False, True, False),
+        ]:
+            values = {"suite": suite, "full": full, "failure": failure, "cancelled": cancelled}
+            for step in (probe, upload):
+                with self.subTest(step=step.splitlines()[0], **values):
+                    self.assertEqual(workflow_expression(workflow_scalar(step, "if", indent=8), values), expected)
+
+    def test_manual_mac_checks_and_full_pr_still_run_on_hosted_macs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        build = workflow_job(workflow, "build")
+        for event, payload, full, expected_full in [
+            ("workflow_dispatch", {}, False, False),
+            ("workflow_dispatch", {}, True, True),
+            ("pull_request", pr_event(label="run-ci-full"), False, True),
+        ]:
+            with self.subTest(event=event, full=full):
+                selected = ci.selection(event, payload, full)
+                values = {"select_result": "success", "event_name": event, **selected}
+                self.assertEqual(workflow_expression(workflow_scalar(build, "runs-on"), values), "xcode-27")
+                for command in ("CoreChecks --skip-performance", "scripts/release.sh --adhoc", "--check-live-focus"):
+                    step, = [step for step in workflow_steps(build) if command in step]
+                    active = workflow_expression(workflow_scalar(step, "if", indent=8), values)
+                    self.assertEqual(active, not expected_full if "CoreChecks" in command else expected_full)
+
+    def test_bad_diff_runs_all_quick_pr_checks_and_warns(self):
+        with patch.object(ci, "changed_paths", side_effect=subprocess.CalledProcessError(1, "git")), redirect_stdout(StringIO()) as log:
             selected = ci.selection("pull_request", pr_event(), False)
-        self.assertEqual((selected["macos"], selected["windows"]), ("true", "true"))
+        self.assertEqual((selected["macos"], selected["windows"]), ("false", "true"))
+        self.assertIn("::warning::", log.getvalue())
+        self.assertIn("run-ci-full", selected["reason"])
 
     def test_revision_values_cannot_be_options_or_shell_code(self):
         with patch.object(ci, "git") as git:
@@ -230,7 +295,8 @@ class SelectionTests(unittest.TestCase):
                         self.assertEqual(actual_check_name(block, values), scalar(job, "name"))
                         self.assertNotIn(actual_check_name(block, values), {"build", "smoke-macos-15"})
                 self.assertEqual(evaluate(coordinated_expression), "requested" if required_names else 123)
-                self.assertEqual(evaluate(scalar("build", "runs-on")), "xcode-27" if native else "ubuntu-latest")
+                hosted_mac = expected_full or event_name == "workflow_dispatch"
+                self.assertEqual(evaluate(scalar("build", "runs-on")), "xcode-27" if hosted_mac else "ubuntu-latest")
                 revocation_guard = workflow_scalar(workflow_job(workflow, "build"), "if", indent=8)
                 self.assertEqual(bool(evaluate(revocation_guard)), revoke)
                 self.assertEqual(bool(evaluate(scalar("windows", "if"))), native)
@@ -258,9 +324,9 @@ class SelectionTests(unittest.TestCase):
     def test_required_gates_run_for_lean_scopes_and_guard_every_native_step(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         build, smoke = (workflow_job(workflow, name) for name in ("build", "smoke-macos-15"))
-        for path, macos, windows in [("Sources/App/AppController.swift", True, False),
-                                     ("windows/src/App.cs", False, True), ("README.md", False, False),
-                                     ("Sources/EmbedKit/ModelManifest.swift", True, True)]:
+        for path, windows in [("Sources/App/AppController.swift", False), ("windows/src/App.cs", True),
+                              ("README.md", False), ("Sources/EmbedKit/ModelManifest.swift", True),
+                              ("conformance/scenarios/router/test.json", True), ("new-build-tool.toml", True)]:
             with self.subTest(path=path), patch.object(ci, "changed_paths", return_value=[path]):
                 selected = ci.selection("pull_request", pr_event(), False)
                 values = {"event_name": "pull_request", "action": "labeled", "label": "run-ci", "labels": ["run-ci"],
@@ -268,7 +334,8 @@ class SelectionTests(unittest.TestCase):
                 for name, block in (("build", build), ("smoke-macos-15", smoke)):
                     self.assertEqual(actual_check_name(block, values), name)
                     self.assertEqual(gate_result(block, values), "success")
-                self.assertEqual(workflow_expression(workflow_scalar(build, "runs-on"), values), "xcode-27" if macos else "ubuntu-latest")
+                self.assertEqual(workflow_expression(workflow_scalar(build, "runs-on"), values), "ubuntu-latest")
+                self.assertIn("run-ci-full", selected["reason"])
                 self.assertEqual(workflow_expression(workflow_scalar(smoke, "runs-on"), values), "ubuntu-latest")
                 for job in ("windows", "windows-release-gate"):
                     self.assertEqual(bool(workflow_expression(workflow_scalar(workflow_job(workflow, job), "if"), values)), windows)

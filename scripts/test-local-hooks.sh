@@ -18,7 +18,7 @@ export HOOK_TEST_HOST=Darwin
 export HOOK_TEST_PROJECT="$fixture"
 # The performance helper deliberately skips real CI. These fixture commands are
 # harmless mocks and must exercise the local path even when this test runs in CI.
-unset CI GITHUB_ACTIONS
+unset CI GITHUB_ACTIONS CAPTUREAPP_RUN_INTERACTIVE_TESTS
 mkdir -p "$fixture/scripts" "$fixture/.githooks" "$fixture/windows/src" "$fixture/Sources/Core" "$fake_bin"
 cp "$script_dir/check-local.sh" "$script_dir/check-performance.sh" "$script_dir/install-hooks.sh" "$fixture/scripts/"
 cp "$script_dir/../.githooks/pre-commit" "$script_dir/../.githooks/pre-push" "$fixture/.githooks/"
@@ -35,6 +35,9 @@ for command in swift dotnet; do
 #!/usr/bin/env bash
 printf '%s %s\n' "${0##*/}" "$*" >> "$HOOK_TEST_LOG"
 printf 'GIT_DIR=%s\n' "${GIT_DIR-unset}" >> "$HOOK_TEST_LOG"
+if [[ "$1" == test ]]; then
+  printf 'FOCUSNOTES_PERF_GATES=%s\n' "${FOCUSNOTES_PERF_GATES-unset}" >> "$HOOK_TEST_LOG"
+fi
 if [[ "${HOOK_TEST_FAIL_BUILD:-}" == "1" && "$1" == "build" ]]; then exit 7; fi
 if [[ -n "${HOOK_TEST_FAIL_SWIFT_ARG:-}" && "$*" == *"$HOOK_TEST_FAIL_SWIFT_ARG"* ]]; then exit 7; fi
 if [[ "${HOOK_TEST_DIRTY_BUILD:-}" == "1" && "$1" == "build" ]]; then
@@ -257,10 +260,22 @@ export HOOK_TEST_HOST=MINGW64_NT-10.0
 push_update "$windows_tip" "$tip"
 expect_line 'dotnet restore CaptureApp.sln --locked-mode'
 expect_line 'dotnet build CaptureApp.sln -c Release --no-restore -m:1 -warnaserror'
-expect_line 'dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter Category!=Perf'
-expect_line 'dotnet test CaptureApp.sln -c Release --no-restore --no-build -m:1 --filter Category=Perf --logger console;verbosity=detailed'
+expect_line 'dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter Category!=Perf|Needs=InteractiveDesktop'
+expect_line 'dotnet test CaptureApp.sln -c Release --no-restore --no-build -m:1 --filter Category=Perf&Needs!=InteractiveDesktop --logger console;verbosity=detailed'
 [[ "$(grep -c '^dotnet restore ' "$HOOK_TEST_LOG")" == 1 ]]
 [[ "$(grep -c '^dotnet build ' "$HOOK_TEST_LOG")" == 1 ]]
+: > "$HOOK_TEST_LOG"
+CAPTUREAPP_RUN_INTERACTIVE_TESTS=1 push_update "$windows_tip" "$tip"
+expect_line 'dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter Category!=Perf'
+expect_line 'dotnet test CaptureApp.sln -c Release --no-restore --no-build -m:1 --filter Category=Perf --logger console;verbosity=detailed'
+# Each CI flag suppresses the performance step, even with interactive tests enabled.
+for ci_flag in CI GITHUB_ACTIONS; do
+  : > "$HOOK_TEST_LOG"
+  (export "$ci_flag=true" CAPTUREAPP_RUN_INTERACTIVE_TESTS=1; push_update "$windows_tip" "$tip")
+  expect_line 'dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter Category!=Perf|Needs=InteractiveDesktop'
+  expect_line 'FOCUSNOTES_PERF_GATES=0'
+  [[ "$(grep -c '^dotnet test ' "$HOOK_TEST_LOG")" == 1 ]]
+done
 printf 'untracked build input\n' > windows/src/Untracked.cs
 if push_update "$windows_tip" "$tip"; then echo 'Accepted an untracked C# build input.' >&2; exit 1; fi
 rm windows/src/Untracked.cs

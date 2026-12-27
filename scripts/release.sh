@@ -84,6 +84,7 @@ if [[ "$ADHOC" == 0 ]]; then
 fi
 
 EMBED_LOG=""
+CI_CHECK_LOGS=""
 MNT=""
 ATTACHED=0
 APPCAST_SRC=""
@@ -100,6 +101,9 @@ cleanup() {
     if [[ -n "$EMBED_LOG" ]]; then
         rm -f "$EMBED_LOG"
     fi
+    if [[ -n "$CI_CHECK_LOGS" ]]; then
+        rm -rf "$CI_CHECK_LOGS"
+    fi
     if [[ -n "$APPCAST_SRC" && -d "$APPCAST_SRC" && ! -L "$APPCAST_SRC" ]]; then
         case "$APPCAST_SRC" in
             "$ROOT_DIR/dist/"*) rm -rf "$APPCAST_SRC" ;;
@@ -108,30 +112,60 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Checks, in order. The first failure stops the script (set -e).
-printf '==> swift run CoreChecks\n'
-swift run CoreChecks
+# Only the ad-hoc Actions job reuses the check executables compiled by build-app.sh.
+ci_adhoc=0
+if [[ "$ADHOC" == 1 && "${GITHUB_ACTIONS:-}" == true ]]; then
+    ci_adhoc=1
+else
+    # Local and signed runs keep the sequential debug checks before signing.
+    printf '==> swift run CoreChecks\n'
+    swift run CoreChecks
 
-printf '==> swift run CaptureChecks\n'
-swift run CaptureChecks
+    printf '==> swift run CaptureChecks\n'
+    swift run CaptureChecks
 
-printf '==> swift run OverlayGallery --check\n'
-swift run OverlayGallery --check
+    printf '==> swift run OverlayGallery --check\n'
+    swift run OverlayGallery --check
 
-printf '==> swift run ModelInstallChecks\n'
-swift run ModelInstallChecks
+    printf '==> swift run ModelInstallChecks\n'
+    swift run ModelInstallChecks
 
-printf '==> swift run EmbedChecks\n'
-swift build --product EmbedHelper
-EMBED_LOG="$(mktemp "${TMPDIR:-/tmp}/release-embedchecks.XXXXXX")"
-swift run EmbedChecks 2>&1 | tee "$EMBED_LOG"
-if [[ "$ADHOC" == 0 ]] && grep -Fq 'SKIP' "$EMBED_LOG"; then
-    fail "EmbedChecks output contains SKIP; a release must run the model-backed checks."
+    printf '==> swift run EmbedChecks\n'
+    swift build --product EmbedHelper
+    EMBED_LOG="$(mktemp "${TMPDIR:-/tmp}/release-embedchecks.XXXXXX")"
+    swift run EmbedChecks 2>&1 | tee "$EMBED_LOG"
+    if [[ "$ADHOC" == 0 ]] && grep -Fq 'SKIP' "$EMBED_LOG"; then
+        fail "EmbedChecks output contains SKIP; a release must run the model-backed checks."
+    fi
 fi
 
-# Signed release build (identity and keychain are exported above; ad-hoc mode sets SIGN_ADHOC=1).
 printf '==> scripts/build-app.sh release\n'
 "$ROOT_DIR/scripts/build-app.sh" release
+
+if [[ "$ci_adhoc" == 1 ]]; then
+    bin_dir="$(swift build -c release --show-bin-path)"
+    CI_CHECK_LOGS="$(mktemp -d "${TMPDIR:-/tmp}/release-checks.XXXXXX")"
+    checks=(CoreChecks CaptureChecks ModelInstallChecks EmbedChecks)
+    pids=()
+    for name in "${checks[@]}"; do
+        "$bin_dir/$name" > "$CI_CHECK_LOGS/$name.log" 2>&1 &
+        pids+=("$!")
+    done
+
+    # Reap every process and keep failures visible even if a later check passes.
+    failed=()
+    for i in "${!pids[@]}"; do
+        name="${checks[$i]}"
+        wait "${pids[$i]}" || failed+=("$name")
+        printf '::group::%s\n' "$name"
+        cat "$CI_CHECK_LOGS/$name.log"
+        printf '::endgroup::\n'
+    done
+    if (( ${#failed[@]} )); then fail "Checks failed: ${failed[*]}"; fi
+
+    # AppKit's panel checks need the desktop to themselves.
+    "$bin_dir/OverlayGallery" --check
+fi
 
 BUNDLE="$ROOT_DIR/build/$APPNAME.app"
 MACOS="$BUNDLE/Contents/MacOS"

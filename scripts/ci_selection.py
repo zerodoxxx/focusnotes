@@ -98,14 +98,16 @@ def selection(event_name: str, event: dict, full_input: bool) -> dict[str, str]:
         macos = windows = True
         reason = "Manual quick verification; both platforms selected."
     else:
+        macos = False
         try:
             paths = changed_paths(event)
-            macos, windows = platforms_for_paths(paths)
-            reason = f"Selected platforms from {len(paths)} changed path(s) since the PR merge base."
+            _, windows = platforms_for_paths(paths)
+            reason = f"Checked {len(paths)} changed path(s) since the PR merge base for Windows inputs."
         except (KeyError, TypeError, ValueError, UnicodeError, OSError, subprocess.CalledProcessError):
-            macos = windows = True
-            reason = "Path selection unavailable; conservatively selected both platforms."
+            windows = True
+            reason = "Path selection unavailable. Running all quick Windows checks."
             print(f"::warning::{reason}")
+        reason += " Quick PRs rely on local macOS pre-push checks. Use `run-ci-full` if they did not run."
     return {
         "macos": str(macos).lower(),
         "windows": str(windows).lower(),

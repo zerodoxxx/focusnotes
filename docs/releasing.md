@@ -1,6 +1,6 @@
 # Releasing focusnotes
 
-Last Updated: 2026-11-09 (previous commit: `2cd0d36`)
+Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
 
 This is the maintainer runbook for building, signing, checking, and publishing a
 release. The app is distributed without Apple Developer ID signing or
@@ -317,12 +317,13 @@ already installed the bad build.
 
 CI is set up but gated. The workflows run on GitHub Actions.
 
-The checks workflow runs on the `xcode-27` GitHub-hosted runner (Xcode 27,
-Swift 6.4) and checks that toolchain before it builds. The release workflow
+Hosted Mac builds use the `xcode-27` GitHub-hosted runner (Xcode 27,
+Swift 6.4) and check the toolchain before building. The release workflow
 uses `ubuntu-latest` to prepare a version branch and PR, then builds on
 `xcode-27` after that PR changes `Config/app.env` on `main`.
 
-- `.github/workflows/checks.yml` runs builds and tests only on request. Add `run-ci` to a PR for lean checks of changed platforms, or use a manual lean run for both platforms. Normal pushes do not start native checks. Add `run-ci-full`, or select Full checks in the manual workflow, for model-backed checks, performance workloads, galleries, both Windows architectures, packaging/update tests and the older-macOS smoke test. `skip-ci` skips native builds and tests while two short Ubuntu jobs satisfy the required PR checks; it does not waive maintainer approval or signed-release validation. Run the full profile before a release; local hooks validate only the developer's host platform. The full profile's macOS job runs `OverlayGallery --check-live-focus` last, and before a release you can run `bash scripts/check-local.sh --live-focus` by hand. See [Choosing CI checks](../CONTRIBUTING.md#choosing-ci-checks).
+- Run **`run-ci-full`** on the PR before a release, or select **Full checks** in the manual `checks.yml` workflow. This covers both Windows architectures, Windows model-backed tests, performance workloads, galleries, packaging, updates and the macOS 15 smoke test. The Mac job runs `OverlayGallery --check-live-focus` last. You can also run `bash scripts/check-local.sh --live-focus` by hand.
+- Quick PR checks (`run-ci`) rely on macOS pre-push checks and select Windows x64 for Windows and shared changes. Use `run-ci-full` if a Mac change missed the hook. A manual quick run checks both platforms. Ordinary pushes do not start native checks. The `skip-ci` label satisfies the two required gates without native builds and tests. Maintainer approval and signed release validation still apply. See [Choosing CI checks](../CONTRIBUTING.md#choosing-ci-checks).
 - `.github/workflows/release.yml` runs only when manually started with a
   version input to prepare a version commit and PR. After that PR is merged,
   the workflow imports the signing identity from secrets, builds the merge

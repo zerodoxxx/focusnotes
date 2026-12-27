@@ -115,26 +115,26 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .build
-          # Source/mode suffixes let successful incremental builds refresh the immutable cache.
-          key: swiftpm-v2-xcode27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ hashFiles('Sources/**', 'Config/**', 'conformance/**') }}-${{ needs.select.outputs.full }}
+          # Lean builds use debug products, full builds use release products.
+          key: swiftpm-v3-xcode27-${{ runner.os }}-${{ runner.arch }}-${{ needs.select.outputs.full }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ hashFiles('Sources/**') }}
           restore-keys: |
-            swiftpm-v2-xcode27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ hashFiles('Sources/**', 'Config/**', 'conformance/**') }}-
-            swiftpm-v2-xcode27-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+            swiftpm-v3-xcode27-${{ runner.os }}-${{ runner.arch }}-${{ needs.select.outputs.full }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
 
-      - name: Quick build and core checks
+      - name: Manual quick build and core checks
         if: ${{ needs.select.result == 'success' && needs.select.outputs.macos == 'true' && needs.select.outputs.full == 'false' }}
         run: |
           swift build
           swift run --skip-build CoreChecks --skip-performance
           bash scripts/test-app-path-safety.sh
 
-      # Gallery behaviour checks here are focus-free; the focus-requiring ones run in the last step.
-      - name: Checks and ad-hoc DMG
+      - name: Release checks and ad-hoc DMG
         if: ${{ needs.select.result == 'success' && needs.select.outputs.macos == 'true' && needs.select.outputs.full == 'true' }}
         env:
           # Vision OCR does not work in GitHub's macOS VMs; CaptureChecks then skips only OCR.
           CAPTURE_CHECKS_ALLOW_OCR_SKIP: "1"
-        run: scripts/release.sh --adhoc
+        run: |
+          bash scripts/test-app-path-safety.sh
+          scripts/release.sh --adhoc
 
       - name: Upload dist
         if: ${{ needs.select.result == 'success' && needs.select.outputs.macos == 'true' && needs.select.outputs.full == 'true' }}
@@ -147,7 +147,7 @@ jobs:
       # Known flaky: takes real keyboard focus, so it runs last. If it fails, re-run the job; do not special-case it here.
       - name: Focus-requiring gallery checks
         if: ${{ needs.select.result == 'success' && needs.select.outputs.macos == 'true' && needs.select.outputs.full == 'true' }}
-        run: swift run OverlayGallery --check-live-focus
+        run: swift run -c release --skip-build OverlayGallery --check-live-focus
 
       - name: Fail required build check if the workflow was cancelled
         if: always() && cancelled()
@@ -204,23 +204,26 @@ jobs:
   windows:
     needs: select
     if: needs.select.outputs.windows == 'true'
+    name: ${{ matrix.suite == 'functional' && 'windows' || 'windows-workloads' }} (${{ matrix.runner }})
     timeout-minutes: 35
     defaults:
       run:
         working-directory: windows
     strategy:
-      fail-fast: true
+      # Keep independent results for every suite and architecture.
+      fail-fast: false
       matrix:
         runner: ${{ fromJSON(needs.select.outputs.windows-runners) }}
+        # Separate desktops let full workloads run alongside functional tests.
+        suite: ${{ fromJSON(needs.select.outputs.full == 'true' && '["functional","workloads"]' || '["functional"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
 
+      # Restoring the full NuGet cache took about as long as a fresh locked restore.
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: windows/global.json
-          cache: true
-          cache-dependency-path: windows/**/packages.lock.json
 
       - name: Cache semantic models
         if: needs.select.outputs.full == 'true'
@@ -241,6 +244,7 @@ jobs:
         run: dotnet build CaptureApp.sln -c Release --no-restore -warnaserror
 
       - name: Functional tests
+        if: matrix.suite == 'functional'
         timeout-minutes: 15
         env:
           CAPTUREAPP_REQUIRE_OCR_MODELS: "1"
@@ -250,7 +254,7 @@ jobs:
         run: dotnet test CaptureApp.sln -c Release --no-build --filter "Category!=Perf" -m:1 --logger trx --results-directory TestResults/tests
 
       - name: Performance measurements and workload checks
-        if: needs.select.outputs.full == 'true'
+        if: matrix.suite == 'workloads'
         timeout-minutes: 15
         env:
           CAPTUREAPP_REQUIRE_OCR_MODELS: "1"
@@ -263,13 +267,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-${{ matrix.runner }}
+          name: ${{ matrix.suite == 'functional' && 'test-results' || 'perf-results' }}-${{ matrix.runner }}
           path: windows/TestResults/
           retention-days: 3
           if-no-files-found: warn
 
       - name: Publish and self-test
-        if: needs.select.outputs.full == 'true'
+        if: matrix.suite == 'workloads'
         shell: pwsh
         timeout-minutes: 3
         env:
@@ -302,7 +306,7 @@ jobs:
           if (-not (Select-String -Path "$env:RUNNER_TEMP/selftest.log" -Pattern "architecture .* \(runtime $rid\)" -Quiet)) { throw "Self-test did not report architecture $rid" }
 
       - name: Gallery
-        if: needs.select.outputs.full == 'true'
+        if: matrix.suite == 'workloads'
         id: gallery
         shell: pwsh
         run: |
@@ -310,7 +314,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload gallery
-        if: ${{ !cancelled() && steps.gallery.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.suite == 'workloads' && steps.gallery.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: gallery-${{ matrix.runner }}
@@ -329,10 +333,10 @@ jobs:
           Get-Content ../runner-probe.md | Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Upload runner capability table
-        if: ${{ always() && (failure() || needs.select.outputs.full == 'true') }}
+        if: ${{ !cancelled() && (failure() || needs.select.outputs.full == 'true') }}
         uses: actions/upload-artifact@v7
         with:
-          name: runner-probe-${{ matrix.runner }}
+          name: runner-probe-${{ matrix.runner }}-${{ matrix.suite }}
           path: runner-probe.md
           retention-days: 3
           if-no-files-found: warn
@@ -355,8 +359,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: windows/global.json
-          cache: true
-          cache-dependency-path: windows/**/packages.lock.json
 
       - name: Pack two CI versions
         shell: pwsh
@@ -399,7 +401,10 @@ jobs:
             $listener.Prefixes.Add("http://127.0.0.1:$port/")
             $listener.Start()
             while ($listener.IsListening) {
-              $context = $listener.GetContext()
+              # Let Stop-Job interrupt an idle listener instead of waiting for its two-minute timeout.
+              $pending = $listener.GetContextAsync()
+              while (-not $pending.Wait(250)) {}
+              $context = $pending.GetAwaiter().GetResult()
               $path = Join-Path $root ([Uri]::UnescapeDataString($context.Request.Url.AbsolutePath.TrimStart('/')))
               if (Test-Path -LiteralPath $path -PathType Leaf) {
                 $bytes = [System.IO.File]::ReadAllBytes($path)
