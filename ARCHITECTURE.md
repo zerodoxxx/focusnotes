@@ -1,6 +1,6 @@
 # FocusNotes Architecture
 
-Last Updated: 2026-12-27 (previous commit: `f02ef7f`)
+Last Updated: 2026-12-27 (previous commit: `81e65d7`)
 
 ## Runtime and package boundaries
 
@@ -180,7 +180,7 @@ State lives in `%LocalAppData%\<bundle id>`, separate from the install directory
 
 `VaultWatcher` uses one `FileSystemWatcher` (`ReadDirectoryChangesW`) per watched directory with an enlarged buffer; a watcher error or buffer overflow schedules a rescan that enumerates the tree instead of trusting events, a stopped watcher is recreated, and after three errors on one watch it falls back to timed rechecks, so nothing polls while idle and healthy. An exception from a change observer is written to the app log, and later changes are still delivered. The index uses the same FTS5 schema as the Mac (`blocks_fts(title, body, ocr)`, `unicode61 remove_diacritics 2`, prefix `2 3`, bm25 weights 5/1/0.8) through `Microsoft.Data.Sqlite` on the bundled SQLite from `SQLitePCLRaw.bundle_e_sqlite3`, and probes FTS5 when it opens. ([windows/src/CaptureApp.Core/VaultWatcher.cs](windows/src/CaptureApp.Core/VaultWatcher.cs), [windows/src/CaptureApp.AppCore/VaultMonitor.cs](windows/src/CaptureApp.AppCore/VaultMonitor.cs), [windows/src/CaptureApp.Core/Index/SearchIndex.cs](windows/src/CaptureApp.Core/Index/SearchIndex.cs), [windows/src/CaptureApp.Core/Index/SQLiteDatabase.cs](windows/src/CaptureApp.Core/Index/SQLiteDatabase.cs))
 
-For ordinary Windows saves, the watcher validates the reported paths and their parents. `SearchIndex` compares each note’s modification time and size with its stored fingerprint. An unchanged note keeps its existing search blocks and still contributes its image references to OCR checks. The index tracks normalized, case-insensitive spellings in memory. If another spelling is already indexed, even an exact match triggers a full scan to reconcile the rows. The watcher also requests a full scan when a hard link changes, since another path may become eligible for indexing.
+For ordinary Windows saves, the watcher validates the reported paths and their parents. Targeted refresh and full sync use the same note fingerprint. `SearchIndex` reads the device, file ID and change time from `notes.source_version` alongside size and modification time. A change in any of these fields triggers reindexing. An unchanged note keeps its existing search blocks and still contributes its image references to OCR checks. The index tracks normalized, case-insensitive spellings in memory. If another spelling is already indexed, even an exact match triggers a full scan to reconcile the rows. The watcher also requests a full scan when a hard link changes, since another path may become eligible for indexing.
 
 When a note is locked or changes during a read, `VaultMonitor` keeps the prior search result and continues processing other notes. It batches failed paths on a five-second timer, retries each up to five times, then requests one final scan. A successful read or deletion clears that path’s retry state. Stopping the monitor cancels the timer. ([Windows monitor](windows/src/CaptureApp.AppCore/VaultMonitor.cs), [Windows index](windows/src/CaptureApp.Core/Index/SearchIndex.cs))
 
