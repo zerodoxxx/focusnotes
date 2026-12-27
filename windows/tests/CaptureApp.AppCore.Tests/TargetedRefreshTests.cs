@@ -72,6 +72,39 @@ public sealed class TargetedRefreshTests
         }
     }
 
+    [Theory]
+    [InlineData("Report", true)]
+    [InlineData("Report", false)]
+    [InlineData("/Desktop/Report", true)]
+    public async Task WatcherRefreshDetectsEditsWithPreservedSizeAndModificationTime(string name, bool replace)
+    {
+        using var temp = new TempDirectory();
+        var home = Path.Combine(temp.Path, "Home");
+        Directory.CreateDirectory(home);
+        var state = Path.Combine(temp.Path, "State");
+        var vault = new Vault(Path.Combine(temp.Path, "Vault"), Path.Combine(state, "external-notes.json"), home);
+        vault.Prepare();
+        var note = vault.ResolveNoteName(name);
+        Directory.CreateDirectory(Path.GetDirectoryName(note.Url)!);
+        var modified = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.WriteAllText(note.Url, "originalword");
+        File.SetLastWriteTimeUtc(note.Url, modified);
+        vault.RegisterExternalNote(note);
+        using var index = new SearchIndex(vault, Path.Combine(state, "index.sqlite"), TimeZoneInfo.Utc);
+        using var monitor = new VaultMonitor(vault, index, state);
+        await monitor.SyncAsync();
+        Assert.Single(index.Search("originalword"));
+
+        var target = replace ? note.Url + ".tmp" : note.Url;
+        File.WriteAllText(target, "replacedword");
+        File.SetLastWriteTimeUtc(target, modified);
+        if (replace) { File.Move(target, note.Url, overwrite: true); }
+        await Change(monitor, new VaultChange([note.Id], [], false));
+
+        Assert.Empty(index.Search("originalword"));
+        Assert.Equal(note.Id, Assert.Single(index.Search("replacedword")).NotePath);
+    }
+
     [Fact]
     public async Task RenameAndLostEventsConverge()
     {

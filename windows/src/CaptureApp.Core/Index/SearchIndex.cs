@@ -234,7 +234,7 @@ public sealed class SearchIndex : IDisposable
                         if (old is not null) { DeleteNote(path); }
                         continue;
                     }
-                    if (old == FingerprintOf(snapshot))
+                    if (old == NoteFingerprintOf(snapshot))
                     {
                         referenced.UnionWith(before);
                         continue;
@@ -263,9 +263,9 @@ public sealed class SearchIndex : IDisposable
 
     private Fingerprint? StoredFingerprint(string path)
     {
-        using var row = database.Prepare("SELECT mtime, size FROM notes WHERE path = ?");
+        using var row = database.Prepare("SELECT mtime, size, source_version FROM notes WHERE path = ?");
         row.Bind([SQLiteValue.Text(path)]);
-        return row.Step() ? new Fingerprint(row.Double(0), row.Int(1)) : null;
+        return row.Step() ? new Fingerprint(row.Double(0), row.Int(1), row.Text(2)) : null;
     }
 
     private HashSet<string> AssetsForNote(string path)

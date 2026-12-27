@@ -408,7 +408,10 @@ public static partial class NoteFile
         if (!OperatingSystem.IsWindows())
         {
             using var stream = OpenExclusive(path, FileMode.Open, FileAccess.Read);
-            File.SetUnixFileMode(stream.SafeFileHandle, File.GetUnixFileMode(stream.SafeFileHandle) & (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+            var mode = File.GetUnixFileMode(stream.SafeFileHandle);
+            var ownerOnly = mode & (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            // Even a redundant chmod advances the change time used by the note index.
+            if (mode != ownerOnly) { File.SetUnixFileMode(stream.SafeFileHandle, ownerOnly); }
         }
     }
 
