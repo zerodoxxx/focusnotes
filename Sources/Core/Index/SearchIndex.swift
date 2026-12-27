@@ -423,16 +423,24 @@ public actor SearchIndex {
     /// Stable across cache rebuilds; loose ordinals follow the parser's block order.
     public func embeddableBlocks() throws -> [EmbeddableBlock] {
         let rows = try database.prepare("""
-            SELECT \(Self.hitColumns), coalesce(i.text, '') FROM blocks b
-            JOIN notes n ON n.id = b.note_id LEFT JOIN image_text i ON i.asset_path = b.asset_path
-            WHERE length(trim(b.body)) > 0 ORDER BY n.path, b.ord
+            SELECT \(Self.hitColumns), coalesce(i.text, ''), f.body FROM blocks b
+            JOIN notes n ON n.id = b.note_id JOIN blocks_fts f ON f.rowid = b.id
+            LEFT JOIN image_text i ON i.asset_path = b.asset_path
+            WHERE length(trim(f.body)) > 0 ORDER BY n.path, b.ord
             """)
         var blocks: [EmbeddableBlock] = []
         while try rows.step() {
-            blocks.append(EmbeddableBlock(key: Self.embeddingKey(rows), body: rows.text(10) ?? "",
+            var body = rows.text(10) ?? ""
+            var ocr = rows.text(12) ?? ""
+            let thought = Self.indexedThought(body: body, searchable: rows.text(13) ?? "")
+            let kind = BlockKind(rawValue: rows.text(4) ?? "") ?? .loose
+            if !thought.isEmpty {
+                if kind == .image { ocr = ocr.isEmpty ? thought : thought + "\n\n" + ocr }
+                else { body = thought + "\n\n" + body }
+            }
+            blocks.append(EmbeddableBlock(key: Self.embeddingKey(rows), body: body,
                                           noteTitle: rows.text(1) ?? "",
-                                          kind: BlockKind(rawValue: rows.text(4) ?? "") ?? .loose,
-                                          assetPath: rows.text(8), ocrText: rows.text(12) ?? ""))
+                                          kind: kind, assetPath: rows.text(8), ocrText: ocr))
         }
         return blocks
     }
@@ -440,8 +448,9 @@ public actor SearchIndex {
     /// Unknown/deleted keys are omitted. The caller supplies block keys, without #ocr.
     public func hits(forEmbeddingKeys keys: [String]) throws -> [String: SearchHit] {
         let row = try database.prepare("""
-            SELECT \(Self.hitColumns), coalesce(i.text, '') FROM blocks b
-            JOIN notes n ON n.id = b.note_id LEFT JOIN image_text i ON i.asset_path = b.asset_path
+            SELECT \(Self.hitColumns), coalesce(i.text, ''), f.body FROM blocks b
+            JOIN notes n ON n.id = b.note_id JOIN blocks_fts f ON f.rowid = b.id
+            LEFT JOIN image_text i ON i.asset_path = b.asset_path
             WHERE n.path = ? AND (b.capture_id = ? OR (b.capture_id IS NULL AND b.ord = ?))
             LIMIT 1
             """)
@@ -456,7 +465,8 @@ public actor SearchIndex {
             if try row.step(), Self.embeddingKey(row) == key {
                 let ocr = row.text(12) ?? ""
                 let body = row.text(10) ?? ""
-                let snippet = row.text(4) == "image" && !ocr.isEmpty ? ocr : body
+                let thought = Self.indexedThought(body: body, searchable: row.text(13) ?? "")
+                let snippet = !thought.isEmpty ? thought : (row.text(4) == "image" && !ocr.isEmpty ? ocr : body)
                 hits[key] = Self.hit(row, snippet: String(snippet.prefix(140)), matches: [])
             }
         }
@@ -605,6 +615,14 @@ public actor SearchIndex {
         return tokens.enumerated().map { index, token in
             "\"" + token + "\"" + (index == tokens.count - 1 && token.count >= 2 ? "*" : "")
         }.joined(separator: " ")
+    }
+
+    // FTS stores the sanitized body followed by a blank line and the optional thought.
+    private static func indexedThought(body: String, searchable: String) -> String {
+        guard body != searchable else { return "" }
+        let prefix = ftsText(body) + "\n\n"
+        guard searchable.hasPrefix(prefix) else { return "" }
+        return String(searchable.dropFirst(prefix.count))
     }
 
     private static func ftsText(_ text: String) -> String {

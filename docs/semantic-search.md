@@ -1,5 +1,7 @@
 # Local semantic engine
 
+Last Updated: 2026-12-27 (previous commit: `a608e6f`)
+
 `EmbedKit`, `EmbedHelper`, and `EmbedChecks` are independent targets. Use
 `EmbedClient` from the app: it launches the helper on demand, serializes async
 requests over newline-delimited JSON, retries a failed transport once, and
@@ -134,26 +136,38 @@ files with HTTP Range requests. Cancelling keeps partial data for a later resume
 The model URLs, sizes and hashes come from `ModelManifest.swift`.
 
 `SemanticIndexer` is a utility-priority actor coordinator. Successful capture
-commits, launch sync, watcher-driven sync and OCR backfill request a run, debounced
-two seconds after the last request. One job runs at a time; a request arriving
+commits, saved thought changes, launch sync, watcher-driven sync and OCR backfill
+request a run, debounced two seconds after the last request. A thought save
+schedules this work even when the watcher is stopped. One job runs at a time. A request arriving
 during a job schedules another reconciliation. Captures and the main actor never
 wait for embeddings. `vectors.sqlite` is separate from the keyword cache, in the
 current notes folder's state directory (models are shared across folders). Its keys are `<vault-relative note path>#<capture UUID>`
 (lowercase UUID), or `<path>#loose-<zero-based parser ordinal>` for loose blocks.
 Each run reads compatible keys and their nullable fingerprints in one metadata
 query (vector blobs are not decoded, so a corrupt vector is detected when search
-loads the cache, not during reconciliation), embeds missing keys and prunes
-deleted ones. Each embedding batch is written in one transaction with a prepared
-statement; a failed batch rolls back and is retried on the next run. Existing keys are reused; edits to an existing
-capture body or a loose paragraph at the same ordinal require rebuilding the
-disposable vector cache to refresh that vector.
+loads the cache, not during reconciliation), embeds missing or changed inputs
+and prunes deleted ones. Each embedding batch is written in one transaction
+with a prepared statement. A failed batch rolls back and is retried on the next
+run. When a thought edit changes the input sent to the helper, the next run
+refreshes the existing key. Removing the last text from an image also removes
+its text vector.
 
-Text is sent in batches of at most 16 sharing the note title. Image blocks receive
-an image vector plus an OCR document vector under `<key>#ocr` when OCR is nonempty.
+Text is sent in batches of at most 16 sharing the note title. Both editions
+use the saved **My thought** text from the keyword index, placing it before
+the capture text so a long excerpt cannot crowd it out. The original body
+remains available for Copy. An image keeps its image vector and gets one text
+vector under `<key>#ocr` for its thought, recognized text, or both, in that order.
 Both image-block operations wait for AC power and nominal/fair thermal state
 (`IOPSCopyPowerSourcesInfo` and `ProcessInfo.thermalState`). Deferred images retry
 on the next run; OCR recognition remains part of the existing capture pipeline.
 Vectors retain EmbedKit's 256-dimensional Float16 storage.
+
+Both indexers cap each document and the shared title at 657,927 UTF-16 code
+units, stopping before a split surrogate pair. This keeps even a full batch
+within the helper's 64 MiB limit when every unit needs six bytes of JSON
+escaping. The budget reserves 256 bytes for the request fields, punctuation
+and newline. Fingerprints use the same prefixes as the helper. Markdown and
+keyword search retain the full thought, and Copy still uses the original capture.
 
 `VaultMonitor` starts the FSEvents watcher after launch sync and stops it when
 termination begins. Captures (including journal replay), image asset writes and
@@ -176,9 +190,10 @@ would wait for non-cancellable transport I/O. A successful query requests the
 nearest 40 vectors, collapses `#ocr` to its block using the higher cosine, then
 forms separate ranked text/loose and image lists. Three-list Reciprocal Rank
 Fusion adds `1 / (60 + rank)` for one-based ranks from keyword, semantic text and
-semantic image lists. Stable keys deduplicate results; keyword snippets retain
-highlights, semantic-only snippets use the first 140 characters of body or OCR
-without highlights. One Results section contains at most 40 rows.
+semantic image lists. Stable keys deduplicate results. Keyword snippets retain
+highlights. Semantic-only snippets show up to 140 characters of the saved
+thought, falling back to recognized image text or the capture body.
+One Results section contains at most 40 rows.
 
 ```sh
 swift build --scratch-path .build-sol6 --product EmbedHelper
@@ -190,6 +205,8 @@ The first self-test reports semantic search skipped. With models, the test embed
 its captures, checks image/OCR vectors when power permits, checks stale-key
 removal and the nonblocking cold-query deadline, then requires “throttling API
 traffic” to rank “Token buckets allow bursts” first with no keyword overlap.
+It also saves a thought with observation stopped and checks its document
+fingerprint, search snippet and original capture body.
 Both modes check three-list fusion, deduplication and the result cap.
 
 Fixtures were generated once with [the official SentenceTransformer pipeline](https://ai.google.dev/gemma/docs/embeddinggemma/multimodal-embeddinggemma-with-sentence-transformers),

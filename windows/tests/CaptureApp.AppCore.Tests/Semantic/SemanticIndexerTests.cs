@@ -1,5 +1,7 @@
 #pragma warning disable xUnit1051 // Timing tests use real short delays; test-run cancellation is not needed.
 using CaptureApp.AppCore.Semantic;
+using CaptureApp.AppCore.Shell;
+using CaptureApp.Core;
 using CaptureApp.Core.Index;
 using CaptureApp.Embed;
 using Microsoft.Data.Sqlite;
@@ -44,6 +46,64 @@ public sealed class SemanticIndexerTests : IDisposable
     }
 
     private static readonly TimeSpan Debounce = TimeSpan.FromSeconds(2);
+
+    [Fact]
+    public async Task EscapedThoughtsFitAFullRequestAndFingerprintTheSentPrefix()
+    {
+        var thought = new string('\u0001', 700_000);
+        var body = thought + "\n\nexcerpt";
+        for (var i = 0; i < SemanticIndexer.BatchSize - 1; i++)
+            source.Blocks.Add(FakeSource.Text($"note.md#{i}", thought, body));
+        source.Assets["assets/image.png"] = [1];
+        source.Blocks.Add(FakeSource.Image("note.md#image", thought, "assets/image.png", body));
+        source.Blocks.Add(FakeSource.Text("next.md#1", "Next", "still indexed"));
+        var indexer = Create();
+        try
+        {
+            await indexer.FlushAsync();
+            var (prefix, count) = embedder.DocumentBatches[0];
+            Assert.Equal(SemanticIndexer.BatchSize, count);
+            Assert.NotEmpty(prefix);
+            Assert.StartsWith(prefix, thought, StringComparison.Ordinal);
+            var empty = new EmbedRequest { Operation = "embedDocuments", Texts = [.. Enumerable.Repeat("", count)], Title = "" };
+            var fieldBytes = EmbedProtocol.EncodeLine(prefix).Length - 3; // quotes and newline
+            Assert.True(EmbedProtocol.EncodeLine(empty).Length + (count + 1) * fieldBytes <= EmbedProtocol.MaxLineBytes);
+            using var store = Inspect();
+            var expected = EmbeddingFingerprint.Document(prefix, prefix);
+            var fingerprints = store.Fingerprints();
+            Assert.Equal(expected, fingerprints["note.md#0"]);
+            Assert.Equal(expected, fingerprints["note.md#image#ocr"]);
+            Assert.Contains("next.md#1", fingerprints.Keys);
+
+            source.Blocks[0] = FakeSource.Text("note.md#0", thought, prefix[..^1] + "🙂more");
+            await indexer.FlushAsync();
+            Assert.Equal(EmbeddingFingerprint.Document(prefix[..^1], prefix), store.Fingerprints()["note.md#0"]);
+        }
+        finally { await indexer.StopAsync(); }
+    }
+
+    [Fact]
+    public async Task ThoughtSaveSchedulesReconciliationWithoutAWatcher()
+    {
+        using var pipeline = TestPipeline.Open(temp);
+        var saved = pipeline.Commit(pipeline.PrepareText("quiet capture", new()));
+        var indexer = new SemanticIndexer(new VaultSemanticSource(pipeline.Index, pipeline.Vault), () => embedder,
+            () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => gate, time);
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost()) { Semantic = indexer };
+        try
+        {
+            Assert.False(pipeline.Monitor.IsRunning);
+            await coordinator.SetThoughtAsync("first thought", saved.CaptureId, saved.Destination.Url);
+            Assert.Equal(1, time.PendingTimers);
+            await indexer.FlushAsync();
+            var hit = Assert.Single((await indexer.SearchAsync("first thought")).Text);
+            Assert.Equal("first thought", hit.Snippet);
+            Assert.Equal("quiet capture", hit.Body);
+            await coordinator.SetThoughtAsync(null, saved.CaptureId, saved.Destination.Url);
+            Assert.Equal(1, time.PendingTimers);
+        }
+        finally { await indexer.StopAsync(); }
+    }
 
     [Fact]
     public async Task ScheduleDebouncesTwoSecondsAndCoalesces()
@@ -147,6 +207,44 @@ public sealed class SemanticIndexerTests : IDisposable
         Assert.Equal(new[] { "a.md#1" }, after.Keys());
         Assert.Single(after.Fingerprints());
         Assert.Equal(new[] { ("A", 1) }, embedder.DocumentBatches);
+    }
+
+    [Fact]
+    public async Task ImageThoughtIsSearchableWithoutOcr()
+    {
+        var (root, _, vault, index) = TestPipeline.OpenIndexedVault(temp);
+        using (index)
+        {
+            var id = Guid.NewGuid();
+            var url = Path.Combine(root, "Image.md");
+            var writer = new NoteWriter(vault, TimeZoneInfo.Utc);
+            File.WriteAllBytes(Path.Combine(vault.AssetsUrl, "missing.png"), [1, 2, 3]);
+            writer.Append(new(id, DateTimeOffset.UtcNow, CaptureContent.Image("assets/missing.png"), new()), url, "Image");
+            writer.SetThought("first reflection", id, url, DateTimeOffset.UtcNow);
+            index.Reindex(url);
+            var indexer = new SemanticIndexer(new VaultSemanticSource(index, vault), () => embedder,
+                () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => gate, time);
+            await indexer.FlushAsync();
+            var first = Assert.Single((await indexer.SearchAsync("first reflection")).Images);
+            Assert.Equal(id, first.CaptureID);
+            Assert.Equal("first reflection", first.Snippet);
+            Assert.Contains("![](", first.Body, StringComparison.Ordinal);
+            Assert.Single(embedder.Images);
+            using (var vectors = Inspect())
+                Assert.Contains(first.EmbeddingKey + "#ocr", vectors.Keys());
+
+            writer.SetThought("second reflection", id, url, DateTimeOffset.UtcNow);
+            index.Reindex(url);
+            await indexer.FlushAsync();
+            var changed = Assert.Single((await indexer.SearchAsync("second reflection")).Images);
+            Assert.Equal("second reflection", changed.Snippet);
+            writer.SetThought(null, id, url, DateTimeOffset.UtcNow);
+            index.Reindex(url);
+            await indexer.FlushAsync();
+            using (var vectors = Inspect())
+                Assert.DoesNotContain(first.EmbeddingKey + "#ocr", vectors.Keys());
+            await indexer.StopAsync();
+        }
     }
 
     [Fact]

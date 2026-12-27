@@ -477,14 +477,24 @@ public sealed class SearchIndex : IDisposable
     public IReadOnlyList<EmbeddableBlock> EmbeddableBlocks()
     {
         using var rows = database.Prepare($"""
-            SELECT {HitColumns}, coalesce(i.text, '') FROM blocks b
-            JOIN notes n ON n.id = b.note_id LEFT JOIN image_text i ON i.asset_path = b.asset_path
-            WHERE length(trim(b.body)) > 0 ORDER BY n.path, b.ord
+            SELECT {HitColumns}, coalesce(i.text, ''), f.body FROM blocks b
+            JOIN notes n ON n.id = b.note_id JOIN blocks_fts f ON f.rowid = b.id
+            LEFT JOIN image_text i ON i.asset_path = b.asset_path
+            WHERE length(trim(f.body)) > 0 ORDER BY n.path, b.ord
             """);
         var blocks = new List<EmbeddableBlock>();
         while (rows.Step())
         {
-            blocks.Add(new(EmbeddingKey(rows), rows.Text(10) ?? "", rows.Text(1) ?? "", BlockKindOf(rows.Text(4)), rows.Text(8), rows.Text(12) ?? ""));
+            var body = rows.Text(10) ?? "";
+            var ocr = rows.Text(12) ?? "";
+            var thought = IndexedThought(body, rows.Text(13) ?? "");
+            var kind = BlockKindOf(rows.Text(4));
+            if (thought.Length > 0)
+            {
+                if (kind == BlockKind.Image) { ocr = ocr.Length == 0 ? thought : thought + "\n\n" + ocr; }
+                else { body = thought + "\n\n" + body; }
+            }
+            blocks.Add(new(EmbeddingKey(rows), body, rows.Text(1) ?? "", kind, rows.Text(8), ocr));
         }
 
         return blocks;
@@ -493,8 +503,9 @@ public sealed class SearchIndex : IDisposable
     public IReadOnlyDictionary<string, SearchHit> Hits(IEnumerable<string> keys)
     {
         using var row = database.Prepare($"""
-            SELECT {HitColumns}, coalesce(i.text, '') FROM blocks b
-            JOIN notes n ON n.id = b.note_id LEFT JOIN image_text i ON i.asset_path = b.asset_path
+            SELECT {HitColumns}, coalesce(i.text, ''), f.body FROM blocks b
+            JOIN notes n ON n.id = b.note_id JOIN blocks_fts f ON f.rowid = b.id
+            LEFT JOIN image_text i ON i.asset_path = b.asset_path
             WHERE n.path = ? AND (b.capture_id = ? OR (b.capture_id IS NULL AND b.ord = ?))
             LIMIT 1
             """);
@@ -516,7 +527,8 @@ public sealed class SearchIndex : IDisposable
             {
                 var ocr = row.Text(12) ?? "";
                 var body = row.Text(10) ?? "";
-                var snippet = row.Text(4) == "image" && ocr.Length > 0 ? ocr : body;
+                var thought = IndexedThought(body, row.Text(13) ?? "");
+                var snippet = thought.Length > 0 ? thought : row.Text(4) == "image" && ocr.Length > 0 ? ocr : body;
                 hits[key] = Hit(row, TruncateGraphemes(snippet, 140), []);
             }
         }
@@ -697,6 +709,14 @@ public sealed class SearchIndex : IDisposable
         }
 
         return string.Join(' ', tokens.Select((token, index) => "\"" + token + "\"" + (index == tokens.Count - 1 && GraphemeCount(token) >= 2 ? "*" : "")));
+    }
+
+    // FTS stores the sanitized body followed by a blank line and the optional thought.
+    private static string IndexedThought(string body, string searchable)
+    {
+        if (string.Equals(body, searchable, StringComparison.Ordinal)) { return ""; }
+        var prefix = FtsText(body) + "\n\n";
+        return searchable.StartsWith(prefix, StringComparison.Ordinal) ? searchable[prefix.Length..] : "";
     }
 
     private static string FtsText(string text) => text.Replace("\u0002", "", StringComparison.Ordinal).Replace("\u0003", "", StringComparison.Ordinal);

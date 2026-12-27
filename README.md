@@ -34,7 +34,7 @@ quick note in a floating panel. Everything lands in plain Markdown files you own
   On macOS, focusnotes still opens if it can’t read a queued capture after a rename. While access is blocked,
   a capture shortcut shows a warning without reading your selection or taking a screenshot. Once you restore
   access, the next capture or save finishes the rename and replays queued captures without a restart.
-- **Search.** Keyword search across all notes, plus optional on-device semantic search. Add a personal thought to a text or image capture from its save toast; thoughts are searchable with the capture.
+- **Search.** Add a personal thought to a text or image capture from its save toast or search result. FocusNotes saves the thought in the Markdown note under **My thought**. Both keyword search and optional on-device semantic search find the capture by its thought. Copy still copies the original text or image.
 - **No focus stealing.** focusnotes never activates itself; every action has a global shortcut and a toast confirms
   the save.
 - **Plain Markdown, on-device.** Notes are ordinary `.md` files that work with Obsidian or any editor. Note content,

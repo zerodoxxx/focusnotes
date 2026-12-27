@@ -293,6 +293,12 @@ public sealed class CaptureCoordinator
             subtitle, host.BindingFor(capture.Trigger), Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture))));
     }
 
+    internal async Task SetThoughtAsync(string? text, Guid id, string path)
+    {
+        await Pipeline.SetThoughtAsync(text, id, path).ConfigureAwait(false);
+        Semantic?.Schedule();
+    }
+
     private void OpenThought(PendingCapture capture)
     {
         var commit = CommitPendingCore(null, false, false, null, capture.Id);

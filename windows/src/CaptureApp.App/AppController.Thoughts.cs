@@ -22,7 +22,7 @@ internal sealed partial class AppController
 
     private void WireThoughts()
     {
-        thoughts = new ThoughtComposer((text, id, path) => pipeline.SetThoughtAsync(text, id, path));
+        thoughts = new ThoughtComposer(Coordinator.SetThoughtAsync);
         Coordinator.ThoughtRequested += OnThoughtRequested;
         if (host is not null) { host.StagedToastDismissed += FlushThoughtWarning; }
     }

@@ -1,9 +1,48 @@
 import Core
+import EmbedKit
 import Foundation
 import OverlayKit
 
+private func checkThoughtRequestSize() throws {
+    let thought = String(repeating: "\u{1}", count: 700_000)
+    let input = SemanticIndexer.PendingEmbedding(key: "note#id", body: thought + "\n\nexcerpt", title: thought)
+    let count = SemanticIndexer.embedBatchSize
+    let empty = EmbedRequest(operation: "embedDocuments", texts: Array(repeating: "", count: count), title: "")
+    let encoder = JSONEncoder()
+    let envelope = try encoder.encode(empty).count + 1
+    // Measure one escaped field and reuse its size to avoid allocating a 64 MiB fixture.
+    let fieldBytes = try encoder.encode(input.body).count - 2
+    let prefix = String(input.body.dropLast())
+    let edge = SemanticIndexer.PendingEmbedding(key: "image#id#ocr", body: prefix + "🙂more", title: "Title")
+    guard !input.body.isEmpty, thought.hasPrefix(input.body), input.title == input.body,
+          envelope + (count + 1) * fieldBytes <= EmbedProtocol.maxMessageBytes,
+          input.fingerprint == EmbeddingFingerprint.document(input.body, title: input.title),
+          edge.body == prefix else { throw SelfTestFailure("Oversized thought exceeded the document request budget or split a scalar") }
+}
+
+/// Run without starting observation so a watcher event cannot mask a missing schedule.
+func checkThoughtEmbeddingWithoutWatcher(models: URL) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("thought-model-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = root.appendingPathComponent("State")
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"),
+                                                  stateDirectory: state, calendar: .current, modelsDirectory: models)
+    let body = "Notes from the team meeting"
+    let thought = "Token buckets allow bursts"
+    let saved = try await pipeline.selfCheck.service.saveText(body, source: CaptureSource(), noteTitle: nil)
+    try await pipeline.setThought(thought, forCapture: saved.captureID, inNoteAt: saved.destination.url)
+    await pipeline.semantic.waitForScheduledWorkForChecks()
+    let hits = await pipeline.semantic.search("throttling API traffic", timeout: .seconds(5))
+    await pipeline.semantic.stop()
+    let vectors = try VectorStore(url: state.appendingPathComponent("vectors.sqlite"))
+    guard let hit = hits.text.first, hit.captureID == saved.captureID, hit.body == body, hit.snippet == thought,
+          try vectors.fingerprints()[hit.embeddingKey] == EmbeddingFingerprint.document(thought + "\n\n" + body, title: hit.title)
+    else { throw SelfTestFailure("A saved thought did not reach semantic search with the watcher stopped") }
+}
+
 @MainActor
 func checkThoughtComposer() async throws {
+    try checkThoughtRequestSize()
     try await checkThoughtReadScope()
     try await checkThoughtRenameDestination()
     try await checkThoughtSaveDuringQuit()
