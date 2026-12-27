@@ -92,10 +92,10 @@ public final class OverlayPanel: NSPanel, NSWindowDelegate {
         simulatedOrderedBelow = nil
         simulatedVisible = true
     }
-    public override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-        guard Self.simulatesFocus else { super.order(place, relativeTo: otherWin); return }
-        simulatedOrderedBelow = place == .below ? otherWin : nil
-        if place == .out { orderOut(nil) } else { simulatedVisible = true }
+    func orderBelow(_ windowNumber: Int) {
+        guard Self.simulatesFocus else { order(.below, relativeTo: windowNumber); return }
+        simulatedOrderedBelow = windowNumber
+        simulatedVisible = true
     }
     public override func orderFront(_ sender: Any?) {
         guard Self.simulatesFocus else { super.orderFront(sender); return }

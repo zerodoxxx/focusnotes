@@ -73,7 +73,7 @@ package final class SessionReviewPanel {
         guard let panel, temporarilyHidden != hidden else { return }
         temporarilyHidden = hidden
         if hidden { panel.orderOut(nil) }
-        else if let number = editor?.visibleWindowNumber { panel.order(.below, relativeTo: number) }
+        else if let number = editor?.visibleWindowNumber { panel.orderBelow(number) }
         else { panel.orderFrontRegardless() }
     }
 
