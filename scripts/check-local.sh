@@ -163,8 +163,9 @@ case "$host" in
       dotnet restore CaptureApp.sln --locked-mode
       dotnet build CaptureApp.sln -c Release --no-restore -m:1 -warnaserror
       filter='Category!=Perf'
-      # Keep clipboard correctness coverage when local timing assertions are off.
-      if [[ "${CAPTUREAPP_RUN_INTERACTIVE_TESTS:-}" != "1" ]]; then
+      # Keep clipboard coverage here when check-performance.sh skips it or exits early in CI.
+      if [[ "${CAPTUREAPP_RUN_INTERACTIVE_TESTS:-}" != "1" ||
+            "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
         filter+='|Needs=InteractiveDesktop'
       fi
       FOCUSNOTES_PERF_GATES=0 dotnet test CaptureApp.sln -c Release --no-build --no-restore -m:1 --filter "$filter"
