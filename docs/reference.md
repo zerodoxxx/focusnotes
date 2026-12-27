@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-27 (previous commit: `81e65d7`)
+Last Updated: 2026-12-27 (previous commit: `b2825b6`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -186,6 +186,24 @@ An outside-session save names the target and the still-active session, for examp
 “Saved to Biology · Thermo still active”.
 The journal retains the chosen path and original draft, so recovery reuses the
 same file and clears the draft after saving, including when the title line was removed.
+
+## Session review
+
+Choose **Review Session…** in the menu bar or Windows tray. Filter by title or folder, select the
+session by its path and press Return. The active session stays active even when you review a
+different one. You can also select a session capture in search and press **⌘R** on macOS or
+**Ctrl+R** on Windows. Review highlights the matching entry, including when the search matched
+your thought.
+
+**By source** groups clips from the same page even if you switched to another document between
+captures. **By time** lists captures and typed notes from oldest to newest. Both views read the
+same Markdown file. Switching views leaves the file untouched.
+
+Use **Open passage** or **Open source** to follow a saved web link. **Open PDF** opens the
+document in its reader. Use the displayed page number to find the passage. If a link is missing,
+review shows the available window title or app, or **Unknown source**. A missing image leaves its
+thought and source information visible. Use **Add a thought** or **Edit thought** to save a
+reflection under the original capture. Reopen the review to pick up external edits.
 
 ## Search index
 

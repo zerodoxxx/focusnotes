@@ -1,6 +1,6 @@
 # CaptureKit manual checks
 
-Last Updated: 2026-10-29 (previous commit: `f041974`)
+Last Updated: 2026-12-27 (previous commit: `b2825b6`)
 
 The macOS app wires CaptureKit into its Carbon hotkey handlers. Run these checks
 from a signed development build. The handlers capture
@@ -567,6 +567,20 @@ captures.
 
 The maintainer reviews and signs off deviations DV1-DV12 (see [DESIGN.md](../DESIGN.md#deviations-from-the-mac)), any OCR
 language not covered, any exception to the focus, OCR and resource gates, and the candidate itself.
+
+## Session review on macOS and Windows
+
+1. Start a session. Capture two passages from one article with a PDF or image capture between them.
+   Add a thought to the second passage and capture text from an app without a source link.
+2. Choose **Review Session…** and open the active session. Check that **By source** groups both
+   passages together and that **By time** restores their sequence. Check the image, thought,
+   source labels and unlinked capture. Verify that switching views leaves the Markdown unchanged.
+3. End the session and start one with the same name in another folder. Review the first by path.
+   Check that the next capture still goes to the second session.
+4. Search for the thought and press ⌘R or Ctrl+R. Check that the second passage is highlighted in
+   both views. Edit the thought and save. Confirm the review and the first session file reflect
+   the change. Open the passage and check its link. For a local PDF, compare the displayed page
+   with the saved page and confirm the document opens.
 
 ## Personal thoughts on captures
 
