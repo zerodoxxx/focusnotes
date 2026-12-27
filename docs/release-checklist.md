@@ -1,6 +1,6 @@
 # Release review checklist
 
-Last Updated: 2026-11-09 (previous commit: `2cd0d36`)
+Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
 
 Audit date: 2026-10-15. This records current review evidence and the checks that
 still need a final result. Do not describe the repository as fully verified
@@ -81,9 +81,10 @@ results above do not replace them. See [releasing.md](releasing.md).
 - [ ] Sparkle "Check for Updates…" finds the new version from the published
   `appcast.xml`.
 - [ ] The in-app semantic model download completes on a clean account.
-- [ ] CI runs `checks.yml` on pushes and pull requests. Confirm that
-  `release.yml` can be manually started, prepare a version branch and pull
-  request, and build, attest, and draft the release after that PR is merged.
+- [ ] Run `checks.yml` with `run-ci-full` on the release PR and confirm that
+  the Mac and Windows jobs passed. Quick PRs rely on macOS pre-push checks.
+  Confirm that starting `release.yml` manually prepares a version branch and
+  pull request, then builds, attests and drafts the release after the merge.
   Confirm the required PR checks and review, draft assets, and appcast before
   publishing. If the expected Actions permission block prevents automatic PR
   creation, confirm the run succeeds with a warning and a compare link, then
