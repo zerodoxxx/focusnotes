@@ -4,11 +4,16 @@ using CaptureApp.Core.Index;
 
 namespace CaptureApp.AppCore;
 
-public sealed record VaultRefreshRequest(bool Notes, bool Assets, IReadOnlySet<string>? RecheckingAssetPaths);
+public sealed record VaultRefreshRequest(bool Notes, bool Assets, IReadOnlySet<string>? RecheckingAssetPaths)
+{
+    internal IReadOnlySet<string>? CandidateAssetPaths { get; init; }
+}
 
 /// Merges watcher notifications and serializes index refresh work.
 public sealed class VaultMonitor : IDisposable
 {
+    private const int MaxNoteRetries = 5;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
     private readonly object gate = new();
     private readonly VaultWatcher watcher;
     private readonly SearchIndex index;
@@ -16,6 +21,12 @@ public sealed class VaultMonitor : IDisposable
     private readonly Func<Task>? afterIndexSyncForTesting;
     private Task? worker;
     private bool notesDirty;
+    private bool fullNoteSync;
+    private readonly HashSet<string> changedNotes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> retryAttempts = new(StringComparer.Ordinal);
+    private readonly HashSet<string> retryPaths = new(StringComparer.Ordinal);
+    private ITimer? retryTimer;
+    internal TimeProvider RetryClock { get; init; } = TimeProvider.System;
     private bool assetsDirty;
     private bool fullAssetValidation;
     private bool stopped;
@@ -49,8 +60,8 @@ public sealed class VaultMonitor : IDisposable
         if (lostStop) { watcher.Stop(); } // StopAsync ran while Start was in flight.
     }
 
-    public Task SyncAsync() => QueueRefresh(notes: true, assets: false, fullAssetValidation: false, []);
-    public Task BackfillAsync() => QueueRefresh(notes: false, assets: true, fullAssetValidation: true, []);
+    public Task SyncAsync() => QueueRefresh(notes: true, assets: false, fullAssetValidation: false, [], null);
+    public Task BackfillAsync() => QueueRefresh(notes: false, assets: true, fullAssetValidation: true, [], null);
 
     public void RefreshExternalRoots()
     {
@@ -64,7 +75,13 @@ public sealed class VaultMonitor : IDisposable
         lock (gate)
         {
             stopped = true;
+            retryTimer?.Dispose();
+            retryTimer = null;
+            retryPaths.Clear();
+            retryAttempts.Clear();
             notesDirty = false;
+            fullNoteSync = false;
+            changedNotes.Clear();
             assetsDirty = false;
             fullAssetValidation = false;
             changedAssetPaths.Clear();
@@ -78,29 +95,43 @@ public sealed class VaultMonitor : IDisposable
         }
     }
 
-    private void OnChanged(VaultChange change)
+    internal void OnChanged(VaultChange change)
     {
         lock (gate)
         {
             if (stopped) { return; }
+            foreach (var path in change.NotesChanged)
+            {
+                if (retryAttempts.GetValueOrDefault(path) >= MaxNoteRetries && !retryPaths.Contains(path))
+                {
+                    retryAttempts.Remove(path);
+                }
+            }
         }
 
-        try { ChangeReceived?.Invoke(change); }
-        catch (Exception error) { logger.Error($"Watcher change observer failed: {error}"); }
-
-        var notes = change.NeedsFullSync || change.NotesChanged.Count != 0;
+        var fullNotes = change.NeedsFullSync || change.ExternalRegistryRecovered || change.ExternalRegistryError is not null;
+        var notes = fullNotes || change.NotesChanged.Count != 0;
         var knownAssets = change.AssetsChanged.All(IsKnownAssetPath);
         var fullValidation = change.NeedsFullSync || (change.AssetsChanged.Count != 0 && !knownAssets);
         _ = QueueRefresh(notes, change.NeedsFullSync || notes || change.AssetsChanged.Count != 0,
-            fullValidation, change.AssetsChanged);
+            fullValidation, change.AssetsChanged, fullNotes ? null : change.NotesChanged);
+        try { ChangeReceived?.Invoke(change); }
+        catch (Exception error) { logger.Error($"Watcher change observer failed: {error}"); }
     }
 
-    private Task QueueRefresh(bool notes, bool assets, bool fullAssetValidation, IEnumerable<string> assetPaths)
+    private Task QueueRefresh(bool notes, bool assets, bool fullAssetValidation, IEnumerable<string> assetPaths,
+        IEnumerable<string>? notePaths)
     {
         lock (gate)
         {
             if (stopped) { return Task.CompletedTask; }
             notesDirty |= notes;
+            if (notes)
+            {
+                fullNoteSync |= notePaths is null;
+                if (fullNoteSync) { changedNotes.Clear(); }
+                else { changedNotes.UnionWith(notePaths!); }
+            }
             assetsDirty |= assets;
             if (assets)
             {
@@ -120,11 +151,65 @@ public sealed class VaultMonitor : IDisposable
         }
     }
 
+    private void UpdateRetries(IReadOnlySet<string>? paths, SearchIndex.NoteRefresh refresh)
+    {
+        lock (gate)
+        {
+            if (stopped) { return; }
+            IEnumerable<string> checkedPaths = paths is null || refresh.FullScan ? retryAttempts.Keys.ToArray() : paths;
+            foreach (var path in checkedPaths)
+            {
+                if (refresh.Pending.Contains(path)) { continue; }
+                retryAttempts.Remove(path);
+                retryPaths.Remove(path);
+            }
+
+            foreach (var path in refresh.Pending)
+            {
+                // Other events during a delay must not spend this path's retry budget.
+                if (retryPaths.Contains(path)) { continue; }
+                var attempts = retryAttempts.GetValueOrDefault(path);
+                if (attempts >= MaxNoteRetries)
+                {
+                    // A final scan for another locked file must not restart this one's timer.
+                    if (!refresh.FullScan) { _ = QueueRefresh(true, true, false, [], null); }
+                    continue;
+                }
+
+                retryAttempts[path] = attempts + 1;
+                retryPaths.Add(path);
+            }
+
+            if (retryPaths.Count == 0)
+            {
+                retryTimer?.Dispose();
+                retryTimer = null;
+            }
+            else
+            {
+                retryTimer ??= RetryClock.CreateTimer(_ => RetryNotes(), null, RetryDelay, Timeout.InfiniteTimeSpan);
+            }
+        }
+    }
+
+    private void RetryNotes()
+    {
+        lock (gate)
+        {
+            if (stopped || retryPaths.Count == 0) { return; }
+            retryTimer?.Dispose();
+            retryTimer = null;
+            _ = QueueRefresh(true, true, false, [], retryPaths);
+            retryPaths.Clear();
+        }
+    }
+
     private async Task DrainAsync()
     {
         while (true)
         {
             VaultRefreshRequest request;
+            IReadOnlySet<string>? notePaths;
             lock (gate)
             {
                 if (stopped || (!notesDirty && !assetsDirty))
@@ -137,18 +222,30 @@ public sealed class VaultMonitor : IDisposable
                 var assets = assetsDirty;
                 var full = fullAssetValidation;
                 var paths = assets && !full ? changedAssetPaths.ToFrozenSet(StringComparer.OrdinalIgnoreCase) : null;
+                notePaths = notes && !fullNoteSync ? changedNotes.ToFrozenSet(StringComparer.Ordinal) : null;
                 notesDirty = false;
+                fullNoteSync = false;
+                changedNotes.Clear();
                 assetsDirty = false;
                 fullAssetValidation = false;
                 changedAssetPaths.Clear();
-                request = new(notes, assets, paths);
+                request = new(notes, assets, paths) { CandidateAssetPaths = notes ? null : paths };
             }
 
             try
             {
                 if (request.Notes)
                 {
-                    await Task.Run(index.Sync).ConfigureAwait(false);
+                    var refresh = await Task.Run(() => index.SyncNotes(notePaths)).ConfigureAwait(false);
+                    UpdateRetries(notePaths, refresh);
+                    if (!refresh.FullScan && request.RecheckingAssetPaths is { } rechecking)
+                    {
+                        request = request with
+                        {
+                            RecheckingAssetPaths = rechecking.Concat(refresh.NewlyReferenced).ToFrozenSet(StringComparer.OrdinalIgnoreCase),
+                            CandidateAssetPaths = rechecking.Concat(refresh.Referenced).ToFrozenSet(StringComparer.OrdinalIgnoreCase)
+                        };
+                    }
                     if (afterIndexSyncForTesting is not null)
                     {
                         await afterIndexSyncForTesting().ConfigureAwait(false);

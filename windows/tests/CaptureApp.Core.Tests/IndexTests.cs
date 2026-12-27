@@ -230,6 +230,22 @@ public sealed class IndexTests
     }
 
     [Fact]
+    public void TargetedRefreshRejectsDamagedRegistryBeforeUpdatingLocalNotes()
+    {
+        using var e = new CheckVault(registry: true);
+        e.Vault.Prepare();
+        var note = e.Write("Local.md", "# Local\n\nbeforeword\n");
+        using var index = new SearchIndex(e.Vault, Path.Combine(e.Base, "index.sqlite"), CheckVault.Zone);
+        index.Sync();
+        e.WriteRegistry("{malformed");
+        e.Vault.ExternalNoteRegistry!.InvalidateCache();
+        File.WriteAllText(note, "# Local\n\nafterwordlonger\n");
+        Assert.Throws<ExternalNoteRegistryException>(() => index.SyncNotes(new HashSet<string>(["Local.md"])));
+        Assert.Single(index.Search("beforeword"));
+        Assert.Empty(index.Search("afterwordlonger"));
+    }
+
+    [Fact]
     public void CacheRebuildsAfterDeletionCorruptionAndUnknownSchemaVersions()
     {
         using var e = new CheckVault();

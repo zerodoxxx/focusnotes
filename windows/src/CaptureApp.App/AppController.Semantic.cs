@@ -61,7 +61,7 @@ internal sealed partial class AppController
         if (!request.Assets || !Ocr.Value.IsAvailable) { return; }
         try
         {
-            foreach (var path in pipeline.Index.AssetsMissingText(request.RecheckingAssetPaths))
+            foreach (var path in pipeline.Index.AssetsMissingText(request.RecheckingAssetPaths, request.CandidateAssetPaths))
             {
                 if (lifetime.IsCancellationRequested) { return; }
                 try

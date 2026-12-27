@@ -10,5 +10,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CaptureApp.App.Tests" />
     <InternalsVisibleTo Include="CaptureApp.AppCore.Tests" />
+    <InternalsVisibleTo Include="$(AppName)" />
   </ItemGroup>
 </Project>

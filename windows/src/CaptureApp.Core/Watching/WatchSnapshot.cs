@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("CaptureApp.Core.Tests")]
+[assembly: InternalsVisibleTo("CaptureApp.AppCore")]
+[assembly: InternalsVisibleTo("CaptureApp.AppCore.Tests")]
 
 namespace CaptureApp.Core.Watching;
 
@@ -11,6 +13,7 @@ internal sealed record WatchSnapshot(FileAttributes Attributes, long Size, long 
     internal bool IsDirectory => (Attributes & FileAttributes.Directory) != 0;
     internal bool IsLink => (Attributes & FileAttributes.ReparsePoint) != 0 && !IsPlaceholder && Metadata is { IsLink: true };
     internal bool IsPlaceholder => IsOnlineOnly(Attributes);
+    internal bool CanTraverse => IsDirectory && !IsLink && !IsPlaceholder;
     internal static bool IsOnlineOnly(FileAttributes attributes) => (attributes & (FileAttributes.Offline | Recall)) != 0;
 
     internal static WatchSnapshot? At(string path)
@@ -66,7 +69,7 @@ internal sealed record WatchSnapshot(FileAttributes Attributes, long Size, long 
                 return value;
             }
 
-            if (!value.IsDirectory || value.IsPlaceholder)
+            if (!value.CanTraverse)
             {
                 return null;
             }

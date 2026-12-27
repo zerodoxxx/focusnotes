@@ -6,6 +6,68 @@ namespace CaptureApp.Core.Tests;
 
 public sealed class WatcherTests
 {
+    [Fact]
+    public async Task EditingANestedNoteWithAParentNotificationStaysTargeted()
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var nested = e.Write("Project/Draft.md", "old");
+        var unrelated = e.Write("Other.md", "old");
+        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
+        watcher.Start();
+        watcher.SetNativeEventsEnabledForChecks(false);
+        CheckVault.AtomicReplace(nested, "replaced");
+        File.WriteAllText(unrelated, "unreported change");
+        watcher.SimulateRootChangesForChecks("Project", "Project/Draft.md");
+        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(change.NeedsFullSync);
+        Assert.Equal(["Project/Draft.md"], change.NotesChanged);
+    }
+
+    [Fact]
+    public async Task ReportedFileEventDoesNotScanUnreportedChanges()
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var first = e.Write("First.md", "old");
+        var second = e.Write("Second.md", "old");
+        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
+        watcher.Start();
+        watcher.SetNativeEventsEnabledForChecks(false);
+        File.WriteAllText(first, "first new content");
+        File.WriteAllText(second, "second new content");
+        watcher.SimulateRootChangesForChecks("First.md");
+        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.False(change.NeedsFullSync);
+        Assert.Equal(["First.md"], change.NotesChanged);
+    }
+
+    [Fact]
+    public async Task RemovingAHardLinkReconcilesTheNewlyEligibleSurvivor()
+    {
+        using var e = new CheckVault();
+        e.Vault.Prepare();
+        var original = e.Write("Original.md", "survivingnote");
+        var alias = e.Vault.UrlForRelativePath("Alias.md");
+        CheckVault.HardLink(alias, original);
+        using var index = new CaptureApp.Core.Index.SearchIndex(e.Vault, Path.Combine(e.Base, "index.sqlite"), CheckVault.Zone);
+        index.Sync();
+        Assert.Empty(index.Search("survivingnote"));
+        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
+        watcher.Start();
+        watcher.SetNativeEventsEnabledForChecks(false);
+        File.Delete(alias);
+        watcher.SimulateRootChangesForChecks("Alias.md");
+        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.True(change.NeedsFullSync);
+        Assert.Contains("Original.md", change.NotesChanged);
+        index.Sync();
+        Assert.Equal("Original.md", Assert.Single(index.Search("survivingnote")).NotePath);
+    }
+
     private sealed class Recorder
     {
         private readonly object gate = new();
@@ -680,6 +742,8 @@ public sealed class WatcherTests
     public void WatcherRecognizesEveryOnlineOnlyPlaceholderFlag(int attributes)
     {
         Assert.True(WatchSnapshot.IsOnlineOnly((FileAttributes)attributes));
+        var parent = new WatchSnapshot(FileAttributes.Directory | (FileAttributes)attributes, 0, 0, 0, null);
+        Assert.False(parent.CanTraverse);
         Assert.False(WatchSnapshot.IsOnlineOnly(FileAttributes.Normal));
         Assert.False(WatchSnapshot.IsOnlineOnly(FileAttributes.ReparsePoint));
     }
