@@ -4,7 +4,7 @@ import Foundation
 package struct SessionReview: Sendable {
     package struct MissingCapture: Error {}
 
-    package struct Entry: Sendable {
+    package struct Entry: Sendable, Equatable {
         package let id: UUID
         package let createdAt: Date
         package let isNote: Bool
@@ -40,6 +40,22 @@ package struct SessionReview: Sendable {
                 let description = host ?? block.sourceApp
                 detail = description == source ? "" : description ?? ""
             }
+        }
+
+        package var sourceLabel: String? {
+            guard let url = sourceURL else { return nil }
+            if url.isFileURL { return sourcePage.map { "Page \($0) · Open PDF" } ?? "Open PDF" }
+            guard let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment else {
+                return "Open source"
+            }
+            let slug = String(fragment.components(separatedBy: ":~:")[0])
+            let bytes = Array(slug.utf8)
+            guard !bytes.isEmpty, bytes.count <= 80,
+                  bytes.contains(where: { (65...90).contains($0) || (97...122).contains($0) }),
+                  bytes.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }),
+                  bytes.first != 45, bytes.last != 45, !slug.contains("--") else { return "Open passage" }
+            let title = slug.replacingOccurrences(of: "-", with: " ")
+            return title.prefix(1).uppercased() + title.dropFirst()
         }
 
         /// Source lines can come from another Markdown editor. Never launch arbitrary file types or schemes.

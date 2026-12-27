@@ -8,16 +8,26 @@ final class ThoughtComposer {
     typealias Write = (_ text: String, _ captureID: UUID, _ note: URL) async throws -> Void
     typealias Destination = () async throws -> URL
 
+    struct Identity: Hashable {
+        let captureID: UUID
+        let reviewPath: String?
+    }
+
     enum SaveOutcome: Equatable { case saved, failed(String) }
     static let saveFailedMessage = "Couldn't save your thought. Your text is kept."
     static let captureMissingMessage = "Couldn't find that capture in its note. Your text is kept."
 
     private let write: Write
     private let logger = Logger(subsystem: AppInfo.bundleIdentifier, category: "thoughts")
-    private(set) var drafts: [UUID: String] = [:]
-    private var savedThoughts: [UUID: String] = [:]
-    private var destinations: [UUID: (resolve: Destination, write: Write)] = [:]
-    private var pendingSaves: [UUID: [UUID: String]] = [:]
+    private var draftsByIdentity: [Identity: String] = [:]
+    var drafts: [UUID: String] {
+        Dictionary(uniqueKeysWithValues: draftsByIdentity.compactMap { key, value in
+            key.reviewPath == nil ? (key.captureID, value) : nil
+        })
+    }
+    private var savedThoughts: [Identity: String] = [:]
+    private var destinations: [Identity: (resolve: Destination, write: Write)] = [:]
+    private var pendingSaves: [Identity: [UUID: String]] = [:]
 
     init(write: @escaping Write) { self.write = write }
 
@@ -27,39 +37,53 @@ final class ThoughtComposer {
         return try await known()
     }
 
-    /// Binds the capture to its note and returns the editor text: draft, else saved thought, else empty.
+    /// The unscoped identity follows the index for search and toast editors.
     func begin(_ captureID: UUID, savedThought: String?, savedStateLoaded: Bool = false,
                write: Write? = nil, destination: @escaping Destination) -> String {
-        if savedStateLoaded || savedThought != nil { savedThoughts[captureID] = savedThought }
-        destinations[captureID] = (destination, write ?? self.write)
-        return drafts[captureID] ?? savedThoughts[captureID] ?? ""
+        begin(Identity(captureID: captureID, reviewPath: nil), savedThought: savedThought,
+              savedStateLoaded: savedStateLoaded, write: write, destination: destination)
+    }
+
+    func begin(_ identity: Identity, savedThought: String?, savedStateLoaded: Bool = false,
+               write: Write? = nil, destination: @escaping Destination) -> String {
+        if savedStateLoaded || savedThought != nil { savedThoughts[identity] = savedThought }
+        destinations[identity] = (destination, write ?? self.write)
+        return draftsByIdentity[identity] ?? savedThoughts[identity] ?? ""
     }
 
     func close(_ captureID: UUID, text: String) {
-        let pendingChangesText = pendingSaves[captureID]?.values.contains { $0 != text } ?? false
-        if text == savedThoughts[captureID] ?? "", !pendingChangesText { drafts[captureID] = nil } else { drafts[captureID] = text }
+        close(Identity(captureID: captureID, reviewPath: nil), text: text)
+    }
+
+    func close(_ identity: Identity, text: String) {
+        let pendingChangesText = pendingSaves[identity]?.values.contains { $0 != text } ?? false
+        if text == savedThoughts[identity] ?? "", !pendingChangesText { draftsByIdentity[identity] = nil } else { draftsByIdentity[identity] = text }
     }
 
     func save(_ captureID: UUID, text: String) async -> SaveOutcome {
-        drafts[captureID] = text
+        await save(Identity(captureID: captureID, reviewPath: nil), text: text)
+    }
+
+    func save(_ identity: Identity, text: String) async -> SaveOutcome {
+        draftsByIdentity[identity] = text
         let saveID = UUID()
-        pendingSaves[captureID, default: [:]][saveID] = text
+        pendingSaves[identity, default: [:]][saveID] = text
         defer {
-            pendingSaves[captureID]?[saveID] = nil
-            if pendingSaves[captureID]?.isEmpty == true { pendingSaves[captureID] = nil }
-            if let draft = drafts[captureID], draft == savedThoughts[captureID] ?? "",
-               !(pendingSaves[captureID]?.values.contains { $0 != draft } ?? false) {
-                drafts[captureID] = nil
+            pendingSaves[identity]?[saveID] = nil
+            if pendingSaves[identity]?.isEmpty == true { pendingSaves[identity] = nil }
+            if let draft = draftsByIdentity[identity], draft == savedThoughts[identity] ?? "",
+               !(pendingSaves[identity]?.values.contains { $0 != draft } ?? false) {
+                draftsByIdentity[identity] = nil
             }
         }
         do {
-            guard let destination = destinations[captureID] else { throw ThoughtWriteError.captureNotFound }
-            try await destination.write(text, captureID, try await destination.resolve())
-            if drafts[captureID] == text,
-               !(pendingSaves[captureID]?.contains { $0.key != saveID && $0.value != text } ?? false) {
-                drafts[captureID] = nil
+            guard let destination = destinations[identity] else { throw ThoughtWriteError.captureNotFound }
+            try await destination.write(text, identity.captureID, try await destination.resolve())
+            if draftsByIdentity[identity] == text,
+               !(pendingSaves[identity]?.contains { $0.key != saveID && $0.value != text } ?? false) {
+                draftsByIdentity[identity] = nil
             }
-            savedThoughts[captureID] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            savedThoughts[identity] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
             return .saved
         } catch {
             logger.error("Couldn't save thought (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)")

@@ -128,9 +128,12 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var input: InputPanelController?
     private var search: SearchPanelController?
     private var review: (panel: SessionReviewPanel, model: SessionReview)?
+    private var reviewChangeTask: Task<Void, Never>?
+    private var reviewRevision = 0
     private var editor: NoteEditorPanel?
     // Not closed by closePanels(): captures and session changes continue while a thought is open.
     private let thoughtEditor = ThoughtEditorPanel()
+    private var thoughtIdentity: ThoughtComposer.Identity?
     private var thoughtOpenGeneration = 0
     private var deferredThoughtWarning: String?
     private lazy var thoughts = ThoughtComposer { [pipeline] text, captureID, note in
@@ -173,6 +176,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var recordingShortcut = false
     private var folderShortcutStore: FolderShortcutStore { pipeline.folderShortcuts }
     private var sessionItem: NSMenuItem?
+    private var reviewCurrentItem: NSMenuItem?
     /// Kept in memory: Move Last Capture… targets the capture saved in this launch, so it is not persisted.
     private var lastCapture: (id: UUID, destination: Destination)?
     private var accessibilityItem: NSMenuItem?
@@ -234,6 +238,9 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             Task { @MainActor [weak self] in
                 self?.reportedExternalRegistryWarnings.removeAll()
             }
+        }
+        await pipeline.monitor.setNotesRefreshedHandler { [weak self] paths in
+            Task { @MainActor [weak self] in self?.checkReviewChanges(in: paths) }
         }
         // Quit may have begun during the awaits above. It stops the monitor and cancels
         // startupIndexTask, which is not set yet, so the initial scan must not start now.
@@ -456,8 +463,11 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
         _ = captures.commitPending()
         beginAcquisition(outsideSession: outsideSession) { [self] in
-            guard await closePanels() else { return nil }
+            guard await closePanels(keepingReview: true) else { return nil }
             guard !Task.isCancelled else { return nil }
+            let reading = review?.panel
+            reading?.setTemporarilyHidden(true)
+            defer { reading?.setTemporarilyHidden(false) }
             switch trigger {
             case .selection:
                 if let supplied = acquiredSelectionForChecks { return supplied }
@@ -779,7 +789,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     @discardableResult
-    private func closePanels() async -> Bool {
+    private func closePanels(keepingReview: Bool = false) async -> Bool {
         if let editor {
             editor.dismiss()
             if editor.isVisible { return false }
@@ -796,7 +806,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 search.dismiss()
             }
         }
-        review?.panel.dismiss()
+        if !keepingReview { review?.panel.dismiss() }
         return true
     }
 
@@ -1214,9 +1224,18 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    private func openSessionReview(_ path: String, focus: UUID? = nil) {
+    func reviewCurrentSession() {
+        openSessionReview(nil)
+    }
+
+    private func openSessionReview(_ requestedPath: String?, focus: UUID? = nil) {
         enqueueAfterPanelsClose { controller in
             do {
+                let path: String
+                if let requestedPath { path = requestedPath }
+                else if let active = await controller.pipeline.currentSession() { path = active.notePath }
+                else { return }
+                let revision = controller.reviewRevision
                 let model = try await controller.pipeline.sessionReview(notePath: path, focus: focus)
                 guard await controller.waitForAcquisition() else { return }
                 let panel = SessionReviewPanel()
@@ -1227,7 +1246,13 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                               groups: rows.groups, timeline: rows.timeline, focus: focus,
                               onThought: { [weak controller] in controller?.editReviewedThought($0) },
                               onSource: { [weak controller] in controller?.openReviewedSource($0) },
-                              onClose: { [weak controller] in controller?.review = nil })
+                              onRefresh: { [weak controller] in controller?.refreshReview() },
+                              onClose: { [weak controller] in
+                                  controller?.reviewChangeTask?.cancel()
+                                  controller?.reviewChangeTask = nil
+                                  controller?.review = nil
+                              })
+                if revision != controller.reviewRevision { controller.checkReviewChanges(in: nil) }
             } catch is SessionReview.MissingCapture {
                 controller.showThoughtWarning("That capture is no longer in this session")
             } catch { controller.report(error, title: "Couldn't open this session") }
@@ -1235,16 +1260,27 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     private func openReviewedSource(_ id: UUID) {
-        guard let url = review?.model.timeline.first(where: { $0.id == id })?.sourceURL else { return }
-        if url.isFileURL {
-            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey])
-            guard values?.isRegularFile == true, values?.isSymbolicLink != true, values?.isAliasFile != true else {
-                showThoughtWarning("Couldn't open the original PDF")
-                return
+        guard let review, let original = review.model.timeline.first(where: { $0.id == id }),
+              let url = original.sourceURL else { return }
+        enqueue { controller in
+            guard controller.review?.panel === review.panel else { return }
+            do {
+                let snapshot = try await controller.pipeline.sessionReview(notePath: review.model.notePath, focus: id)
+                guard await controller.waitForAcquisition(), controller.review?.panel === review.panel else { return }
+                let current = snapshot.timeline.first { $0.id == id }
+                guard current?.sourceURL == url, current?.sourcePage == original.sourcePage else {
+                    controller.refreshReview()
+                    controller.showThoughtWarning("This source changed. Check it before opening.")
+                    return
+                }
+                let opened = await ReviewSource.open(url, page: original.sourcePage)
+                guard controller.review?.panel === review.panel else { return }
+                if opened { review.panel.dismiss() }
+                else { controller.showThoughtWarning(url.isFileURL ? "Couldn't open the original PDF" : "Couldn't open the original source") }
+            } catch {
+                if controller.review?.panel === review.panel { controller.showThoughtWarning("Couldn't find that capture in this session") }
             }
         }
-        if NSWorkspace.shared.open(url) { review?.panel.dismiss() }
-        else { showThoughtWarning("Couldn't open the original source") }
     }
 
     private func editReviewedThought(_ id: UUID) {
@@ -1260,7 +1296,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
                       controller.thoughtOpenGeneration == generation else { return }
                 let content = entry.thoughtContent(pipeline: controller.pipeline)
                 let vault = controller.pipeline.vault
-                controller.presentThought(id, content: content, savedThought: entry.thought, savedStateLoaded: true, followIndex: false) {
+                controller.presentThought(id, content: content, savedThought: entry.thought, savedStateLoaded: true, reviewPath: path) {
                     try vault.noteLocation(forID: path).url
                 }
             } catch {
@@ -1271,16 +1307,33 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    private func refreshReview(afterSaving id: UUID) {
-        guard let review, review.model.timeline.contains(where: { $0.id == id }) else { return }
+    private func checkReviewChanges(in paths: Set<String>?) {
+        // A watch event can arrive while the initial snapshot or a refresh is still being read.
+        if let review, paths?.contains(review.model.notePath) == false { return }
+        reviewRevision += 1
+        guard let review, !isTerminating else { return }
+        reviewChangeTask?.cancel()
+        reviewChangeTask = Task { [weak self, pipeline] in
+            let notice = await pipeline.reviewUpdateNotice(since: review.model)
+            guard !Task.isCancelled, self?.review?.panel === review.panel else { return }
+            review.panel.setUpdateNotice(notice)
+        }
+    }
+
+    private func refreshReview(afterSaving id: UUID? = nil, in path: String? = nil) {
+        guard let review, path == nil || review.model.notePath == path else { return }
+        if let id, !review.model.timeline.contains(where: { $0.id == id }) { return }
         enqueue { controller in
             guard controller.review?.panel === review.panel else { return }
             do {
+                let revision = controller.reviewRevision
                 let model = try await controller.pipeline.sessionReview(notePath: review.model.notePath)
                 guard controller.review?.panel === review.panel, !controller.isTerminating else { return }
+                controller.reviewChangeTask?.cancel()
                 controller.review?.model = model
                 let rows = SessionReviewRows(model, pipeline: controller.pipeline)
-                review.panel.update(groups: rows.groups, timeline: rows.timeline, focus: nil)
+                review.panel.update(groups: rows.groups, timeline: rows.timeline, focus: nil, title: model.title)
+                if revision != controller.reviewRevision { controller.checkReviewChanges(in: nil) }
             } catch {
                 if controller.review?.panel === review.panel { controller.showThoughtWarning("Couldn't refresh this session") }
             }
@@ -1469,17 +1522,23 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     private func presentThought(_ captureID: UUID, content: ThoughtEditorContent, savedThought: String?, savedStateLoaded: Bool = false,
-                                followIndex: Bool = true, knownNote: @escaping () async throws -> URL?) {
+                                reviewPath: String? = nil, knownNote: @escaping () async throws -> URL?) {
         guard presentsUI, !isTerminating else { return }
         let pipeline = pipeline
         var content = content
-        // Preserve even when reopening the same capture: present closes the previous panel after begin.
-        if let previous = thoughtEditor.captureID, let text = thoughtEditor.currentText { thoughts.close(previous, text: text) }
+        // Close the old binding before loading the new file's saved state, even for the same UUID.
+        if let previous = thoughtIdentity, let text = thoughtEditor.currentText {
+            thoughts.close(previous, text: text)
+            thoughtEditor.dismiss()
+        }
+        let identity = ThoughtComposer.Identity(captureID: captureID, reviewPath: reviewPath)
+        thoughtIdentity = identity
+        let followIndex = reviewPath == nil
         // Review targets a particular file, even when a copy of its capture is indexed elsewhere.
         let write: ThoughtComposer.Write? = followIndex ? nil : { text, id, note in
             try await pipeline.setThought(text, forCapture: id, inNoteAt: note, followIndex: false)
         }
-        content.text = thoughts.begin(captureID, savedThought: savedThought, savedStateLoaded: savedStateLoaded, write: write) {
+        content.text = thoughts.begin(identity, savedThought: savedThought, savedStateLoaded: savedStateLoaded, write: write) {
             try await ThoughtComposer.resolveNote(
                 indexed: { followIndex ? await pipeline.noteURL(forCapture: captureID, fallback: nil) : nil },
                 known: {
@@ -1489,7 +1548,10 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
         thoughtEditor.present(captureID: captureID, content: content, handlers: .init(
             onSave: { [weak self] text in self?.saveThought(captureID, text: text, editorInstance: self?.thoughtEditor.instanceID ?? -1) },
-            onClose: { [weak self] text in self?.thoughts.close(captureID, text: text) }))
+            onClose: { [weak self] text in
+                self?.thoughts.close(identity, text: text)
+                self?.thoughtIdentity = nil
+            }))
     }
 
     @discardableResult
@@ -1497,16 +1559,21 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         guard !isTerminating else { return Task {} }
         let saveID = UUID()
         let composer = thoughts
+        let reviewPath = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance ? thoughtIdentity?.reviewPath : nil
+        let identity = ThoughtComposer.Identity(captureID: captureID, reviewPath: reviewPath)
         let task = Task { [weak self] in
-            let outcome = await composer.save(captureID, text: text)
+            let outcome = await composer.save(identity, text: text)
             guard let self else { return }
             defer { pendingThoughtSaves[saveID] = nil }
             guard !isTerminating else { return }
             let showing = thoughtEditor.captureID == captureID && thoughtEditor.instanceID == editorInstance
             switch outcome {
             case .saved:
-                if showing { thoughtEditor.saveSucceeded(text) }
-                refreshReview(afterSaving: captureID)
+                if showing {
+                    thoughtEditor.saveSucceeded(text)
+                    if !thoughtEditor.isVisible { thoughtIdentity = nil }
+                }
+                refreshReview(afterSaving: captureID, in: reviewPath)
                 // A newer capture's confirmation stays visible.
                 if captures.pending == nil { showPreviousCaptureNotice("Thought saved") }
             case .failed(let message):
@@ -1636,6 +1703,9 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let session = menuItem("Start Session…", hotkey: .toggleSession, action: #selector(menuSession))
         sessionItem = session
         menu.addItem(session)
+        let currentReview = menuItem("Review Current Session", action: #selector(menuReviewCurrentSession))
+        reviewCurrentItem = currentReview
+        menu.addItem(currentReview)
         menu.addItem(menuItem("Review Session…", action: #selector(menuReviewSession)))
         menu.addItem(menuItem("Quick-note", hotkey: .writeNote, action: #selector(menuWriteNote)))
         menu.addItem(menuItem("Quick-note Outside Session", hotkey: .writeNoteOutsideSession, action: #selector(menuWriteNoteOutsideSession)))
@@ -1759,6 +1829,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         image?.isTemplate = true
         image?.accessibilityDescription = AppInfo.name
         statusItem?.button?.image = image
+        reviewCurrentItem?.isHidden = activeSession == nil
         if let sessionItem {
             setMenuTitle(sessionItem, title: activeSession.map { "End Session “\($0.name)”" } ?? "Start Session…", hotkey: .toggleSession)
         }
@@ -1940,6 +2011,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func menuSubheading() { afterMenu { [weak self] in self?.openSubheading() } }
     @objc private func menuRetryShortcuts() { afterMenu { [weak self] in self?.registerHotkeys() } }
     @objc private func menuSession() { afterMenu { [weak self] in self?.toggleSession() } }
+    @objc private func menuReviewCurrentSession() { afterMenu { [weak self] in self?.reviewCurrentSession() } }
     @objc private func menuReviewSession() { afterMenu { [weak self] in self?.chooseSessionToReview() } }
     @objc private func menuOpenFolder() { afterMenu { [weak self] in self?.openNotesFolder() } }
     @objc private func menuChooseFolder() { afterMenu { [weak self] in self?.chooseNotesFolder() } }
@@ -2017,6 +2089,13 @@ extension AppController: CaptureQueueHost {
 
     func captureCommitted(_ saved: SavedCapture) async {
         lastCapture = (saved.captureID, saved.destination)
+        reviewRevision += 1
+        if let review, !isTerminating,
+           saved.destination.url.standardizedFileURL == pipeline.vault.url(forRelativePath: review.model.notePath).standardizedFileURL,
+           !review.model.timeline.contains(where: { $0.id == saved.captureID }) {
+            reviewChangeTask?.cancel()
+            review.panel.setUpdateNotice("New captures available")
+        }
     }
 
     func captureSaved(_ saved: SavedCapture, outsideSession: Bool) async {

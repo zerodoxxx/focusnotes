@@ -4,6 +4,13 @@ import Core
 
 @MainActor
 func checkSessionReviewFlow() async throws {
+    let pdf = URL(fileURLWithPath: "/tmp/Lecture #1.pdf")
+    let skim = "net.sourceforge.skim-app.skim"
+    guard ReviewSource.pageLink(for: pdf, page: 12, bundleID: skim)?.absoluteString == "skim:///tmp/Lecture%20%231.pdf#page=12",
+          ReviewSource.pageLink(for: pdf, page: 12, bundleID: "com.apple.Preview") == nil,
+          ReviewSource.pageLink(for: pdf, page: 0, bundleID: skim) == nil else {
+        throw SelfTestFailure("Page links must preserve the PDF path and respect the default reader")
+    }
     let previousFocus = OverlayPanel.simulatesFocus
     OverlayPanel.simulatesFocus = true
     defer { OverlayPanel.simulatesFocus = previousFocus }
@@ -110,6 +117,35 @@ func checkSessionReviewFlow() async throws {
     }
     empty.dismiss()
 
+    controller.reviewCurrentSession()
+    await controller.queuedActionForChecks?.value
+    guard let live = keyPanel(), let liveView = live.contentView,
+          descendants(liveView).contains(where: { ($0 as? NSTextField)?.stringValue == "No captures in this session yet." }) else {
+        throw SelfTestFailure("Review Current Session did not use the active file")
+    }
+    let unchanged = try await pipeline.sessionReview(notePath: current.notePath)
+    guard await pipeline.reviewUpdateNotice(since: unchanged) == nil else {
+        throw SelfTestFailure("Unchanged session requested a refresh")
+    }
+    let incoming = try await service.saveText("A new passage", source: source, noteTitle: nil)
+    guard await pipeline.reviewUpdateNotice(since: unchanged) == "New captures available" else {
+        throw SelfTestFailure("Session comparison missed an appended capture")
+    }
+    await controller.captureCommitted(incoming)
+    func visibleLabel(_ text: String) -> Bool {
+        descendants(liveView).contains { ($0 as? NSTextField)?.stringValue == text && !$0.isHiddenOrHasHiddenAncestor }
+    }
+    guard visibleLabel("New captures available"), !visibleLabel("A new passage"),
+          live.performKeyEquivalent(with: try keyDownEvent(15, modifiers: .command)) else {
+        throw SelfTestFailure("New captures should wait for a reader-initiated refresh")
+    }
+    await controller.queuedActionForChecks?.value
+    guard visibleLabel("A new passage"), !visibleLabel("New captures available"),
+          await pipeline.currentSession() == current else {
+        throw SelfTestFailure("Refresh did not update the open session in place")
+    }
+    live.dismiss()
+
     controller.chooseSessionToReview()
     await controller.queuedActionForChecks?.value
     guard let otherPicker = controller.inputForChecks, let pickerRoot = keyPanel()?.contentView,
@@ -127,5 +163,41 @@ func checkSessionReviewFlow() async throws {
           await pipeline.currentSession() == current else {
         throw SelfTestFailure("Choosing an ended session opened a different file or resumed it")
     }
+    guard let editOriginal = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == "Edit thought" }),
+          editOriginal.sendAction(editOriginal.action, to: editOriginal.target) else {
+        throw SelfTestFailure("Missing thought action on the original session")
+    }
+    await controller.queuedActionForChecks?.value
+    guard let editing = keyPanel(), let draft = editing.firstResponder as? NSTextView else {
+        throw SelfTestFailure("Missing editor for original session")
+    }
+    draft.string = "Draft for original"
+    editing.sendEvent(try keyDownEvent(53))
     ended.dismiss()
+
+    // A Markdown copy has the very same capture UUID but its own saved thought.
+    let duplicate = "Sessions/Copy.md"
+    try original.write(to: pipeline.vault.url(forRelativePath: duplicate))
+    controller.chooseSessionToReview()
+    await controller.queuedActionForChecks?.value
+    guard let copyPicker = controller.inputForChecks, let copyRoot = keyPanel()?.contentView,
+          let copyField = descendants(copyRoot).compactMap({ $0 as? NSTextField }).first(where: \.isEditable) else {
+        throw SelfTestFailure("Missing review picker for the copied session")
+    }
+    copyField.stringValue = duplicate
+    copyPicker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: copyField))
+    _ = copyPicker.handleKeyForChecks(try keyDownEvent(125))
+    guard copyPicker.selectedValueForChecks == duplicate else { throw SelfTestFailure("Missing copied session") }
+    _ = copyPicker.handleKeyForChecks(try keyDownEvent(36))
+    await controller.queuedActionForChecks?.value
+    guard let copiedPanel = keyPanel(), let copied = copiedPanel.contentView,
+          let editCopy = descendants(copied).compactMap({ $0 as? NSButton }).first(where: { $0.title == "Edit thought" }),
+          editCopy.sendAction(editCopy.action, to: editCopy.target) else {
+        throw SelfTestFailure("Missing thought action on copied session")
+    }
+    defer { copiedPanel.dismiss() }
+    await controller.queuedActionForChecks?.value
+    guard editor.captureID == saved.captureID, editor.currentText == "Original" else {
+        throw SelfTestFailure("The original session's draft hid a copied session's saved thought")
+    }
 }

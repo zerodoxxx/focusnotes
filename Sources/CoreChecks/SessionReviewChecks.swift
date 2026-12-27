@@ -79,5 +79,51 @@ func checkSessionReview() async throws {
         try require(entry?.sourceURL == nil && entry?.excerpt.contains("Keep me") == true,
                     "Untrusted source was actionable or hid the capture: \(link)")
     }
+    // Shared synthetic input and expected projections also run in the Windows review suite.
+    var fixtureRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+    while !FileManager.default.fileExists(atPath: fixtureRoot.appendingPathComponent("Package.swift").path) {
+        let parent = fixtureRoot.deletingLastPathComponent()
+        guard parent != fixtureRoot else { throw CheckFailure.failed("Cannot find session review fixtures") }
+        fixtureRoot = parent
+    }
+    let fixtures = fixtureRoot.appendingPathComponent("conformance/session-review")
+    let expectedData = try Data(contentsOf: fixtures.appendingPathComponent("expected.json"))
+    let expected = try JSONDecoder().decode(SharedReviewExpectations.self, from: expectedData)
+    let fixtureNote = "Sessions/Shared review.md"
+    try checkWrite(String(contentsOf: fixtures.appendingPathComponent("session.md"), encoding: .utf8),
+                   to: vault.url(forRelativePath: fixtureNote))
+    let shared = try SessionReview(vault: vault, notePath: fixtureNote, calendar: calendar)
+    try require(shared.timeline.map(\.id) == expected.captureIDs, "Shared review capture identities differ")
+    try require(shared.timeline.map(\.excerpt) == expected.timeline, "Shared review chronology or excerpts differ")
+    try require(shared.groups.map { $0.map(\.excerpt) } == expected.groups, "Shared review grouping differs")
+    try require(shared.timeline.map(\.sourceLabel) == expected.labels, "Shared review link labels differ")
+    try require(shared.timeline.map(\.source) == expected.sources &&
+                shared.timeline.map { $0.detail.isEmpty ? nil : $0.detail } == expected.details,
+                "Shared review provenance differs")
+    try require(shared.timeline.map(\.sourcePage) == expected.pages, "Shared review pages differ")
+    try require(shared.timeline.map { $0.sourceURL?.absoluteString } == expected.links, "Shared review links differ")
+    try require(shared.timeline[0].thought == expected.thought && shared.timeline[1].assetPath == expected.asset,
+                "Shared review thought or image differs")
+
+    for (fragment, label) in [("#:~:text=secret", "Open passage"), ("#%73ecret", "Open passage"),
+                              ("#12345", "Open passage"), ("#" + String(repeating: "a", count: 81), "Open passage"),
+                              ("", "Open source")] {
+        try checkWrite("# Test\n" + block(capture(0, .text("Clip"), CaptureSource(url: "https://example.org/" + fragment))), to: url)
+        let labelEntry = try review().timeline.first
+        try require(labelEntry?.sourceLabel == label, "Unsuitable fragment label: \(fragment)")
+    }
     print("PASS session review ordering, sources, images, thoughts, session identity and stale targets")
+}
+
+private struct SharedReviewExpectations: Decodable {
+    let captureIDs: [UUID]
+    let timeline: [String]
+    let groups: [[String]]
+    let labels: [String?]
+    let sources: [String]
+    let details: [String?]
+    let pages: [Int?]
+    let links: [String?]
+    let thought: String
+    let asset: String
 }

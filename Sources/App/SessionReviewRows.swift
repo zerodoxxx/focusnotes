@@ -34,12 +34,6 @@ struct SessionReviewRows {
 }
 
 extension SessionReview.Entry {
-    fileprivate var sourceLabel: String? {
-        guard let url = sourceURL else { return nil }
-        if url.isFileURL { return sourcePage.map { "Page \($0) · Open PDF" } ?? "Open PDF" }
-        return url.fragment == nil ? "Open source" : "Open passage"
-    }
-
     func thoughtContent(pipeline: CapturePipeline) -> ThoughtEditorContent {
         let content: ThoughtEditorContent.Excerpt
         if let assetPath {

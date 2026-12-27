@@ -30,34 +30,50 @@ package struct SessionReviewRow: Sendable {
 @MainActor
 package final class SessionReviewPanel {
     private var panel: OverlayPanel?
+    private var temporarilyHidden = false
     package init() {}
 
     package func present(title: String, folder: String, groups: [[SessionReviewRow]], timeline: [SessionReviewRow],
                          focus: UUID?, onThought: @escaping (UUID) -> Void, onSource: @escaping (UUID) -> Void,
-                         onClose: @escaping () -> Void) {
+                         onRefresh: (() -> Void)? = nil, onClose: @escaping () -> Void) {
         dismiss()
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         let height = (screen?.visibleFrame.height ?? 900) * (1 - OverlayTheme.panelTopFraction) - OverlayTheme.padding
         let view = SessionReviewView(title: title, folder: folder, maxHeight: height)
         view.onThought = onThought
         view.onSource = onSource
+        view.onRefresh = onRefresh
         view.update(groups: groups, timeline: timeline, focus: focus)
         let panel = OverlayPanel(interactive: true, size: view.frame.size)
         self.panel = panel
+        temporarilyHidden = false
         panel.title = title
         panel.isSticky = true
         panel.onKey = { [weak view] in view?.handleKey($0) ?? false }
         panel.onDismiss = { [weak view] in view?.stopLoading() }
         panel.onClose = { [weak self] in
             self?.panel = nil
+            self?.temporarilyHidden = false
             onClose()
         }
         panel.present(content: view)
         view.focusInitialControl()
     }
 
-    package func update(groups: [[SessionReviewRow]], timeline: [SessionReviewRow], focus: UUID?) {
-        (panel?.contentView as? SessionReviewView)?.update(groups: groups, timeline: timeline, focus: focus)
+    package func update(groups: [[SessionReviewRow]], timeline: [SessionReviewRow], focus: UUID?, title: String? = nil) {
+        if let title { panel?.title = title }
+        (panel?.contentView as? SessionReviewView)?.update(groups: groups, timeline: timeline, focus: focus, title: title)
+    }
+
+    package func setUpdateNotice(_ message: String?) {
+        (panel?.contentView as? SessionReviewView)?.setUpdateNotice(message)
+    }
+
+    package func setTemporarilyHidden(_ hidden: Bool) {
+        guard let panel, temporarilyHidden != hidden else { return }
+        temporarilyHidden = hidden
+        if hidden { panel.orderOut(nil) }
+        else { panel.orderFrontRegardless() }
     }
 
     package func dismiss() { panel?.dismiss() }
@@ -77,10 +93,17 @@ private final class ReviewOrder: NSSegmentedControl {
 @MainActor
 final class SessionReviewView: OverlaySurface {
     private static let header: CGFloat = 72
+    private static let noticeHeight: CGFloat = 32
     private let order = ReviewOrder(labels: ["By source", "By time"], trackingMode: .selectOne, target: nil, action: nil)
     private let close = ReviewButton()
     private let scroll = NSScrollView()
     private let document = FlippedView()
+    private let folderLabel = NSTextField(labelWithString: "")
+    private let heading = NSTextField(labelWithString: "")
+    private let notice = FlippedView()
+    private let noticeLabel = NSTextField(labelWithString: "")
+    private let refresh = ReviewButton(title: "Refresh", target: nil, action: nil)
+    private let folder: String
     private let maxHeight: CGFloat
     private var groups: [[SessionReviewRow]] = []
     private var timeline: [SessionReviewRow] = []
@@ -88,9 +111,11 @@ final class SessionReviewView: OverlaySurface {
     private var focus: UUID?
     var onThought: ((UUID) -> Void)?
     var onSource: ((UUID) -> Void)?
+    var onRefresh: (() -> Void)?
 
     init(title: String, folder: String, maxHeight: CGFloat = 620, byTime: Bool = false) {
         self.maxHeight = min(620, maxHeight)
+        self.folder = folder
         super.init(size: NSSize(width: 620, height: self.maxHeight))
         close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close session review")
         close.isBordered = false
@@ -104,16 +129,17 @@ final class SessionReviewView: OverlaySurface {
         order.target = self
         order.action = #selector(changeOrder)
         order.setAccessibilityLabel("Group session by")
+        order.setAccessibilityHelp("Use Option-Up and Option-Down to move between captures.")
         order.frame = NSRect(x: close.frame.minX - 160, y: 20, width: 152, height: 32)
 
         let width = order.frame.minX - 32
-        let folderLabel = NSTextField(labelWithString: folder)
+        folderLabel.stringValue = folder
         folderLabel.font = OverlayTheme.snippetFont
         folderLabel.textColor = OverlayTheme.secondaryColor
         folderLabel.frame = NSRect(x: 14, y: 14, width: width, height: 17)
-        let heading = NSTextField(labelWithString: title)
+        heading.stringValue = title
         heading.font = OverlayTheme.editorHeadingFonts[0]
-        heading.frame = NSRect(x: 14, y: folder.isEmpty ? 21 : 32, width: width, height: 28)
+        heading.frame = NSRect(x: 14, y: 32, width: width, height: 28)
         for field in [folderLabel, heading] {
             field.lineBreakMode = .byTruncatingTail
             field.toolTip = field.stringValue
@@ -128,28 +154,48 @@ final class SessionReviewView: OverlaySurface {
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(loadVisibleImages),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        [folderLabel, heading, order, close, divider, scroll].forEach(addSubview)
+        notice.isHidden = true
+        noticeLabel.font = OverlayTheme.snippetFont
+        noticeLabel.textColor = OverlayTheme.secondaryColor
+        noticeLabel.lineBreakMode = .byTruncatingTail
+        noticeLabel.frame = NSRect(x: 14, y: 8, width: bounds.width - 110, height: 18)
+        refresh.isBordered = false
+        refresh.attributedTitle = attributed("Refresh", font: OverlayTheme.matchedSnippetFont, color: OverlayTheme.brandAccent)
+        refresh.toolTip = "Refresh session (⌘R)"
+        refresh.frame = NSRect(x: bounds.width - 82, y: 4, width: 68, height: 24)
+        refresh.target = self
+        refresh.action = #selector(refreshReview)
+        notice.addSubview(noticeLabel)
+        notice.addSubview(refresh)
+        [folderLabel, heading, order, close, divider, notice, scroll].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     @objc private func closeReview() { window?.close() }
-    @objc private func changeOrder() {
-        window?.makeFirstResponder(order)
-        rebuild(jump: focus)
-    }
+    @objc private func changeOrder() { rebuild(jump: nil) }
 
-    func update(groups: [[SessionReviewRow]], timeline: [SessionReviewRow], focus: UUID?) {
+    func update(groups: [[SessionReviewRow]], timeline: [SessionReviewRow], focus: UUID?, title: String? = nil) {
+        if let title {
+            heading.stringValue = title
+            heading.toolTip = title
+        }
+        if window?.firstResponder === refresh { window?.makeFirstResponder(order) }
+        noticeLabel.stringValue = ""
+        notice.isHidden = true
+        let jump = focus != nil && focus != self.focus ? focus : nil
         self.groups = groups
         self.timeline = timeline
-        rebuild(jump: focus)
+        rebuild(jump: jump)
     }
 
     private func rebuild(jump: UUID?) {
         let viewport = scroll.documentVisibleRect
-        let anchor = rows.first { $0.frame.intersects(viewport) }
-        let responder = window?.firstResponder as? ReviewButton
-        let activeRow = responder?.superview as? ReviewEntry
+        let anchor = rows.first { $0.id == focus && $0.frame.intersects(viewport) }
+            ?? rows.first { $0.frame.intersects(viewport) }
+        let responder = window?.firstResponder as? NSView
+        let activeRow = (responder as? ReviewEntry) ?? (responder?.superview as? ReviewEntry)
         let wasThought = activeRow?.thoughtButton === responder
+        let wasEntry = activeRow === responder
         focus = jump ?? focus
         renderRows()
         // A legacy scrollbar takes space only after the document starts overflowing.
@@ -157,14 +203,16 @@ final class SessionReviewView: OverlaySurface {
         if let activeRow {
             let replacement = rows.first { $0.id == activeRow.id }
             let button = wasThought ? replacement?.thoughtButton : replacement?.sourceButton
-            window?.makeFirstResponder(button ?? order)
+            if wasEntry, let replacement { window?.makeFirstResponder(replacement) }
+            else { window?.makeFirstResponder(button ?? order) }
         }
         if let jump, let target = rows.first(where: { $0.id == jump }) {
             scrollTo(target.frame.minY)
         } else if let anchor, let row = rows.first(where: { $0.id == anchor.id }) {
-            scrollTo(row.frame.minY + viewport.minY - anchor.frame.minY)
+            let offset = min(viewport.minY - anchor.frame.minY, max(0, row.frame.height - 1))
+            scrollTo(row.frame.minY + offset)
         } else {
-            scrollTo(0)
+            scrollTo(anchor == nil ? 0 : viewport.minY)
         }
         loadVisibleImages()
     }
@@ -177,8 +225,11 @@ final class SessionReviewView: OverlaySurface {
         let width = scroll.contentSize.width
         var y: CGFloat = 0
         for section in sections {
+            guard let source = section.first else { continue }
+            let breadcrumb = [source.source, source.detail, folder].filter { !$0.isEmpty }.joined(separator: " · ")
             for (index, item) in section.enumerated() {
-                let row = ReviewEntry(item, width: width, heading: index == 0, first: rows.isEmpty, selected: item.id == focus)
+                let row = ReviewEntry(item, width: width, breadcrumb: breadcrumb, heading: index == 0,
+                                      first: rows.isEmpty, selected: item.id == focus)
                 row.frame.origin.y = y
                 row.sourceButton?.target = self
                 row.sourceButton?.action = #selector(openSource(_:))
@@ -198,11 +249,18 @@ final class SessionReviewView: OverlaySurface {
             document.addSubview(empty)
             y = OverlayTheme.noResultsHeight
         }
-        let size = NSSize(width: bounds.width, height: min(maxHeight, Self.header + y))
+        layoutDocument(width: width, height: y)
+    }
+
+    private func layoutDocument(width: CGFloat, height: CGFloat) {
+        let noticeHeight = notice.isHidden ? 0 : Self.noticeHeight
+        let size = NSSize(width: bounds.width, height: min(maxHeight, Self.header + noticeHeight + height))
         if let panel = window as? OverlayPanel { panel.resizeContent(to: size, animated: false) }
         else { setFrameSize(size) }
-        scroll.frame.size.height = size.height - Self.header
-        document.frame.size = NSSize(width: width, height: y)
+        notice.frame = NSRect(x: 0, y: Self.header, width: size.width, height: noticeHeight)
+        scroll.frame = NSRect(x: 0, y: Self.header + noticeHeight, width: size.width,
+                              height: size.height - Self.header - noticeHeight)
+        document.frame.size = NSSize(width: width, height: height)
         layoutSubtreeIfNeeded()
     }
 
@@ -213,8 +271,36 @@ final class SessionReviewView: OverlaySurface {
         scroll.reflectScrolledClipView(clip)
     }
 
+    func setUpdateNotice(_ message: String?) {
+        let visible = message?.isEmpty == false
+        guard noticeLabel.stringValue != (message ?? "") else { return }
+        noticeLabel.stringValue = message ?? ""
+        guard notice.isHidden == visible else { return }
+        let offset = scroll.documentVisibleRect.minY
+        if !visible && window?.firstResponder === refresh { window?.makeFirstResponder(order) }
+        notice.isHidden = !visible
+        refresh.isEnabled = onRefresh != nil
+        layoutDocument(width: document.frame.width, height: document.frame.height)
+        if document.frame.width != scroll.contentSize.width { rebuild(jump: nil) }
+        else { scrollTo(offset) }
+    }
+
+    @objc private func refreshReview() { onRefresh?() }
+
     /// Keep a screenful of images ahead of the reader, even in a session with many screenshots.
     @objc private func loadVisibleImages() {
+        let viewport = scroll.documentVisibleRect
+        let context: String
+        if order.selectedSegment == 0, let first = rows.first(where: { $0.frame.intersects(viewport) }),
+           viewport.minY >= first.frame.minY + first.headingHeight {
+            context = first.breadcrumb
+        } else {
+            context = folder
+        }
+        if folderLabel.stringValue != context {
+            folderLabel.stringValue = context
+            folderLabel.toolTip = context
+        }
         let area = scroll.documentVisibleRect.insetBy(dx: 0, dy: -scroll.contentSize.height)
         for row in rows { row.updateImage(in: area) }
     }
@@ -240,12 +326,36 @@ final class SessionReviewView: OverlaySurface {
         }
     }
 
+    private func navigateCapture(forward: Bool) {
+        guard !rows.isEmpty else { return }
+        let responder = window?.firstResponder as? NSView
+        let viewport = scroll.documentVisibleRect
+        let active = rows.firstIndex { ($0 === responder || responder?.superview === $0) && $0.frame.intersects(viewport) }
+        let visible = rows.firstIndex { $0.frame.intersects(viewport) } ?? 0
+        let index = min(max((active ?? visible) + (forward ? 1 : -1), 0), rows.count - 1)
+        let row = rows[index]
+        if let action = row.thoughtButton ?? row.sourceButton { window?.makeFirstResponder(action) }
+        else { window?.makeFirstResponder(row) }
+        row.scrollToVisible(row.bounds.insetBy(dx: 0, dy: -8))
+    }
+
     func handleKey(_ event: NSEvent) -> Bool {
-        guard let window, event.shortcutFlags.isEmpty || event.shortcutFlags == .shift else { return false }
+        guard let window else { return false }
+        let flags = event.shortcutFlags
+        if PanelShortcuts.reviewSession.matches(event), onRefresh != nil {
+            onRefresh?()
+            return true
+        }
+        if flags == .option, event.keyCode == OverlayKeyCode.downArrow || event.keyCode == OverlayKeyCode.upArrow {
+            navigateCapture(forward: event.keyCode == OverlayKeyCode.downArrow)
+            return true
+        }
+        guard flags.isEmpty || flags == .shift else { return false }
         let responder = window.firstResponder
         switch event.keyCode {
         case OverlayKeyCode.tab:
             var controls: [NSControl] = [order, close]
+            if !notice.isHidden && refresh.isEnabled { controls.append(refresh) }
             for row in rows { controls += [row.sourceButton, row.thoughtButton].compactMap { $0 } }
             let index = controls.firstIndex { $0 === responder } ?? 0
             let delta = event.shortcutFlags == .shift ? -1 : 1
@@ -275,6 +385,11 @@ final class SessionReviewView: OverlaySurface {
 @MainActor
 private final class ReviewEntry: FlippedView {
     let id: UUID
+    let breadcrumb: String
+    private(set) var headingHeight: CGFloat = 0
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
     private(set) var sourceButton: NSButton?
     private(set) var thoughtButton: NSButton?
     private(set) var imageTask: Task<Void, Never>?
@@ -284,8 +399,9 @@ private final class ReviewEntry: FlippedView {
     private var thoughtRect = NSRect.zero
     private let selected: Bool
 
-    init(_ item: SessionReviewRow, width: CGFloat, heading: Bool, first: Bool, selected: Bool) {
+    init(_ item: SessionReviewRow, width: CGFloat, breadcrumb: String, heading: Bool, first: Bool, selected: Bool) {
         id = item.id
+        self.breadcrumb = breadcrumb
         self.selected = selected
         imageLoader = item.imageLoader
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 0))
@@ -293,6 +409,7 @@ private final class ReviewEntry: FlippedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("\(item.source), \(item.time)")
+        setAccessibilityHelp("Use Option-Up and Option-Down to move between captures.")
         setAccessibilitySelected(selected)
         let inset: CGFloat = 16
         let contentWidth = width - 2 * inset
@@ -323,6 +440,7 @@ private final class ReviewEntry: FlippedView {
         if heading {
             append(item.source, font: OverlayTheme.editorStrongFont, detail: item.detail)
             y += 10
+            headingHeight = y
         }
         append(item.time, font: OverlayTheme.snippetFont, color: OverlayTheme.secondaryColor)
         y += 7
@@ -408,6 +526,10 @@ private final class ReviewEntry: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if window?.firstResponder === self {
+            OverlayTheme.brandAccent.setStroke()
+            NSBezierPath(rect: bounds.insetBy(dx: 2, dy: 2)).stroke()
+        }
         if selected {
             OverlayTheme.brandAccent.withAlphaComponent(0.1).setFill()
             bounds.fill()

@@ -67,6 +67,10 @@ final class VaultMonitor: @unchecked Sendable {
         await refresh.setExternalRegistryRecoveryHandler(handler)
     }
 
+    func setNotesRefreshedHandler(_ handler: @escaping @Sendable (Set<String>?) -> Void) async {
+        await refresh.setNotesRefreshedHandler(handler)
+    }
+
     func refreshExternalRoots() {
         lock.withLock {
             guard !stopped else { return }
@@ -213,6 +217,7 @@ private actor VaultRefresh {
     private let operation: @Sendable (VaultRefreshRequest) async -> Set<String>
     private var externalRegistryErrorHandler: (@Sendable (ExternalNoteRegistryError) -> Void)?
     private var externalRegistryRecoveryHandler: (@Sendable () -> Void)?
+    private var notesRefreshedHandler: (@Sendable (Set<String>?) -> Void)?
     private var worker: Task<Void, Never>?
     private var queue = VaultRefreshQueue()
     private var stopped = false
@@ -230,6 +235,10 @@ private actor VaultRefresh {
 
     func setExternalRegistryRecoveryHandler(_ handler: @escaping @Sendable () -> Void) {
         externalRegistryRecoveryHandler = handler
+    }
+
+    func setNotesRefreshedHandler(_ handler: @escaping @Sendable (Set<String>?) -> Void) {
+        notesRefreshedHandler = handler
     }
 
     func changed(_ change: VaultChange) {
@@ -270,6 +279,7 @@ private actor VaultRefresh {
         while !stopped, !Task.isCancelled, queue.hasWork {
             let request = queue.take()
             let pending = await operation(request)
+            if !stopped, request.notes { notesRefreshedHandler?(request.notePaths) }
             let retry = queue.finish(request, pendingNotePaths: pending)
             if !retry.isEmpty { scheduleRetry(retry) }
             // Changes received during the await merge into one additional pass.

@@ -174,6 +174,15 @@ struct CapturePipeline: Sendable {
         try SessionReview(vault: vault, notePath: notePath, calendar: calendar, focus: focus)
     }
 
+    @concurrent
+    func reviewUpdateNotice(since previous: SessionReview) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        guard let latest = try? await sessionReview(notePath: previous.notePath) else { return "Session unavailable" }
+        if latest.title == previous.title, latest.timeline == previous.timeline { return nil }
+        let known = Set(previous.timeline.map(\.id))
+        return latest.timeline.contains { !known.contains($0.id) } ? "New captures available" : "Session changed"
+    }
+
     func startSession(name: String, in folder: NoteFolder) async throws -> Session {
         try await recoverSessionIdentity()
         return try await sessions.start(name: name, in: folder)
