@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 using CaptureApp.App;
 using CaptureApp.Overlay;
 using Xunit;
@@ -15,16 +14,16 @@ using Ellipse = System.Windows.Shapes.Ellipse;
 namespace CaptureApp.App.Tests;
 
 [Collection("WPF application")]
-public sealed class SetupWindowTests
+public sealed class SetupWindowTests(WpfApplication wpf)
 {
     [Fact]
     public void NavigationHasVisibleEndpointsAndUsesTheQuickNoteFeatureName()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var directory = Path.Combine(Path.GetTempPath(), "focusnotes-setup-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
-            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var app = Application.Current;
             using var theme = new ThemeManager(app.Resources);
             var controller = new AppController(app, directory, firstRun: false);
             var window = new SetupWindow(controller, manual: true);
@@ -92,14 +91,8 @@ public sealed class SetupWindowTests
             {
                 window.Close();
                 controller.Dispose();
-                app.Shutdown();
-                try
-                {
-                    // Shutdown is queued and must complete before the STA exits.
-                    app.Dispatcher.Invoke(DispatcherPriority.ContextIdle, new Action(() => { }));
-                    Assert.Null(Application.Current);
-                }
-                finally { Directory.Delete(directory, recursive: true); }
+                app.Resources.MergedDictionaries.Clear();
+                Directory.Delete(directory, recursive: true);
             }
         });
     }

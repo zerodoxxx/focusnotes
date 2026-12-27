@@ -12,7 +12,7 @@ using static CaptureApp.App.Tests.WpfTree;
 namespace CaptureApp.App.Tests;
 
 [Collection("WPF application")]
-public sealed class SessionReviewTests
+public sealed class SessionReviewTests(WpfApplication wpf)
 {
     [Theory]
     [InlineData(2400, 1000, 1200, 500)]
@@ -20,7 +20,7 @@ public sealed class SessionReviewTests
     [InlineData(480, 320, 480, 320)]
     public void ReviewDecodesBothOrientationsWithinThePreviewBudget(int width, int height, int expectedWidth, int expectedHeight)
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Gray8, null, new byte[width * height], width);
             var encoder = new PngBitmapEncoder();
@@ -52,7 +52,7 @@ public sealed class SessionReviewTests
     [Fact]
     public void ImageRequestsAreCancelledOffscreenAndRestartWhenVisible()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var view = new SessionReviewView(new Size(640, 380), "Study");
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -96,7 +96,7 @@ public sealed class SessionReviewTests
     [Fact]
     public void RefreshAndOrderChangesPreserveTheVisibleCaptureAndItsOffset()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var view = new SessionReviewView(new Size(640, 380), "Study");
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -131,7 +131,7 @@ public sealed class SessionReviewTests
     [Fact]
     public void UpdateNoticeRequestsRefreshAndCanBeHidden()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var view = new SessionReviewView(new Size(640, 380), "Study");
             var requests = 0;
@@ -149,7 +149,7 @@ public sealed class SessionReviewTests
     [Fact]
     public void SwitchingOrderKeepsTheTargetAndActionsBelongToTheRightEntry()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var view = new SessionReviewView(new Size(640, 380), "Study");
             view.Resources.MergedDictionaries.Add(new ResourceDictionary

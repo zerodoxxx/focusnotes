@@ -12,12 +12,12 @@ using static CaptureApp.App.Tests.WpfTree;
 namespace CaptureApp.App.Tests;
 
 [Collection("WPF application")]
-public sealed class SearchPanelTests
+public sealed class SearchPanelTests(WpfApplication wpf)
 {
     [Fact]
     public void ReviewHintTracksEligibleRowsIndependentlyOfThought()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView(hasThought: true);
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -43,7 +43,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void SelectionUpdatesThoughtFooterAndKeepsRowsAndThumbnails()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView(hasThought: true);
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -89,7 +89,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void SelectingAnotherResultKeepsRowsAndLoadedThumbnails()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -153,7 +153,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void DoubleClickRequiresTheSameHitAcrossRefinement()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             SearchRow[] rows = [new("a", "A"), new("b", "B")];
@@ -179,7 +179,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void RefinementKeepsTheScrolledRowAtTheSameOffset()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             using var view = new SearchPanelView();
             view.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -205,7 +205,7 @@ public sealed class SearchPanelTests
     [Fact]
     public void ReplacingResultsReloadsThumbnailsAndCancelsStaleRequests()
     {
-        OnSta(() =>
+        wpf.OnSta(() =>
         {
             var requests = new List<CancellationToken>();
             var pending = new TaskCompletionSource<ImageSource?>();
