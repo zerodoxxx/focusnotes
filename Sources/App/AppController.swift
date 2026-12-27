@@ -467,7 +467,7 @@ final class AppController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             guard !Task.isCancelled else { return nil }
             let reading = review?.panel
             reading?.setTemporarilyHidden(true)
-            defer { reading?.setTemporarilyHidden(false) }
+            defer { reading?.setTemporarilyHidden(false, below: thoughtEditor) }
             switch trigger {
             case .selection:
                 if let supplied = acquiredSelectionForChecks { return supplied }

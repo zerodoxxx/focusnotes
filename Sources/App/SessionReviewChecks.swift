@@ -1,4 +1,5 @@
 import AppKit
+import CaptureKit
 import Core
 @_spi(Checks) import OverlayKit
 
@@ -172,6 +173,17 @@ func checkSessionReviewFlow() async throws {
         throw SelfTestFailure("Missing editor for original session")
     }
     draft.string = "Draft for original"
+    editing.resignKey()
+    controller.acquiredSelectionForChecks = PendingCapture(trigger: .selection, content: .text("Another passage"),
+                                                           source: source, subtitle: "Another passage")
+    controller.capture(.selection, context: FrontmostContext(appName: "Reader", bundleIdentifier: nil,
+                                                           processIdentifier: 1, windowTitle: nil))
+    await controller.drainCaptures()
+    guard ended.isVisible, ended.simulatedOrderedBelow == editing.windowNumber,
+          !ended.isKeyWindow, !editing.isKeyWindow, editor.currentText == "Draft for original" else {
+        throw SelfTestFailure("Capture restored review above the open thought or took focus")
+    }
+    editing.makeKey()
     editing.sendEvent(try keyDownEvent(53))
     ended.dismiss()
 

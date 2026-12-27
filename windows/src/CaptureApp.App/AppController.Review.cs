@@ -136,19 +136,14 @@ internal sealed partial class AppController
                 var entry = selected is { } id ? snapshot.Find(id) : null;
                 if (open is not null && entry?.Link == open)
                 {
-                    try
-                    {
-                        OpenReviewSource(open);
-                        window.Dismiss(DismissReason.OpenExternal, false);
-                    }
-                    catch (Exception error) { c.Report(error, "Couldn't open that source"); }
+                    if (TryOpenReviewSource(open)) window.Dismiss(DismissReason.OpenExternal, false);
                     return;
                 }
 
                 if (open is not null && entry is not null)
-                    c.ShowToast(new(AppToastStyle.Warning, "This source changed. Check it before opening."));
+                    ShowThoughtWarning("This source changed. Check it before opening.");
                 if (selected.HasValue && entry is null && selected != target)
-                    c.ShowToast(new(AppToastStyle.Warning, "That capture is no longer in this session."));
+                    ShowThoughtWarning("That capture is no longer in this session.");
                 if (edit && entry is { IsNote: false })
                 {
                     if (!CanPresentThought(thoughtRequest)) return;
@@ -225,6 +220,22 @@ internal sealed partial class AppController
         image.EndInit();
         image.Freeze();
         return image;
+    }
+
+    internal bool TryOpenReviewSource(ReviewLink link)
+    {
+        try
+        {
+            OpenReviewSource(link);
+            return true;
+        }
+        catch (Exception error)
+        {
+            log.Error($"Opening review source failed: {error.GetType().Name}");
+            // Coordinator.Report commits a staged capture before presenting the warning.
+            ShowThoughtWarning("Couldn't open that source");
+            return false;
+        }
     }
 
     private static void OpenReviewSource(ReviewLink link)

@@ -25,6 +25,7 @@ internal static class ThoughtEditorChecks
         IndexFailureFallsBackToCommitAndSearchHit(app);
         ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: false);
         ClosedEditorFailureKeepsPendingCaptureRoutable(app, expire: true);
+        MissingReviewSourceKeepsPendingCaptureRoutable(app);
         NewerEditorWinsOverDelayedSearchRead(app, readFails: false);
         NewerEditorWinsOverDelayedSearchRead(app, readFails: true);
         DestinationDoesNotRetainScreenshot(app);
@@ -177,6 +178,29 @@ internal static class ThoughtEditorChecks
                 Assert.Equal(capture.Id, controller.Coordinator.PendingWithToast?.Id);
                 Assert.Contains(VisibleToastNames(app), title => title.Contains(capture.Subtitle, StringComparison.Ordinal));
             }
+        }, host);
+    }
+
+    private static void MissingReviewSourceKeepsPendingCaptureRoutable(Application app)
+    {
+        var host = new UiHost(app.Dispatcher, _ => "Ctrl+Q", () => "", () => { });
+        WithController(app, controller =>
+        {
+            var pending = PendingCaptures.Selection("Still choosing where to save", new());
+            Complete(controller.Coordinator.StageAsync(pending));
+            DrainDispatcher(app);
+            var missing = Path.Combine(controller.Pipeline.Vault.Root, "Moved.pdf");
+            Assert.False(controller.TryOpenReviewSource(new ReviewLink("Open PDF", missing, true, null)));
+            DrainDispatcher(app);
+            Assert.Equal(pending.Id, controller.Coordinator.PendingWithToast?.Id);
+            Assert.True(host.StagedToastVisible);
+            Assert.DoesNotContain("Couldn't open that source", VisibleToastNames(app));
+            var redirected = controller.Coordinator.CommitPending(noteTitle: "Chosen destination");
+            Assert.NotNull(redirected);
+            Complete(redirected);
+            DrainDispatcher(app);
+            Assert.Equal("Chosen destination", redirected.GetAwaiter().GetResult().Destination.Title);
+            Assert.Contains("Couldn't open that source", VisibleToastNames(app));
         }, host);
     }
 

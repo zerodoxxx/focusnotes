@@ -72,6 +72,7 @@ public final class OverlayPanel: NSPanel, NSWindowDelegate {
     @_spi(Checks) public static var simulatesFocus = false
     private static weak var simulatedKey: OverlayPanel?
     private var simulatedVisible = false
+    @_spi(Checks) public private(set) var simulatedOrderedBelow: Int?
 
     public override var isKeyWindow: Bool { Self.simulatesFocus ? Self.simulatedKey === self : super.isKeyWindow }
     public override var isVisible: Bool { Self.simulatesFocus ? simulatedVisible : super.isVisible }
@@ -88,7 +89,13 @@ public final class OverlayPanel: NSPanel, NSWindowDelegate {
     }
     public override func orderFrontRegardless() {
         guard Self.simulatesFocus else { super.orderFrontRegardless(); return }
+        simulatedOrderedBelow = nil
         simulatedVisible = true
+    }
+    public override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        guard Self.simulatesFocus else { super.order(place, relativeTo: otherWin); return }
+        simulatedOrderedBelow = place == .below ? otherWin : nil
+        if place == .out { orderOut(nil) } else { simulatedVisible = true }
     }
     public override func orderFront(_ sender: Any?) {
         guard Self.simulatesFocus else { super.orderFront(sender); return }
