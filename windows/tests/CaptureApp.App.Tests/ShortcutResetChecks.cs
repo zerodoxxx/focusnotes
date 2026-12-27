@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using CaptureApp.App;
 using Xunit;
+using static CaptureApp.App.Tests.WpfTree;
 
 namespace CaptureApp.App.Tests;
 
@@ -34,12 +35,4 @@ internal static class ShortcutResetChecks
         }
     }
 
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
-    {
-        yield return root;
-        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-        {
-            foreach (var descendant in Descendants(child)) { yield return descendant; }
-        }
-    }
 }

@@ -155,7 +155,6 @@ public sealed class ModelInstaller
             downloads.Add(artifact);
         }
 
-        // Read-only: nothing is deleted until the space check has passed.
         var remainingBytes = downloads.Sum(item => item.Size - PartialBytes(PartPath(item.Path), item.Size));
         var required = remainingBytes + SpaceHeadroom;
         var available = freeSpace(parent);

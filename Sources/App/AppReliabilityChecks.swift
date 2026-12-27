@@ -22,6 +22,7 @@ func checkAppReliability() async throws {
     try checkAssetValidationScope()
     try await checkDraftTerminationVeto()
     try await checkSessionRenameIdentity()
+    try await checkBlockedRenameDefersAcquisitionAndReplays()
     try await checkSessionRenameSingleDestination()
     try await checkSessionRenameRecoveryInstallsIntent()
     try await checkSessionRenameCrashBoundaries()
@@ -42,6 +43,90 @@ func checkAppReliability() async throws {
     try await checkQueuedPanelWaitsForSelectionRead()
     try await checkThoughtController()
     try await checkCaptureCommitQueue()
+}
+
+@MainActor
+private func checkBlockedRenameDefersAcquisitionAndReplays() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("rename-acquisition-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let vaultRoot = root.appendingPathComponent("Vault"), state = root.appendingPathComponent("State")
+    let original = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    let session = try await original.selfCheck.sessions.start(name: "archive/Blocked acquisition")
+    let candidate = SessionCandidate(name: session.name, notePath: session.notePath, modifiedAt: .distantPast)
+    let source = CaptureSource(appName: "Rename acquisition check", windowTitle: nil)
+    let oldCapture = Capture(id: UUID(), createdAt: Date(), content: .text("rename-replay-old"), source: source)
+    let oldJob = CaptureJob(prepared: PreparedCapture(capture: oldCapture,
+        destination: Destination(url: vaultRoot.appendingPathComponent(session.notePath), title: session.name, kind: .session)),
+        png: nil, ocr: nil)
+    try await original.selfCheck.journal.store(oldJob)
+    let record = state.appendingPathComponent("unsaved/\(oldCapture.id.uuidString.lowercased()).json")
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: record.path) }
+    let renamed = try await original.selfCheck.renames.rename(candidate, to: "Acquisition recovered", followingCaptures: [],
+        beforeInstall: { _ in
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: record.path)
+            do {
+                _ = try Data(contentsOf: record)
+                throw SelfTestFailure("Expected acquisition fixture journal record read to fail")
+            } catch let error as CocoaError where error.code == .fileReadNoPermission {}
+        })
+    guard renamed.identityUpdatePending else {
+        throw SelfTestFailure("Acquisition fixture did not leave rename recovery pending")
+    }
+    let unrelatedURL = vaultRoot.appendingPathComponent("Unrelated.md")
+    try Data("# Unrelated\n".utf8).write(to: unrelatedURL)
+    let unrelatedCapture = Capture(id: UUID(), createdAt: Date(), content: .text("rename-replay-unrelated"), source: source)
+    let unrelatedJob = CaptureJob(prepared: PreparedCapture(capture: unrelatedCapture,
+        destination: Destination(url: unrelatedURL, title: "Unrelated", kind: .note)), png: nil, ocr: nil)
+    try await original.selfCheck.journal.store(unrelatedJob)
+
+    let pipeline = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    defer { pipeline.monitor.stop() }
+    var toasts: [Toast] = []
+    let controller = AppController(pipeline: pipeline, presentsUI: false) { toasts.append($0) }
+    let restored = await controller.start()
+    let startupToastCount = toasts.count
+    var blockedOperationCalled = false
+    controller.beginAcquisition {
+        blockedOperationCalled = true
+        return nil
+    }
+    await controller.drainCaptures()
+    let warned = toasts.dropFirst(startupToastCount).contains { $0.style == .warning }
+    guard restored == 0, !blockedOperationCalled, warned else {
+        throw SelfTestFailure("Blocked rename did not stop acquisition with a warning")
+    }
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: record.path)
+    let renamedURL = vaultRoot.appendingPathComponent(renamed.session.notePath)
+    let fresh = PendingCapture(trigger: .selection, content: .text("rename-replay-fresh"), source: source, subtitle: "check")
+    var recoveredBeforeAcquisition = false
+    let retryAccepted = controller.beginAcquisition {
+        let renamedText = (try? String(contentsOf: renamedURL, encoding: .utf8)) ?? ""
+        let unrelatedText = (try? String(contentsOf: unrelatedURL, encoding: .utf8)) ?? ""
+        recoveredBeforeAcquisition = renamedText.contains("rename-replay-old") && unrelatedText.contains("rename-replay-unrelated")
+        return fresh
+    }
+    await controller.drainCaptures()
+    let anotherAccepted = controller.beginAcquisition { nil }
+    await controller.drainCaptures()
+    let finalRenamed = (try? String(contentsOf: renamedURL, encoding: .utf8)) ?? ""
+    let finalUnrelated = (try? String(contentsOf: unrelatedURL, encoding: .utf8)) ?? ""
+    let freshSaved = try? await pipeline.index.capture(id: fresh.id)
+    let remaining = try? await pipeline.selfCheck.journal.recordURLs()
+    let recoveryResolved: Bool
+    do { recoveryResolved = try await pipeline.selfCheck.renames.pending() == nil }
+    catch { recoveryResolved = false }
+    let terminated = await controller.beginTermination().value
+
+    guard retryAccepted, recoveredBeforeAcquisition, anotherAccepted, terminated,
+          recoveryResolved, remaining?.isEmpty == true,
+          freshSaved?.notePath == renamed.session.notePath,
+          !FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent(session.notePath).path),
+          finalRenamed.components(separatedBy: "rename-replay-old").count == 2,
+          finalRenamed.components(separatedBy: "rename-replay-fresh").count == 2,
+          finalUnrelated.components(separatedBy: "rename-replay-unrelated").count == 2 else {
+        throw SelfTestFailure("Deferred replay did not restore both queued captures exactly once before the next acquisition")
+    }
 }
 
 @MainActor
@@ -790,6 +875,58 @@ private func checkSessionRenameIdentity() async throws {
     guard replayed == 1, !FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent(recoverySession.notePath).path),
           try String(contentsOf: vaultRoot.appendingPathComponent(planned.notePath), encoding: .utf8).contains("recoveredrenamecapture") else {
         throw SelfTestFailure("Journal recovery did not keep captures on the renamed session")
+    }
+
+    // A transient record read failure must leave the rename recoverable on restart.
+    let faultSession = try await reopened.selfCheck.sessions.start(name: "archive/Read failure")
+    let faultCandidate = SessionCandidate(name: faultSession.name, notePath: faultSession.notePath, modifiedAt: .distantPast)
+    let faultCapture = Capture(id: UUID(), createdAt: Date(), content: .text("renamereadfailurecapture"), source: capture.source)
+    let faultJob = CaptureJob(prepared: PreparedCapture(capture: faultCapture,
+        destination: Destination(url: vaultRoot.appendingPathComponent(faultSession.notePath),
+                                 title: faultSession.name, kind: .session)), png: nil, ocr: nil)
+    try await reopened.selfCheck.journal.store(faultJob)
+    let faultRecord = state.appendingPathComponent("unsaved/\(faultCapture.id.uuidString.lowercased()).json")
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path) }
+    let faultOutcome = try await reopened.selfCheck.renames.rename(faultCandidate, to: "Read recovered", followingCaptures: [],
+        beforeInstall: { _ in
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: faultRecord.path)
+            do {
+                _ = try Data(contentsOf: faultRecord)
+                throw SelfTestFailure("Expected journal record read to fail")
+            } catch let error as CocoaError where error.code == .fileReadNoPermission {}
+        })
+    guard faultOutcome.identityUpdatePending, try await reopened.selfCheck.renames.pending() != nil else {
+        throw SelfTestFailure("Journal read failure cleared the pending session rename")
+    }
+    // The record can remain unreadable across launches. Keep the intent and redirect,
+    // and prevent other writes until a later recovery succeeds.
+    let blockedReopened = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    let blockedRedirect = try await blockedReopened.selfCheck.journal.redirected(faultJob)
+    guard try await blockedReopened.selfCheck.renames.pending() != nil,
+          blockedRedirect.prepared.destination.url == vaultRoot.appendingPathComponent(faultOutcome.session.notePath),
+          await blockedReopened.replayUnsaved() == 0 else {
+        throw SelfTestFailure("Unreadable journal record did not leave rename recovery pending at startup")
+    }
+    let later = PendingCapture(trigger: .selection, content: .text("blocked while rename pending"),
+                               source: capture.source, subtitle: "check")
+    do {
+        _ = try await blockedReopened.prepare(later)
+        throw SelfTestFailure("Capture preparation bypassed the pending rename")
+    } catch let error as CaptureJournal.RelocationReadError {
+        guard (error.underlying as NSError).code == CocoaError.fileReadNoPermission.rawValue else { throw error }
+    }
+    guard try await blockedReopened.selfCheck.renames.pending() != nil else {
+        throw SelfTestFailure("Capture preparation bypassed the pending rename")
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: faultRecord.path)
+    let faultReopened = try await CapturePipeline.open(vaultRoot: vaultRoot, stateDirectory: state, calendar: .current)
+    let faultReplayed = await faultReopened.replayUnsaved()
+    let faultContents = try String(contentsOf: vaultRoot.appendingPathComponent(faultOutcome.session.notePath), encoding: .utf8)
+    guard try await faultReopened.selfCheck.renames.pending() == nil, faultReplayed == 1,
+          !FileManager.default.fileExists(atPath: vaultRoot.appendingPathComponent(faultSession.notePath).path),
+          faultContents.components(separatedBy: "renamereadfailurecapture").count == 2,
+          await faultReopened.replayUnsaved() == 0 else {
+        throw SelfTestFailure("Journal read failure did not recover the capture exactly once on the renamed session")
     }
 
     // Simulate a crash before file installation. Recovery may finish the user's

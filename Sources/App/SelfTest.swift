@@ -116,6 +116,34 @@ extension AppController {
         guard !representations.tiff.isEmpty, representations.png == png, let thumbnail,
               max(thumbnail.width, thumbnail.height) == 72 else { throw SelfTestFailure("Image search representations failed") }
         guard let textHit, let imageHit else { throw SelfTestFailure("Fusion fixtures missing") }
+        let indexedBlocks = try await pipeline.index.embeddableBlocks()
+        guard let textBlock = indexedBlocks.first(where: { $0.key == textHit.embeddingKey }),
+              let imageBlock = indexedBlocks.first(where: { $0.key == imageHit.embeddingKey }) else {
+            throw SelfTestFailure("Semantic reconciliation fixtures missing")
+        }
+        for (label, block, expectedKey, expectedBody) in [
+            ("document", textBlock, textBlock.key, textBlock.body),
+            ("OCR", imageBlock, SemanticIndexer.ocrKey(for: imageBlock.key), imageBlock.ocrText)
+        ] {
+            guard let input = SemanticIndexer.embeddingInput(for: block, fingerprints: [:]),
+                  input.key == expectedKey, input.body == expectedBody, input.title == block.noteTitle else {
+                throw SelfTestFailure("Semantic \(label) input was not produced correctly")
+            }
+            let oldBody = EmbeddingFingerprint.document("previous content", title: block.noteTitle)
+            let oldTitle = EmbeddingFingerprint.document(expectedBody, title: "Previous title")
+            guard SemanticIndexer.embeddingInput(for: block, fingerprints: [input.key: input.fingerprint]) == nil,
+                  SemanticIndexer.embeddingInput(for: block, fingerprints: [input.key: oldBody]) != nil,
+                  SemanticIndexer.embeddingInput(for: block, fingerprints: [input.key: oldTitle]) != nil else {
+                throw SelfTestFailure("Semantic \(label) changes were not reconciled correctly")
+            }
+        }
+        let imageFingerprint = SearchIndex.imageFingerprint(assetData)
+        guard try await pipeline.index.setImageText(assetPath: asset, text: "  ", fingerprint: imageFingerprint),
+              let blankOCR = try await pipeline.index.embeddableBlocks().first(where: { $0.key == imageBlock.key }),
+              SemanticIndexer.embeddingInput(for: blankOCR, fingerprints: [:]) == nil,
+              try await pipeline.index.setImageText(assetPath: asset, text: imageBlock.ocrText, fingerprint: imageFingerprint) else {
+            throw SelfTestFailure("Blank OCR should not produce an embedding input")
+        }
         guard let otherTextHit = hits.first(where: { $0.captureID != text.captureID }) else {
             throw SelfTestFailure("Fusion fixtures missing a second text capture")
         }

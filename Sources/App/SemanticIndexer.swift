@@ -22,6 +22,16 @@ actor SemanticIndexer {
         batch.first?.title != title || batch.count == embedBatchSize
     }
 
+    nonisolated static func embeddingInput(for block: EmbeddableBlock, fingerprints: [String: String?]) -> (key: String, body: String, title: String, fingerprint: String)? {
+        let isImage = block.kind == .image
+        let body = isImage ? block.ocrText : block.body
+        guard !isImage || !CaptureFormat.isBlank(body) else { return nil }
+        let key = isImage ? ocrKey(for: block.key) : block.key
+        let fingerprint = EmbeddingFingerprint.document(body, title: block.noteTitle)
+        guard (fingerprints[key] ?? nil) != fingerprint else { return nil }
+        return (key, body, block.noteTitle, fingerprint)
+    }
+
     nonisolated let modelsDirectory: URL
     private let index: SearchIndex
     private let vault: Vault
@@ -210,22 +220,12 @@ actor SemanticIndexer {
         for block in blocks {
             try Task.checkCancellation()
             guard await isEnabled() else { return }
-            if block.kind == .image {
-                guard Self.imagesAllowed else { continue }
-                if !CaptureFormat.isBlank(block.ocrText),
-                   (fingerprints[Self.ocrKey(for: block.key)] ?? nil) != EmbeddingFingerprint.document(block.ocrText, title: block.noteTitle) {
-                    if Self.needsFlush(batch, before: block.noteTitle) {
-                        try await embedBatch(batch, client: client, store: store); batch.removeAll()
-                    }
-                    batch.append((Self.ocrKey(for: block.key), block.ocrText, block.noteTitle,
-                                  EmbeddingFingerprint.document(block.ocrText, title: block.noteTitle)))
-                }
-            } else if (fingerprints[block.key] ?? nil) != EmbeddingFingerprint.document(block.body, title: block.noteTitle) {
-                if Self.needsFlush(batch, before: block.noteTitle) {
+            if block.kind == .image && !Self.imagesAllowed { continue }
+            if let input = Self.embeddingInput(for: block, fingerprints: fingerprints) {
+                if Self.needsFlush(batch, before: input.title) {
                     try await embedBatch(batch, client: client, store: store); batch.removeAll()
                 }
-                batch.append((block.key, block.body, block.noteTitle,
-                              EmbeddingFingerprint.document(block.body, title: block.noteTitle)))
+                batch.append(input)
             }
         }
         try await embedBatch(batch, client: client, store: store)

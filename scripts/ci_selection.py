@@ -79,7 +79,6 @@ def event_policy(event_name: str, event: dict) -> dict[str, bool]:
         "skip": attached and required_names,
         "revoke": removal and not attached,
         "required_names": required_names,
-        "coordinated": required_names,
     }
 
 

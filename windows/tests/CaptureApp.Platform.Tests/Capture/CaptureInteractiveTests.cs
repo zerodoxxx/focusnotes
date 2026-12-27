@@ -8,7 +8,7 @@ public sealed class CaptureInteractiveTests
 {
     [Fact]
     [Trait("Needs", "InteractiveDesktop")]
-    public async Task EscapeOrCancellationClosesTheOverlayWithoutASelection()
+    public async Task CancellationClosesTheOverlayWithoutASelection()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows()
                           && Environment.UserInteractive

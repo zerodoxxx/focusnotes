@@ -74,6 +74,7 @@ struct CaptureMoveBlock {
     func rewritingImages(from source: URL, to destination: URL) -> String {
         let regex = try! NSRegularExpression(pattern: #"!\[(?:\\.|[^\]\\])*\]\("#)
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard !matches.isEmpty else { return text }
         var result = text
         let textLines = text.components(separatedBy: "\n")
         let visibleLines = Set(CaptureFormat.unfencedLines(textLines))

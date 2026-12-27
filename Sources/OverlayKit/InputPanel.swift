@@ -22,6 +22,8 @@ final class InputPanelView: OverlaySurface {
     private let scroll = NSScrollView()
     private let document = FlippedView()
     private var rows: [ChoiceRowView] = []
+    private var suggestions: [Suggestion] = []
+    private var selectedIndex: Int?
     var onSelect: ((Int) -> Void)?
     var desiredSize: NSSize {
         NSSize(width: OverlayTheme.inputWidth,
@@ -47,15 +49,21 @@ final class InputPanelView: OverlaySurface {
         setFrameSize(desiredSize)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    private func attributes(for suggestion: Suggestion, selected: Bool) -> (NSAttributedString, NSAttributedString) {
+        (attributed(suggestion.title, font: OverlayTheme.suggestionTitleFont,
+                    color: selected ? OverlayTheme.selectedText : OverlayTheme.textColor),
+         attributed(suggestion.secondary ?? "", font: OverlayTheme.metaFont,
+                    color: selected ? OverlayTheme.selectedSecondary : OverlayTheme.tertiaryColor))
+    }
     func update(suggestions: [Suggestion], selection: Int?) {
+        self.suggestions = suggestions
+        selectedIndex = selection
         rows.forEach { $0.removeFromSuperview() }
         rows = suggestions.enumerated().map { index, suggestion in
             let selected = selection == index
+            let (title, secondary) = attributes(for: suggestion, selected: selected)
             let row = ChoiceRowView(
-                title: attributed(suggestion.title, font: OverlayTheme.suggestionTitleFont,
-                                  color: selected ? OverlayTheme.selectedText : OverlayTheme.textColor),
-                secondary: attributed(suggestion.secondary ?? "", font: OverlayTheme.metaFont,
-                                      color: selected ? OverlayTheme.selectedSecondary : OverlayTheme.tertiaryColor),
+                title: title, secondary: secondary,
                 meta: "", iconName: suggestion.symbolName, selected: selected, kind: .suggestion)
             row.onClick = { [weak self] in self?.onSelect?(index) }
             document.addSubview(row)
@@ -65,6 +73,19 @@ final class InputPanelView: OverlaySurface {
         scroll.isHidden = rows.isEmpty
         needsLayout = true
         layoutSubtreeIfNeeded()
+        if let selection, rows.indices.contains(selection) { document.scrollToVisible(rows[selection].frame) }
+    }
+    func select(_ selection: Int?) {
+        let previous = selectedIndex
+        selectedIndex = selection
+        func updateRow(_ index: Int?) {
+            guard let index, rows.indices.contains(index) else { return }
+            let selected = index == selection
+            let (title, secondary) = attributes(for: suggestions[index], selected: selected)
+            rows[index].setSelected(selected, title: title, secondary: secondary)
+        }
+        updateRow(previous)
+        if selection != previous { updateRow(selection) }
         if let selection, rows.indices.contains(selection) { document.scrollToVisible(rows[selection].frame) }
     }
     override func layout() {
@@ -134,7 +155,7 @@ public final class InputPanelController: NSObject, NSTextFieldDelegate {
         view.onSelect = { [weak self] index in
             guard let self else { return }
             self.selection = index
-            self.refresh()
+            self.content?.select(index)
         }
         let panel = OverlayPanel(interactive: true, size: view.desiredSize)
         self.panel = panel
@@ -168,7 +189,7 @@ public final class InputPanelController: NSObject, NSTextFieldDelegate {
             let next = selection.map { $0 + (command == .moveDown ? 1 : -1) }
                 ?? (command == .moveDown ? 0 : suggestions.count - 1)
             selection = min(suggestions.count - 1, max(0, next))
-            refresh()
+            content?.select(selection)
             return true
         case .complete:
             guard !suggestions.isEmpty, let content else { return true }

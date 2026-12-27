@@ -12,6 +12,30 @@ if [[ $# -gt 1 ]]; then
   exit 2
 fi
 DEST="${1:-$WINDOWS_DIR/.semantic-models}"
+
+artifacts="$(python3 - "$MANIFEST" "$CONFIG" <<'PY'
+import re
+import sys
+
+source = open(sys.argv[1], encoding="utf-8").read()
+config = open(sys.argv[2], encoding="utf-8").read()
+repo = re.search(r'^\s*(?:private\s+)?const string Repo = "([^"]+)";', source, re.MULTILINE)
+revision = re.search(r'^\s*(?:(?:public|private|internal)\s+)?const string Revision = "([^"]+)";', config, re.MULTILINE)
+if not repo or not revision:
+    sys.exit("Could not read model repo or revision")
+rows = [line for line in source.splitlines() if re.match(r'\s*Artifact\s*\(', line)]
+pattern = re.compile(r'\s*Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\),?\s*(?://[^\r\n]*)?')
+matches = [pattern.fullmatch(line) for line in rows]
+if len(matches) != 10 or any(match is None for match in matches):
+    sys.exit("Expected 10 valid model artifacts")
+entries = [match.groups() for match in matches]
+if len({path for path, _, _ in entries}) != len(entries) or any(int(size) <= 0 for _, _, size in entries):
+    sys.exit("Model artifacts must have unique paths and positive sizes")
+base = f"https://huggingface.co/{repo.group(1)}/resolve/{revision.group(1)}"
+for path, sha, size in entries:
+    print("\t".join((path, f"{base}/{path}", sha, size)))
+PY
+)"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && pwd)"
 
@@ -43,20 +67,6 @@ ensure_file() {
 while IFS=$'\t' read -r path url sha bytes; do
   [[ -n "$path" ]] || continue
   ensure_file "$DEST/$path" "$url" "$sha" "$bytes"
-done < <(python3 - "$MANIFEST" "$CONFIG" <<'PY'
-import re
-import sys
-
-source = open(sys.argv[1], encoding="utf-8").read()
-repo = re.search(r'const string Repo = "([^"]+)"', source).group(1)
-# Revision lives in GemmaModelConfig.cs; ModelManifest.cs references it.
-config_path = sys.argv[2]
-config = open(config_path, encoding="utf-8").read()
-revision = re.search(r'const string Revision = "([^"]+)"', config).group(1)
-base = f"https://huggingface.co/{repo}/resolve/{revision}"
-for path, sha, size in re.findall(r'Artifact\("([^"]+)", "([0-9a-f]{64})", (\d+)\)', source):
-    print("\t".join((path, f"{base}/{path}", sha, size)))
-PY
-)
+done <<< "$artifacts"
 
 echo "All semantic model files are present and verified in $DEST"

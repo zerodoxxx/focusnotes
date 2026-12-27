@@ -214,16 +214,6 @@ public sealed class SelectionRaceTests
     }
 
     [Fact]
-    public async Task H_ElevatedTargetRequiresHigherIntegrityHelper()
-    {
-        await using var desktop = await DesktopProbe.RequireAsync();
-        var own = ElevationCheck.ReadIntegrity((uint)Environment.ProcessId);
-        Assert.Skip(own >= 0x3000
-            ? "Runner is already high integrity; a higher-integrity helper cannot be launched. Fake-token comparison is covered; real elevated target is step 11."
-            : "A higher-integrity helper requires an interactive UAC grant; unattended elevation is unavailable. Fake-token comparison is covered; real elevated target is step 11.");
-    }
-
-    [Fact]
     public async Task I_ThousandCapturesRestoreByteIdenticalFormatsAndReportHoldTimes()
     {
         await using var desktop = await DesktopProbe.RequireAsync();

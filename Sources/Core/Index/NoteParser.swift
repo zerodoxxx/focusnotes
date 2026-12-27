@@ -106,10 +106,11 @@ public enum NoteParser {
     }
 
     static func boundaries(in lines: [String], start: Int, calendar: Calendar) -> [Boundary] {
-        let visible = Set(CaptureFormat.unfencedLines(lines))
+        let visibleIndices = CaptureFormat.unfencedLines(lines)
+        let visible = Set(visibleIndices)
         var source: String?
         var result: [Boundary] = []
-        for index in visible.sorted() where index >= start {
+        for index in visibleIndices where index >= start {
             if lines[index].hasPrefix(CaptureFormat.sourceHeadingPrefix) {
                 source = String(lines[index].dropFirst(CaptureFormat.sourceHeadingPrefix.count))
             }
