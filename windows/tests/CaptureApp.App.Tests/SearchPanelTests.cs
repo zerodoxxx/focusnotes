@@ -15,6 +15,32 @@ namespace CaptureApp.App.Tests;
 public sealed class SearchPanelTests
 {
     [Fact]
+    public void ReviewHintTracksEligibleRowsIndependentlyOfThought()
+    {
+        OnSta(() =>
+        {
+            using var view = new SearchPanelView(hasThought: true);
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
+            });
+            view.Update([new("Recent", [
+                new SearchRow("capture", "Text") { Review = () => { } },
+                new SearchRow("note", "Typed", Kind: SearchRowKind.Note) { Review = () => { } },
+                new SearchRow("other", "Elsewhere")
+            ])], 0);
+            bool Has(string label) => Descendants(view).OfType<TextBlock>().Any(text => text.Text == label);
+            Assert.True(Has("Thought") && Has("Ctrl+R") && Has("Review"));
+            view.Select(1);
+            Assert.True(Has("Review"));
+            Assert.False(Has("Thought"));
+            view.Select(2);
+            Assert.False(Has("Review"));
+            Assert.True(Has("Thought"));
+        });
+    }
+
+    [Fact]
     public void SelectionUpdatesThoughtFooterAndKeepsRowsAndThumbnails()
     {
         OnSta(() =>

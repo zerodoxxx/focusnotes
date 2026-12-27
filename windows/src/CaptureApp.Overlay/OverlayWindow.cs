@@ -37,6 +37,7 @@ public class OverlayWindow : Window
     public bool IsSticky { get; set; }
     /// Stays open when another interactive panel presents.
     public bool KeepsOpenOnHandoff { get; set; }
+    internal OverlayWindow? ReturnPanel { get; init; }
     public bool IsMovable { get; set; }
     public IPanelPositionStore? PositionStore { get; set; }
     public string PositionKey { get; set; } = PanelGeometry.SharedPositionKey;
@@ -90,7 +91,8 @@ public class OverlayWindow : Window
         if (interactive)
         {
             returnTarget = activePanel is { closing: false } previous ? previous.returnTarget : focus.BeforeActivation();
-            if (activePanel is { closing: false, KeepsOpenOnHandoff: false } old && old != this) { old.handedOff = true; old.Dismiss(DismissReason.Handoff, false); }
+            if (activePanel is { closing: false, KeepsOpenOnHandoff: false } old && old != this && old != ReturnPanel) { old.handedOff = true; old.Dismiss(DismissReason.Handoff, false); }
+            if (ReturnPanel is { } parent) parent.IsHitTestVisible = false;
             activePanel = this;
         }
         var monitor = MonitorGeometry.UnderPointer(); workArea = monitor.WorkArea;
@@ -135,7 +137,7 @@ public class OverlayWindow : Window
         base.OnDeactivated(e);
         if (!interactive || closing || handedOff) return;
         Resigned?.Invoke();
-        if (!IsSticky) Dismiss(DismissReason.ClickAway, false);
+        if (!IsSticky && activePanel?.ReturnPanel != this) Dismiss(DismissReason.ClickAway, false);
     }
     private void CheckDesktop(object? sender, EventArgs e)
     {
@@ -149,8 +151,18 @@ public class OverlayWindow : Window
         desktopTimer.Stop();
         // Inactive first-click actions must leave the existing foreground untouched.
         var ownedForeground = NativeMethods.GetForegroundWindow() == handle;
-        if (reason == DismissReason.Explicit && ownedForeground) focus.RestoreExplicit(returnTarget);
         if (activePanel == this) activePanel = null;
+        if (ReturnPanel is { closing: false } parent)
+        {
+            parent.IsHitTestVisible = true;
+            if (reason == DismissReason.Explicit && ownedForeground)
+            {
+                activePanel = parent;
+                parent.ActivateForTyping();
+            }
+            else if (!parent.IsActive) parent.Dismiss(DismissReason.ClickAway, false);
+        }
+        else if (reason == DismissReason.Explicit && ownedForeground) focus.RestoreExplicit(returnTarget);
         Dismissed?.Invoke(reason);
         if (animated && SystemParameters.ClientAreaAnimation) Animate(false);
         else Close();

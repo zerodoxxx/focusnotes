@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using CaptureApp.App;
 using CaptureApp.Overlay;
 using Xunit;
 
@@ -14,6 +16,32 @@ internal static class SearchPanelChecks
         SelectionFollowsItsResultDuringRefinement();
         ResolveActionFallsBackToPrimaryForNoteRows();
         FooterShowsThoughtHintOnlyForCaptureRows();
+        ReviewRunsOnlyForCtrlRAfterSearchCloses();
+    }
+
+    private static void ReviewRunsOnlyForCtrlRAfterSearchCloses()
+    {
+        var panel = new SearchPanelController();
+        var closed = false;
+        var published = new TaskCompletionSource<bool>();
+        var reviewed = new TaskCompletionSource<bool>();
+        var row = new SearchRow("capture", "Study") { Review = () => reviewed.SetResult(closed) };
+        panel.PresentProgressive(async (_, publish, _) =>
+        {
+            published.SetResult(await publish([new SearchSection("Recent", [row])], false, () => { }));
+        }, new SearchActions(_ => throw new InvalidOperationException("Unexpected copy"), _ => { }, _ => { },
+            OnClose: () => closed = true), typingNeeded: false);
+        try
+        {
+            UiWait.Pump(published.Task, TimeSpan.FromSeconds(5));
+            Assert.True(published.Task.IsCompletedSuccessfully && published.Task.GetAwaiter().GetResult());
+            Assert.False(panel.TryReview(Key.R, ModifierKeys.Control | ModifierKeys.Shift));
+            Assert.False(panel.TryReview(Key.Enter, ModifierKeys.Control));
+            Assert.True(panel.TryReview(Key.R, ModifierKeys.Control));
+            UiWait.Pump(reviewed.Task, TimeSpan.FromSeconds(5));
+            Assert.True(reviewed.Task.IsCompletedSuccessfully && reviewed.Task.GetAwaiter().GetResult());
+        }
+        finally { panel.Dismiss(); }
     }
 
     private static void SelectionFollowsItsResultDuringRefinement()

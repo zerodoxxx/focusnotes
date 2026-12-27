@@ -104,7 +104,10 @@ internal sealed partial class AppController
             var (offset, length) = range.GetOffsetAndLength(hit.Snippet.Length);
             return new TextMatch(offset, length);
         }).ToArray();
-        return new SearchRow(id, hit.Title, hit.Snippet, string.Join(" · ", parts), kind, SnippetMatches: matches, ThumbnailLoader: loader);
+        return new SearchRow(id, hit.Title, hit.Snippet, string.Join(" · ", parts), kind, SnippetMatches: matches, ThumbnailLoader: loader)
+        {
+            Review = SessionReview.Target(hit) is { } target ? () => OpenReview(hit.NotePath, target) : null
+        };
     }
 
     private Task<ImageSource?> LoadThumbnail(string asset, CancellationToken token) => Task.Run<ImageSource?>(() =>

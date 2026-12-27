@@ -293,9 +293,13 @@ public sealed class CaptureCoordinator
             subtitle, host.BindingFor(capture.Trigger), Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture))));
     }
 
-    internal async Task SetThoughtAsync(string? text, Guid id, string path)
+    internal Task SetThoughtAsync(string? text, Guid id, string path) => SetThoughtAsync(text, id, path, followIndex: true);
+
+    internal Task SetReviewThoughtAsync(string? text, Guid id, string path) => SetThoughtAsync(text, id, path, followIndex: false);
+
+    private async Task SetThoughtAsync(string? text, Guid id, string path, bool followIndex)
     {
-        await Pipeline.SetThoughtAsync(text, id, path).ConfigureAwait(false);
+        await Pipeline.SetThoughtAsync(text, id, path, followIndex).ConfigureAwait(false);
         Semantic?.Schedule();
     }
 

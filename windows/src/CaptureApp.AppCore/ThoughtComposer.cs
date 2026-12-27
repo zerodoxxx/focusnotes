@@ -39,7 +39,9 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
         }
     }
 
-    public async Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text)
+    public Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text) => SaveAsync(captureId, text, write);
+
+    internal async Task<ThoughtSaveOutcome> SaveAsync(Guid captureId, string text, Func<string?, Guid, string, Task> save)
     {
         Task predecessor;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -55,7 +57,7 @@ public sealed class ThoughtComposer(Func<string?, Guid, string, Task> write)
         try
         {
             await predecessor.ConfigureAwait(false);
-            await write(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
+            await save(string.IsNullOrWhiteSpace(text) ? null : text, captureId, await destination().ConfigureAwait(false)).ConfigureAwait(false);
             lock (gate)
             {
                 if (string.IsNullOrWhiteSpace(text)) saved.Remove(captureId); else saved[captureId] = text;

@@ -170,10 +170,11 @@ internal sealed partial class AppController
         foreach (var waiter in waiters) { waiter.TrySetResult(); }
     }
 
-    /// Closes the editor, input and search panels; false when the editor refuses to close (an unsaved draft write failed).
+    /// Closes the editor, review, input and search panels; false if an unsaved draft write failed.
     private async Task<bool> ClosePanelsAsync()
     {
         if (!CloseEditor()) { return false; }
+        review?.Dismiss(animated: false);
         if (input is { } panel)
         {
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -100,18 +100,20 @@ internal sealed partial class AppController
     private Func<Task<string>> SearchThoughtDestination(string notePath, Guid id) =>
         () => Task.FromResult(TryIndexedNoteUrl(id) ?? pipeline.Vault.NoteLocation(notePath).Url);
 
-    internal void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination, bool savedStateLoaded = false)
+    internal void PresentThought(Guid id, ThoughtEditorContent content, string? saved, Func<Task<string>> destination,
+        bool savedStateLoaded = false, OverlayWindow? returnPanel = null, Action? refreshReview = null)
     {
         if (disposed || quitting || Coordinator.IsTerminating) { return; }
         // Preserve even when reopening the same capture: Present closes the previous panel after Begin.
         if (thoughtEditor.CaptureId is { } previous && thoughtEditor.CurrentText is { } text) { thoughts.Close(previous, text); }
         content = content with { Text = thoughts.Begin(id, saved, destination, savedStateLoaded) };
-        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(id, text, thoughtEditor.InstanceId), text => thoughts.Close(id, text));
+        thoughtEditor.Present(id, content, text => _ = SaveThoughtAsync(id, text, thoughtEditor.InstanceId, refreshReview),
+            text => thoughts.Close(id, text), returnPanel);
     }
 
-    internal Task SaveThoughtAsync(Guid id, string text, int editorInstance)
+    internal Task SaveThoughtAsync(Guid id, string text, int editorInstance, Action? refreshReview = null)
     {
-        var task = SaveThoughtCoreAsync(id, text, editorInstance);
+        var task = SaveThoughtCoreAsync(id, text, editorInstance, refreshReview);
         lock (thoughtSavesGate) { thoughtSaves.Add(task); }
         _ = task.ContinueWith(completed =>
         {
@@ -120,9 +122,10 @@ internal sealed partial class AppController
         return task;
     }
 
-    private async Task SaveThoughtCoreAsync(Guid id, string text, int editorInstance)
+    private async Task SaveThoughtCoreAsync(Guid id, string text, int editorInstance, Action? refreshReview)
     {
-        var outcome = await thoughts.SaveAsync(id, text).ConfigureAwait(false);
+        var outcome = await thoughts.SaveAsync(id, text,
+            refreshReview is null ? Coordinator.SetThoughtAsync : Coordinator.SetReviewThoughtAsync).ConfigureAwait(false);
         await dispatcher.InvokeAsync(() =>
         {
             if (disposed || quitting) { return; }
@@ -131,6 +134,7 @@ internal sealed partial class AppController
             {
                 case ThoughtSaveOutcome.Saved:
                     if (showing) { thoughtEditor.SaveSucceeded(text); }
+                    refreshReview?.Invoke();
                     if (host is { StagedToastVisible: false } && Coordinator.Pending is null && !Coordinator.IsTerminating)
                     {
                         host.ShowToastNow(new(AppToastStyle.Success, "Thought saved"));

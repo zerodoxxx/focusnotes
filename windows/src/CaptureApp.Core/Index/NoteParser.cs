@@ -321,35 +321,33 @@ public static class NoteParser
         return (date, parts.Length > 1 ? Clean(parts[1]) : null, parts.Length > 2 ? Clean(string.Join(" · ", parts.Skip(2))) : null);
     }
 
-    private static string? ImagePath(string body, string notePath, string? assetRoot)
+    /// Review also accepts a link pasted directly above the text. Keep image recognition on the writer's format.
+    internal static (string Url, string? Page, string Excerpt)? LeadingSource(string body, bool forImage = false)
     {
-        var imageBody = body;
         const string sourcePrefix = CaptureFormat.SourceLinkPrefix;
         const string sourceSuffix = ">)";
-        if (body.StartsWith(sourcePrefix, StringComparison.Ordinal))
-        {
-            var separator = body.IndexOf("\n\n", StringComparison.Ordinal);
-            if (separator >= 0)
-            {
-                var sourceLine = body[..separator];
-                var candidate = body[(separator + 2)..];
-                if (!sourceLine.Contains('\n') && !candidate.Contains('\n'))
-                {
-                    var closing = sourceLine.IndexOf(sourceSuffix, sourcePrefix.Length, StringComparison.Ordinal);
-                    if (closing >= 0)
-                    {
-                        var sourceUrl = sourceLine[sourcePrefix.Length..closing];
-                        var suffix = sourceLine[(closing + sourceSuffix.Length)..];
-                        if ((suffix.Length == 0 && CaptureFormat.SourceLink(new(Url: sourceUrl)) == sourceLine)
-                            || IsPdfSource(sourceUrl, suffix))
-                        {
-                            imageBody = candidate;
-                        }
-                    }
-                }
-            }
-        }
+        if (!body.StartsWith(sourcePrefix, StringComparison.Ordinal)) return null;
+        var end = body.IndexOf('\n');
+        if (end < 0 || end + 1 >= body.Length) return null;
+        var start = end + 1;
+        if (body[start] == '\n') start++;
+        else if (forImage) return null;
+        var line = body[..end];
+        var closing = line.IndexOf(sourceSuffix, sourcePrefix.Length, StringComparison.Ordinal);
+        if (closing < 0) return null;
+        var url = line[sourcePrefix.Length..closing];
+        var suffix = line[(closing + sourceSuffix.Length)..];
+        if (url.IndexOfAny(['<', '>', '\\']) >= 0) return null;
+        if (suffix.Length == 0 && CaptureFormat.SourceLink(new(Url: url)) is { } formatted && (!forImage || formatted == line))
+            return (url, null, body[start..]);
+        return IsPdfSource(url, suffix)
+            ? (url, suffix.Length == 0 ? null : suffix[" · page ".Length..], body[start..])
+            : null;
+    }
 
+    private static string? ImagePath(string body, string notePath, string? assetRoot)
+    {
+        var imageBody = LeadingSource(body, forImage: true)?.Excerpt ?? body;
         if (imageBody.Contains('\n') || !imageBody.StartsWith(CaptureFormat.ImageLinkPrefix, StringComparison.Ordinal) || !imageBody.EndsWith(')'))
         {
             return null;
@@ -416,7 +414,8 @@ public static class NoteParser
             || Regex.IsMatch(sourceUrl, @"%(?![0-9a-fA-F]{2})")
             || !Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri)
             || !uri.IsFile || (uri.Host.Length != 0 && !uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-            || !uri.AbsolutePath.StartsWith('/') || !Uri.UnescapeDataString(uri.AbsolutePath).EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
+            || !(uri.AbsolutePath.StartsWith('/') || Regex.IsMatch(sourceUrl, @"^file://(?:localhost)?/[A-Za-z]:/", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            || !Uri.UnescapeDataString(uri.AbsolutePath).EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
         return true;
     }
 

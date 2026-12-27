@@ -86,12 +86,15 @@ public sealed class CapturePipeline : IDisposable
     /// <summary>Vault-relative note id (like SearchHit.NotePath); resolve with Vault.NoteLocation before writing.</summary>
     public string? NotePathFor(Guid captureId) => Index.Capture(captureId)?.NotePath;
 
-    public Task SetThoughtAsync(string? text, Guid captureId, string notePath) => Task.Run(() =>
+    public Task SetThoughtAsync(string? text, Guid captureId, string notePath) =>
+        SetThoughtAsync(text, captureId, notePath, followIndex: true);
+
+    internal Task SetThoughtAsync(string? text, Guid captureId, string notePath, bool followIndex) => Task.Run(() =>
     {
         Locked(() =>
         {
             string? current = null;
-            try { current = Index.Capture(captureId)?.NotePath; }
+            try { if (followIndex) current = Index.Capture(captureId)?.NotePath; }
             catch (Exception error) { logger.Error($"Thought destination index lookup failed: {error}"); }
             var destination = current is null ? notePath : Vault.NoteLocation(current).Url;
             writer.SetThought(text, captureId, destination, DateTimeOffset.Now);

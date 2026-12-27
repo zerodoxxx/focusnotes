@@ -249,6 +249,7 @@ internal sealed partial class AppController : IDisposable
     private void PrepareTermination()
     {
         lifetime.Cancel();
+        review?.Dismiss(DismissReason.Quit, false);
         thoughtEditor.Dismiss();
         hotkeys?.UnregisterAll();
         input?.Dismiss(DismissReason.Quit);
@@ -284,6 +285,7 @@ internal sealed partial class AppController : IDisposable
         disposed = true;
         lifetime.Cancel();
         if (Coordinator is not null) { Coordinator.ThoughtRequested -= OnThoughtRequested; }
+        review?.Dismiss(DismissReason.Quit, false);
         thoughtEditor.Dismiss();
         hotkeys?.Dispose();
         tray?.Dispose();

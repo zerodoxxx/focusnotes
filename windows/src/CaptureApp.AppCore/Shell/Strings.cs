@@ -148,6 +148,7 @@ public static class Strings
     public const string MenuCaptureAreaOutsideSession = "Capture Area Outside Session…";
     public const string MenuSearch = "Search Notes…";
     public const string MenuStartSession = "Start Session…";
+    internal const string MenuReviewSession = "Review Session…";
     public const string MenuWriteNote = "Quick-note";
     public const string MenuWriteNoteOutsideSession = "Quick-note Outside Session";
     public const string MenuAddSubheading = "Add Subheading…";
