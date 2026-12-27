@@ -19,6 +19,16 @@ final class NoteDraftStore: @unchecked Sendable {
     /// Preserve ordering between concurrent synchronous store/flush/clear callers as they enqueue.
     private let mutationLock = NSLock()
     private let scheduleLock = NSLock()
+    // A folder shortcut can reopen the same draft. Discarding or finishing it starts a new lifetime.
+    private var draftID = UUID()
+    var currentDraftID: UUID { scheduleLock.withLock { draftID } }
+
+    func finishDraft(_ id: UUID) {
+        scheduleLock.withLock {
+            if draftID == id { draftID = UUID() }
+        }
+    }
+
     private var scheduleGeneration: UInt64 = 0
     private var pendingWrite: PendingWrite?
     private var scheduledWork: DispatchWorkItem?
@@ -62,6 +72,7 @@ final class NoteDraftStore: @unchecked Sendable {
     func scheduleStore(_ text: String, pinOnSave: Bool? = nil, folder: NoteFolder? = nil,
                        onFailure: (@Sendable (Error) -> Void)? = nil) {
         scheduleLock.withLock {
+            if CaptureFormat.isBlank(text) { draftID = UUID() }
             let pending = PendingWrite(text: text, pinOnSave: pinOnSave ?? pendingWrite?.pinOnSave,
                                        folder: folder,
                                        onFailure: onFailure)
@@ -178,6 +189,7 @@ final class NoteDraftStore: @unchecked Sendable {
     private func replacePendingWrite(text: String, pinOnSave: Bool?, folder: NoteFolder?, keepFailureHandler: Bool = true) -> (UInt64, PendingWrite) {
         scheduleLock.withLock {
             let previous = pendingWrite
+            if CaptureFormat.isBlank(text) { draftID = UUID() }
             let pending = PendingWrite(text: text, pinOnSave: pinOnSave ?? previous?.pinOnSave,
                                        folder: folder,
                                        onFailure: keepFailureHandler ? previous?.onFailure : nil)

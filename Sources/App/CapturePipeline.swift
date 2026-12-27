@@ -225,6 +225,7 @@ struct CapturePipeline: Sendable {
         try await recoverPendingRename(allowFileRename: false)
         let job = try await journal.redirected(originalJob)
         let saved = try await service.save(job.prepared, png: job.png)
+        let writtenID = await job.submission?.markWritten(for: drafts.currentDraftID)
         monitor.refreshExternalRoots()
         // A cache failure must not retry an already appended capture. Startup sync repairs it.
         do {
@@ -245,7 +246,9 @@ struct CapturePipeline: Sendable {
                 } catch { logger.error("Deferred OCR cache update failed (\(AppErrorLog.summary(error), privacy: .public)): \(String(describing: error), privacy: .private)") }
             }
         }
-        let pinFailed = try completeNoteSave(job, saved: saved, pinOnSave: pinOnSave)
+        // A delayed cleanup must leave a newer draft and its pin intent alone.
+        let pinFailed = writtenID == nil || writtenID == drafts.currentDraftID
+            ? try completeNoteSave(job, saved: saved, pinOnSave: pinOnSave) : nil
         try await journal.remove(id: saved.captureID)
         Task.detached(priority: .utility) { await semantic.schedule() }
         if let pinFailed { await onNoteSaved?(saved, pinFailed) }

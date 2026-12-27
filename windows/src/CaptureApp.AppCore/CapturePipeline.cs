@@ -151,7 +151,11 @@ public sealed class CapturePipeline : IDisposable
     {
         ThrowIfDisposed();
         var capture = new Capture(id ?? Guid.NewGuid(), createdAt ?? clock.GetUtcNow(), CaptureContent.Note(markdown), source);
-        return new(Service.Resolve(capture, new(Target(destination, null), outsideSession, folder, newNote), TimeZone), NoteDraft: noteDraft ?? markdown, NoteOutsideSession: outsideSession, NoteFolder: folder);
+        return new(Service.Resolve(capture, new(Target(destination, null), outsideSession, folder, newNote), TimeZone),
+            NoteDraft: noteDraft ?? markdown, NoteOutsideSession: outsideSession, NoteFolder: folder)
+        {
+            Submission = new(destination)
+        };
     }
 
     public CaptureJob PrepareSubheading(Capture capture, Destination? destination = null) => PrepareLocked(() =>
@@ -189,6 +193,7 @@ public sealed class CapturePipeline : IDisposable
         ThrowIfDisposed();
         Journal.Store(job);
         var saved = Service.Save(job.Prepared, job.Png);
+        if (job.Submission is { } submission) { submission.WrittenDraftId ??= Drafts.CurrentDraftId; }
         Monitor.RefreshExternalRoots();
         try
         {
@@ -207,7 +212,8 @@ public sealed class CapturePipeline : IDisposable
 
         var pinFailed = false;
         var isNote = job.Prepared.Capture.Content.Kind == CaptureContentKind.Note;
-        if (isNote)
+        // A delayed cleanup must leave a newer draft and its pin intent alone.
+        if (isNote && (job.Submission?.WrittenDraftId is not { } writtenId || writtenId == Drafts.CurrentDraftId))
         {
             Drafts.CompleteSave(job.NoteDraft ?? job.Prepared.Capture.Content.Value, pinOnSave, intent =>
             {

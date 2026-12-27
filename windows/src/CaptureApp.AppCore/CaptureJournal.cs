@@ -3,7 +3,17 @@ using CaptureApp.Core;
 
 namespace CaptureApp.AppCore;
 
-public sealed record CaptureJob(PreparedCapture Prepared, byte[]? Png = null, string? Ocr = null, string? NoteDraft = null, bool NoteOutsideSession = false, NoteFolder? NoteFolder = null);
+public sealed record CaptureJob(PreparedCapture Prepared, byte[]? Png = null, string? Ocr = null, string? NoteDraft = null, bool NoteOutsideSession = false, NoteFolder? NoteFolder = null)
+{
+    internal NoteSubmission? Submission { get; init; }
+}
+
+// Once the append succeeds, retries must verify the same capture even if cleanup failed.
+internal sealed class NoteSubmission(Destination? destination)
+{
+    internal Destination? Destination { get; } = destination;
+    internal Guid? WrittenDraftId { get; set; }
+}
 
 /// Durable append intent. Records are written before a capture reaches the vault.
 public sealed class CaptureJournal

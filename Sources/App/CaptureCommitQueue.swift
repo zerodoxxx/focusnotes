@@ -24,6 +24,20 @@ protocol CaptureQueueHost: AnyObject {
     func noteSaved(_ saved: SavedCapture, pinFailed: Bool)
 }
 
+/// Once the append succeeds, retries must verify the same capture even if cleanup failed.
+@MainActor
+final class NoteSubmission {
+    let destination: Destination?
+    private(set) var writtenDraftID: UUID?
+
+    init(destination: Destination?) { self.destination = destination }
+    func markWritten(for draftID: UUID) -> UUID {
+        if let writtenDraftID { return writtenDraftID }
+        writtenDraftID = draftID
+        return draftID
+    }
+}
+
 /// Owns the capture job lifecycle: prepare → journal → wait for earlier commits → commit.
 @MainActor
 final class CaptureCommitQueue {
@@ -209,23 +223,29 @@ final class CaptureCommitQueue {
         guard !CaptureFormat.isBlank(text) else { return nil }
         await commitEarlierCaptures(waitingForThem: true)
         let pipeline = pipeline
+        let draftID = pipeline.drafts.currentDraftID
         var retry: Task<CaptureJob, Error>?
         var superseded: [UUID: UUID] = [:]
         for (key, candidate) in Array(preparedJobs) {
             guard let job = try? await candidate.value else { continue }
-            if job.noteDraft.map(CaptureFormat.noteBody) == text || (job.noteDraft == nil && job.prepared.capture.content == .note(text)) {
-                if job.noteOutsideSession != outsideSession || job.noteFolder != folder || (destination != nil && job.prepared.destination != destination) {
-                    superseded[key] = job.prepared.capture.id
-                    continue
-                }
-                if destination == nil || job.prepared.destination == destination {
-                    if newNote && job.prepared.createsNote != true {
-                        superseded[key] = job.prepared.capture.id
-                        continue
-                    }
-                    retry = candidate; break
-                }
+            guard job.noteDraft.map(CaptureFormat.noteBody) == text ||
+                    (job.noteDraft == nil && job.prepared.capture.content == .note(text)) else { continue }
+            if let writtenID = job.submission?.writtenDraftID {
+                // An older write still needs its own journal cleanup during the quit drain.
+                guard writtenID == draftID else { continue }
+                var updated = job
+                updated.noteFolder = folder
+                retry = Task { [updated] in updated }
+                break
             }
+            let sameRoute = job.submission?.destination == destination && job.noteOutsideSession == outsideSession &&
+                job.noteFolder == folder && (!newNote || job.prepared.createsNote == true)
+            guard sameRoute else {
+                superseded[key] = job.prepared.capture.id
+                continue
+            }
+            retry = candidate
+            break
         }
         // A changed route or Save as New Note replaces the earlier job for this draft; replay must not also append it.
         // Remove from the journal first; on failure the draft is kept and the old job stays retryable.
@@ -234,10 +254,12 @@ final class CaptureCommitQueue {
             preparedJobs.removeValue(forKey: key)
         }
         let capture = Capture(id: UUID(), createdAt: Date(), content: .note(text), source: CaptureSource())
+        let submission = NoteSubmission(destination: destination)
         let preparation = retry ?? Task.detached(priority: .userInitiated) {
             let prepared = try await pipeline.resolve(capture, intent: CaptureIntent(destination.map { .resolved($0) } ?? .automatic,
                                                                                      outsideSession: outsideSession, folder: folder, newNote: newNote))
-            return CaptureJob(prepared: prepared, png: nil, ocr: nil, noteDraft: rawText, noteOutsideSession: outsideSession, noteFolder: folder)
+            return CaptureJob(prepared: prepared, png: nil, ocr: nil, noteDraft: rawText, noteOutsideSession: outsideSession,
+                              noteFolder: folder, submission: submission)
         }
         let preparedNote = try await preparation.value.prepared
         let noteID = preparedNote.capture.id
@@ -252,6 +274,7 @@ final class CaptureCommitQueue {
         defer { releaseCommitTail(generation) }
         let saved = try await task.value
         preparedJobs.removeValue(forKey: noteID)
+        pipeline.drafts.finishDraft(draftID)
         return saved
     }
 

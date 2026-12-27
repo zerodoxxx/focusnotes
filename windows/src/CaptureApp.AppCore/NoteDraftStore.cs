@@ -35,6 +35,15 @@ public sealed class NoteDraftStore : IDisposable
     private long generation;
     private bool disposed;
 
+    // A folder shortcut can reopen the same draft. Discarding or finishing it starts a new lifetime.
+    private Guid draftId = Guid.NewGuid();
+    internal Guid CurrentDraftId { get { lock (gate) { return draftId; } } }
+
+    internal void FinishDraft(Guid id)
+    {
+        lock (gate) { if (draftId == id) { draftId = Guid.NewGuid(); } }
+    }
+
     public string Url { get; }
     public string LegacyUrl { get; }
 
@@ -73,6 +82,7 @@ public sealed class NoteDraftStore : IDisposable
         lock (gate)
         {
             ThrowIfDisposed();
+            if (string.IsNullOrWhiteSpace(text)) { draftId = Guid.NewGuid(); }
             var previous = pendingWrite;
             pendingWrite = new(text, pinOnSave ?? previous?.PinOnSave, onFailure, folder);
             generation++;
@@ -198,6 +208,7 @@ public sealed class NoteDraftStore : IDisposable
         lock (gate)
         {
             ThrowIfDisposed();
+            if (string.IsNullOrWhiteSpace(text)) { draftId = Guid.NewGuid(); }
             var pending = ReplacePendingWrite(text, pinOnSave, folder, keepFailureHandler);
             var writeGeneration = generation;
             WriteSnapshot(pending);
