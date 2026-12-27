@@ -1,6 +1,6 @@
 # focusnotes reference
 
-Last Updated: 2026-12-28 (previous commit: `b9d057a`)
+Last Updated: 2026-12-28 (previous commit: `0837388`)
 
 Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
 
@@ -207,6 +207,8 @@ from oldest to newest. Switching views keeps your place in the same Markdown fil
 match stays highlighted even when you scroll on to other entries.
 
 The review stays open while you work in another app. A normal capture temporarily hides it.
+On macOS it returns behind any open thought editor. On Windows a missing or changed source
+warning waits while you choose where to save a pending capture.
 After a new capture saves to this file, choose **New captures available** on Windows or **Refresh**
 beside that notice on macOS. **Session changed** indicates another edit. You can also refresh
 with the keyboard at any time. If the file is unavailable, the last readable review stays visible.

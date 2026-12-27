@@ -1,6 +1,6 @@
 # CaptureKit manual checks
 
-Last Updated: 2026-12-28 (previous commit: `b9d057a`)
+Last Updated: 2026-12-28 (previous commit: `0837388`)
 
 The macOS app wires CaptureKit into its Carbon hotkey handlers. Run these checks
 from a signed development build. The handlers capture
@@ -595,6 +595,13 @@ language not covered, any exception to the focus, OCR and resource gates, and th
    original and confirm its draft is intact.
 8. Scroll through a screenshot-heavy session on Windows. Confirm that offscreen previews reload
    when revisited, memory use settles, and a missing image still leaves its thought readable.
+9. On macOS, open a thought in a long review and type a draft. Switch to another app and capture
+   a selection. Confirm the review returns behind the thought editor, the draft is intact and the
+   other app keeps keyboard focus.
+10. On Windows, move a linked PDF while review is open. Capture a selection in another app, then
+    click the missing PDF while the capture toast is visible. Use the capture shortcut again to
+    choose a different destination. Confirm the capture lands there and the warning waits until
+    the capture is released.
 
 ## Personal thoughts on captures
 
