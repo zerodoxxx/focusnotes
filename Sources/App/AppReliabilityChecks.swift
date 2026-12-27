@@ -10,6 +10,7 @@ private let sessionTemporaryPrefix = ".session-"
 @MainActor
 func checkAppReliability() async throws {
     try await checkSearchQuery()
+    try await checkSessionReviewFlow()
     try checkUnavailableShortcutMenu()
     try checkFolderShortcuts()
     try await checkFolderShortcutActions()

@@ -1,0 +1,131 @@
+import AppKit
+import Core
+@_spi(Checks) import OverlayKit
+
+@MainActor
+func checkSessionReviewFlow() async throws {
+    let previousFocus = OverlayPanel.simulatesFocus
+    OverlayPanel.simulatesFocus = true
+    defer { OverlayPanel.simulatesFocus = previousFocus }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("review-flow-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"),
+                                                  stateDirectory: root.appendingPathComponent("State"), calendar: .current)
+    let controller = AppController(pipeline: pipeline)
+    let service = pipeline.selfCheck.service
+    let inbox = try await service.saveText("Unrelated", source: CaptureSource(), noteTitle: nil)
+    let session = try await pipeline.startSession(name: "Systems/Scheduling")
+    let article = "https://example.org/study#:~:text=Target"
+    let source = CaptureSource(appName: "Reader", windowTitle: "Course", url: article)
+    _ = try await service.saveText("Nearby", source: source, noteTitle: nil)
+    let saved = try await service.saveText("Target", source: source, noteTitle: nil)
+    try await pipeline.endSession()
+    let current = try await pipeline.startSession(name: "Other/Scheduling")
+    try await pipeline.setThought("Original", forCapture: saved.captureID, inNoteAt: saved.destination.url)
+    try await pipeline.index.reindex(note: inbox.destination.url)
+    guard let hit = try await pipeline.index.capture(id: saved.captureID),
+          let ordinary = try await pipeline.index.capture(id: inbox.captureID) else {
+        throw SelfTestFailure("Missing review search fixtures")
+    }
+
+    func keyPanel() -> OverlayPanel? {
+        NSApp.windows.compactMap { $0 as? OverlayPanel }.first { $0.isKeyWindow && $0.isVisible }
+    }
+    func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+    let search = SearchPanelController()
+    defer { search.dismiss(); controller.hideToastForChecks(); controller.thoughtEditorForChecks.dismiss() }
+    try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+        search.present(progressiveQuery: { _, publish in
+            do {
+                let rows = [ordinary, hit].map { controller.searchRow($0) }
+                guard publish([SearchSection(title: "Recent", rows: rows)]), let panel = keyPanel() else {
+                    throw SelfTestFailure("Review search fixture was not displayed")
+                }
+                let shortcut = try keyDownEvent(15, modifiers: .command)
+                _ = panel.performKeyEquivalent(with: shortcut)
+                guard search.isVisible else { throw SelfTestFailure("Review hijacked an ordinary search hit") }
+                panel.sendEvent(try keyDownEvent(125))
+                guard let root = panel.contentView,
+                      let hint = descendants(root).compactMap({ $0 as? NSTextField }).first(where: { $0.stringValue == "Review" }),
+                      !hint.isHiddenOrHasHiddenAncestor, root.bounds.contains(hint.convert(hint.bounds, to: root)) else {
+                    throw SelfTestFailure("Review shortcut is missing or clipped in search")
+                }
+                guard publish([SearchSection(title: "Results", rows: rows.reversed())]),
+                      panel.performKeyEquivalent(with: shortcut), !search.isVisible else {
+                    throw SelfTestFailure("Command-R did not review a session result after reordering")
+                }
+                done.resume()
+            } catch { done.resume(throwing: error) }
+        }, actions: SearchActions(primary: { _ in }, open: { _ in }, reveal: { _ in }))
+    }
+    await controller.queuedActionForChecks?.value
+    guard let panel = keyPanel(), let rootView = panel.contentView else { throw SelfTestFailure("Review did not open") }
+    defer { panel.dismiss() }
+    let views = descendants(rootView)
+    guard views.contains(where: { ($0 as? NSTextField)?.stringValue == "Nearby" }),
+          let selected = views.first(where: { $0.identifier?.rawValue == saved.captureID.uuidString }),
+          selected.isAccessibilitySelected(),
+          descendants(selected).contains(where: { ($0 as? NSButton)?.toolTip == article }),
+          let edit = views.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Edit thought" }) else {
+        throw SelfTestFailure("Review failed to select the exact search capture alongside its neighbors")
+    }
+    guard edit.sendAction(edit.action, to: edit.target) else { throw SelfTestFailure("Review thought action failed") }
+    await controller.queuedActionForChecks?.value
+    let editor = controller.thoughtEditorForChecks
+    guard editor.captureID == saved.captureID, editor.currentText == "Original", panel.isVisible else {
+        throw SelfTestFailure("Review opened the wrong thought or lost the session")
+    }
+    // The cache can point to a different Markdown file containing a copy of the marker.
+    let original = try Data(contentsOf: saved.destination.url)
+    let copy = pipeline.vault.root.appendingPathComponent("Copy.md")
+    try original.write(to: copy)
+    try Data("# Scheduling\n".utf8).write(to: saved.destination.url)
+    try await pipeline.index.reindex(note: saved.destination.url)
+    try await pipeline.index.reindex(note: copy)
+    try original.write(to: saved.destination.url)
+    guard let text = keyPanel()?.firstResponder as? NSTextView else { throw SelfTestFailure("Missing thought editor") }
+    text.string = "Updated"
+    await controller.saveThought(saved.captureID, text: "Updated", editorInstance: editor.instanceID).value
+    await controller.queuedActionForChecks?.value
+    guard try Data(contentsOf: copy) == original else { throw SelfTestFailure("Review edited another note with the same capture ID") }
+    guard descendants(rootView).contains(where: { ($0 as? NSTextField)?.stringValue == "Updated" }),
+          await pipeline.currentSession() == current,
+          try await pipeline.savedThought(forCapture: saved.captureID, inNoteAt: saved.destination.url) == "Updated" else {
+        throw SelfTestFailure("Saving a thought did not refresh the reviewed session or disturbed the active session")
+    }
+    editor.dismiss()
+    panel.dismiss()
+
+    controller.chooseSessionToReview()
+    await controller.queuedActionForChecks?.value
+    guard let picker = controller.inputForChecks, picker.selectedValueForChecks == current.notePath else {
+        throw SelfTestFailure("Review picker did not select the active session")
+    }
+    _ = picker.handleKeyForChecks(try keyDownEvent(36))
+    await controller.queuedActionForChecks?.value
+    guard let empty = keyPanel(), let view = empty.contentView,
+          descendants(view).contains(where: { ($0 as? NSTextField)?.stringValue == "No captures in this session yet." }),
+          await pipeline.currentSession() == current, current.notePath != session.notePath else {
+        throw SelfTestFailure("Reviewing the active session did not open its exact path")
+    }
+    empty.dismiss()
+
+    controller.chooseSessionToReview()
+    await controller.queuedActionForChecks?.value
+    guard let otherPicker = controller.inputForChecks, let pickerRoot = keyPanel()?.contentView,
+          let filter = descendants(pickerRoot).compactMap({ $0 as? NSTextField }).first(where: \.isEditable) else {
+        throw SelfTestFailure("Missing session picker")
+    }
+    filter.stringValue = "Systems/"
+    otherPicker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: filter))
+    _ = otherPicker.handleKeyForChecks(try keyDownEvent(125))
+    guard otherPicker.selectedValueForChecks == session.notePath else { throw SelfTestFailure("Missing ended session") }
+    _ = otherPicker.handleKeyForChecks(try keyDownEvent(36))
+    await controller.queuedActionForChecks?.value
+    guard let ended = keyPanel(), let content = ended.contentView,
+          descendants(content).contains(where: { ($0 as? NSTextField)?.stringValue == "Updated" }),
+          await pipeline.currentSession() == current else {
+        throw SelfTestFailure("Choosing an ended session opened a different file or resumed it")
+    }
+    ended.dismiss()
+}

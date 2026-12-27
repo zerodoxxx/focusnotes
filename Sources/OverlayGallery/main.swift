@@ -108,6 +108,7 @@ func generateGallery() async throws {
         func save(_ view: NSView, _ name: String) throws {
             try writePNG(view, appearance: appearance, to: directory.appendingPathComponent("\(name)-\(suffix).png"))
         }
+        try await saveSessionReviewPreviews(save)
         for (style, title, subtitle, stem) in [
             (Toast.Style.success, "Capture saved", "Added to System Design", "success"),
             (.warning, "Choose a destination", "Your capture is waiting for a note", "warning"),

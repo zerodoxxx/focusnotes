@@ -294,6 +294,10 @@ public actor SessionStore {
         session = nil
     }
 
+    package func reviewCandidates() throws -> [SessionCandidate] {
+        try candidates(from: existingSessions())
+    }
+
     private func existingSessions() throws -> [ExistingSession] {
         try vault.listNotes(.sessions, externalRegistrySnapshot: vault.externalRegistrySnapshot()).map { note in
             ExistingSession(note: note, notePath: try vault.noteID(for: note.url))

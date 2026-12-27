@@ -123,6 +123,14 @@ public enum OverlayPreview {
     }
     @_spi(Checks)
     public static let positionDefaultsKey = OverlayPanel.positionKey
+    package static func sessionReview(title: String, folder: String, groups: [[SessionReviewRow]], timeline: [SessionReviewRow],
+                                      focus: UUID? = nil, byTime: Bool = false) async -> NSView {
+        let view = SessionReviewView(title: title, folder: folder, byTime: byTime)
+        view.usesGalleryBackground = true
+        view.update(groups: groups, timeline: timeline, focus: focus)
+        await view.waitForImages()
+        return view
+    }
     public static func search(sections: [SearchSection], query: String = "", selection: Int? = 0, loading: Bool = false) async -> NSView {
         let view = SearchPanelView(query: query)
         view.usesGalleryBackground = true

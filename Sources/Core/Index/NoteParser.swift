@@ -292,7 +292,7 @@ public enum NoteParser {
         return components.path.lowercased().hasSuffix(".pdf")
     }
 
-    private static func isImageSourceLine(_ line: String) -> Bool {
+    static func isSourceLine(_ line: String) -> Bool {
         guard let source = sourceLink(in: [line][...]),
               !source.url.contains("<"), !source.url.contains(">"), !source.url.contains("\\") else { return false }
         let isPDF = isPDFFileURL(source.url)
@@ -309,7 +309,7 @@ public enum NoteParser {
         if body.hasPrefix(sourcePrefix), let separator = body.range(of: "\n\n") {
             let sourceLine = String(body[..<separator.lowerBound])
             let candidate = body[separator.upperBound...]
-            if !sourceLine.contains("\n"), !candidate.contains("\n"), isImageSourceLine(sourceLine) {
+            if !sourceLine.contains("\n"), !candidate.contains("\n"), isSourceLine(sourceLine) {
                 imageBody = String(candidate)
             }
         }

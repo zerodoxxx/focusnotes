@@ -16,7 +16,7 @@ final class ThoughtComposer {
     private let logger = Logger(subsystem: AppInfo.bundleIdentifier, category: "thoughts")
     private(set) var drafts: [UUID: String] = [:]
     private var savedThoughts: [UUID: String] = [:]
-    private var destinations: [UUID: Destination] = [:]
+    private var destinations: [UUID: (resolve: Destination, write: Write)] = [:]
     private var pendingSaves: [UUID: [UUID: String]] = [:]
 
     init(write: @escaping Write) { self.write = write }
@@ -28,9 +28,10 @@ final class ThoughtComposer {
     }
 
     /// Binds the capture to its note and returns the editor text: draft, else saved thought, else empty.
-    func begin(_ captureID: UUID, savedThought: String?, savedStateLoaded: Bool = false, destination: @escaping Destination) -> String {
+    func begin(_ captureID: UUID, savedThought: String?, savedStateLoaded: Bool = false,
+               write: Write? = nil, destination: @escaping Destination) -> String {
         if savedStateLoaded || savedThought != nil { savedThoughts[captureID] = savedThought }
-        destinations[captureID] = destination
+        destinations[captureID] = (destination, write ?? self.write)
         return drafts[captureID] ?? savedThoughts[captureID] ?? ""
     }
 
@@ -53,7 +54,7 @@ final class ThoughtComposer {
         }
         do {
             guard let destination = destinations[captureID] else { throw ThoughtWriteError.captureNotFound }
-            try await write(text, captureID, try await destination())
+            try await destination.write(text, captureID, try await destination.resolve())
             if drafts[captureID] == text,
                !(pendingSaves[captureID]?.contains { $0.key != saveID && $0.value != text } ?? false) {
                 drafts[captureID] = nil
