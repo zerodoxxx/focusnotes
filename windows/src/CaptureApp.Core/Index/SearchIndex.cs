@@ -52,13 +52,13 @@ public sealed class SearchIndex : IDisposable
     public SyncStats Sync()
     {
         var refs = vault.ListNoteFiles();
-        using var rows = database.Prepare("SELECT path, mtime, size FROM notes");
+        using var rows = database.Prepare("SELECT path, mtime, size, source_version FROM notes");
         var previous = new Dictionary<string, Fingerprint>(StringComparer.Ordinal);
         while (rows.Step())
         {
             if (rows.Text(0) is { } path)
             {
-                previous[path] = new(rows.Double(1), rows.Int(2));
+                previous[path] = new(rows.Double(1), rows.Int(2), rows.Text(3));
             }
         }
 
@@ -94,7 +94,7 @@ public sealed class SearchIndex : IDisposable
                 }
             }
 
-            if (old is not null && old == FingerprintOf(currentMetadata!))
+            if (old is not null && old == NoteFingerprintOf(currentMetadata!))
             {
                 previous.Remove(note.Id);
                 unchanged++;
@@ -119,7 +119,7 @@ public sealed class SearchIndex : IDisposable
                 continue;
             }
 
-            Index(contents, note.Id, note.Kind, Path.GetFileNameWithoutExtension(note.Url), FingerprintOf(snapshot));
+            Index(contents, note.Id, note.Kind, Path.GetFileNameWithoutExtension(note.Url), NoteFingerprintOf(snapshot));
             previous.Remove(note.Id);
             if (old is null)
             {
@@ -174,7 +174,7 @@ public sealed class SearchIndex : IDisposable
             throw new SearchIndexException("The note could not be read.");
         }
 
-        Index(contents, path, kind, Path.GetFileNameWithoutExtension(location.Url), FingerprintOf(snapshot));
+        Index(contents, path, kind, Path.GetFileNameWithoutExtension(location.Url), NoteFingerprintOf(snapshot));
     }
 
     public bool SetImageText(string assetPath, string text, string expectedFingerprint)
@@ -432,10 +432,11 @@ public sealed class SearchIndex : IDisposable
         database.Transaction(() =>
         {
             database.Execute("""
-                INSERT INTO notes(path, title, title_key, kind, mtime, size) VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO notes(path, title, title_key, kind, mtime, size, source_version) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET title=excluded.title, title_key=excluded.title_key,
-                    kind=excluded.kind, mtime=excluded.mtime, size=excluded.size
-                """, SQLiteValue.Text(path), SQLiteValue.Text(parsed.Title), SQLiteValue.Text(NoteTitle.MatchKey(parsed.Title)), SQLiteValue.Text(KindName(kind)), SQLiteValue.Double(fingerprint.Mtime), SQLiteValue.Int(fingerprint.Size));
+                    kind=excluded.kind, mtime=excluded.mtime, size=excluded.size, source_version=excluded.source_version
+                """, SQLiteValue.Text(path), SQLiteValue.Text(parsed.Title), SQLiteValue.Text(NoteTitle.MatchKey(parsed.Title)),
+                SQLiteValue.Text(KindName(kind)), SQLiteValue.Double(fingerprint.Mtime), SQLiteValue.Int(fingerprint.Size), SQLiteValue.Text(fingerprint.SourceVersion));
             using var row = database.Prepare("SELECT id FROM notes WHERE path = ?");
             row.Bind([SQLiteValue.Text(path)]);
             if (!row.Step())
@@ -607,7 +608,13 @@ public sealed class SearchIndex : IDisposable
         return count;
     }
 
-    private static Fingerprint FingerprintOf(VaultFileSnapshot snapshot) => new(snapshot.ModifiedSeconds + snapshot.ModifiedNanoseconds / 1_000_000_000.0, snapshot.Size);
+    private static Fingerprint FingerprintOf(VaultFileSnapshot snapshot, string? sourceVersion = null) =>
+        new(snapshot.ModifiedSeconds + snapshot.ModifiedNanoseconds / 1_000_000_000.0, snapshot.Size, sourceVersion);
+
+    // Editors and sync tools can preserve mtime across a replacement or an in-place edit.
+    private static Fingerprint NoteFingerprintOf(VaultFileSnapshot snapshot) => FingerprintOf(snapshot,
+        string.Create(CultureInfo.InvariantCulture, $"{snapshot.Device}:{snapshot.Inode}:{snapshot.ChangedSeconds}:{snapshot.ChangedNanoseconds}"));
+
     private static double ToUnixSeconds(DateTimeOffset date) => (date - DateTimeOffset.UnixEpoch).TotalSeconds;
     private static DateTimeOffset FromUnixSeconds(double seconds) => DateTimeOffset.UnixEpoch.AddTicks(checked((long)Math.Round(seconds * TimeSpan.TicksPerSecond)));
 
@@ -651,12 +658,30 @@ public sealed class SearchIndex : IDisposable
                 {
                     _ = fts.Step();
                 }
-
-                return candidate;
             }
             catch
             {
                 candidate?.Dispose();
+                candidate = null;
+            }
+
+            if (candidate is not null)
+            {
+                // A failed additive upgrade must not discard a valid cache and its OCR.
+                try
+                {
+                    using var column = candidate.Prepare("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'source_version'");
+                    if (!column.Step())
+                    {
+                        candidate.Exec("ALTER TABLE notes ADD COLUMN source_version TEXT");
+                    }
+                    return candidate;
+                }
+                catch
+                {
+                    candidate.Dispose();
+                    throw;
+                }
             }
         }
 
@@ -694,7 +719,8 @@ public sealed class SearchIndex : IDisposable
         BEGIN IMMEDIATE;
         CREATE TABLE notes (
             id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, title_key TEXT NOT NULL,
-            kind TEXT NOT NULL CHECK(kind IN ('inbox', 'session', 'note')), mtime REAL NOT NULL, size INTEGER NOT NULL
+            kind TEXT NOT NULL CHECK(kind IN ('inbox', 'session', 'note')), mtime REAL NOT NULL, size INTEGER NOT NULL,
+            source_version TEXT
         );
         CREATE INDEX notes_title_key ON notes(title_key);
         CREATE TABLE blocks (
@@ -713,7 +739,7 @@ public sealed class SearchIndex : IDisposable
 
     public void Dispose() => database.Dispose();
 
-    private sealed record Fingerprint(double Mtime, long Size);
+    private sealed record Fingerprint(double Mtime, long Size, string? SourceVersion = null);
 }
 
 public sealed class SearchIndexException(string message, Exception? innerException = null) : Exception(message, innerException);

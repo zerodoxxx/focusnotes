@@ -197,6 +197,20 @@ func checkSearchIndex() async throws {
         let persisted = try await reopened.search("persistedocr")
         try require(stats.unchanged == 6 && persisted.count == 1, "a valid cache should reopen with OCR intact")
     }
+    // Recreate an older cache with identical Markdown metadata and already completed OCR.
+    var legacy: OpaquePointer?
+    try require(sqlite3_open(databaseURL.path, &legacy) == SQLITE_OK, "open pre-source-version cache")
+    let drop = sqlite3_exec(legacy, "ALTER TABLE notes DROP COLUMN source_version", nil, nil, nil)
+    sqlite3_close(legacy)
+    try require(drop == SQLITE_OK, "prepare legacy notes schema")
+    do {
+        let upgraded = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: calendar)
+        let first = try await upgraded.sync()
+        let persisted = try await upgraded.search("persistedocr")
+        let second = try await upgraded.sync()
+        try require(first.updated == 6 && persisted.count == 1 && second.unchanged == 6,
+                    "legacy notes should refresh once without losing OCR")
+    }
     try removeIndexDatabase(databaseURL)
     do {
         let rebuilt = try SearchIndex(vault: vault, databaseURL: databaseURL, calendar: calendar)
