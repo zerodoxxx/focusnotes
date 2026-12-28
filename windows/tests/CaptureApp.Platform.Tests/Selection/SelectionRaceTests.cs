@@ -80,23 +80,26 @@ public sealed class SelectionRaceTests
         });
     }
 
-    [Fact]
-    public async Task C_ModifiersHeldPastDeadlinePreventInjection()
+    // Releasing a Windows key can change the foreground owner. Probe desktop access again for each key.
+    [Theory]
+    [InlineData(0x10)]
+    [InlineData(0x11)]
+    [InlineData(0x12)]
+    [InlineData(0x5b)]
+    [InlineData(0x5c)]
+    public async Task C_ModifiersHeldPastDeadlinePreventInjection(int key)
     {
         await using var desktop = await DesktopProbe.RequireAsync();
         await using var target = await HelperTarget.StartAsync();
-        await Assert.AllAsync(new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c }, async key =>
-        {
-            await target.FocusAsync();
-            await target.CommandAsync("modifiers", key.ToString());
-            var services = new InstrumentedServices();
-            SelectionResult result;
-            try { result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken); }
-            finally { await target.CommandAsync("release-modifiers"); }
-            Assert.True(result.Failure == SelectionFailure.ModifiersHeld, $"{result.Failure} at {result.Detail}");
-            Assert.Equal("Release the shortcut keys and try again", result.Message);
-            Assert.Equal(0, services.Injections);
-        });
+        await target.FocusAsync();
+        await target.CommandAsync("modifiers", key.ToString());
+        var services = new InstrumentedServices();
+        SelectionResult result;
+        try { result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken); }
+        finally { await target.CommandAsync("release-modifiers"); }
+        Assert.True(result.Failure == SelectionFailure.ModifiersHeld, $"{result.Failure} at {result.Detail}");
+        Assert.Equal("Release the shortcut keys and try again", result.Message);
+        Assert.Equal(0, services.Injections);
     }
 
     [Fact]

@@ -35,7 +35,8 @@ public sealed class SearchPanelTests(WpfApplication wpf)
                 }),
                 new SearchRow("note", "Note", Kind: SearchRowKind.Note) { Review = () => { } },
                 new SearchRow("text", "Text", Kind: SearchRowKind.Text) { Review = () => { } },
-                new("other", "Elsewhere", Kind: SearchRowKind.Text)
+                new("other", "Elsewhere", Kind: SearchRowKind.Text),
+                new("plain-note", "Plain note", Kind: SearchRowKind.Note)
             };
             view.Update([new("Recent", rows)], 0);
             view.Measure(view.SurfaceSize);
@@ -47,21 +48,21 @@ public sealed class SearchPanelTests(WpfApplication wpf)
             Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
             Assert.Same(thumbnail, Assert.Single(Descendants(buttons[0]).OfType<Image>()).Source);
 
-            view.Select(1);
-            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
-            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
-            Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
-            view.Select(2);
-            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Ctrl+R");
-            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
-            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
-            Assert.Equal(expandedHeight, view.SurfaceSize.Height);
-            view.Select(3);
-            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
-            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
-            view.Select(null);
-            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
-            Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
+            void AssertFooter(int? index, bool thought, bool review)
+            {
+                view.Select(index);
+                var labels = Descendants(view).OfType<TextBlock>().Select(label => label.Text).ToArray();
+                Assert.Equal(thought, labels.Contains("Thought"));
+                Assert.Equal(review, labels.Contains("Review"));
+                Assert.Equal(review, labels.Contains("Ctrl+R"));
+                Assert.Equal(thought || review ? expandedHeight : expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
+            }
+
+            AssertFooter(1, thought: false, review: true);
+            AssertFooter(2, thought: true, review: true);
+            AssertFooter(4, thought: false, review: false);
+            AssertFooter(3, thought: true, review: false);
+            AssertFooter(null, thought: false, review: false);
             Assert.Equal(buttons, Descendants(view).OfType<Button>().ToArray());
             Assert.Same(thumbnail, Assert.Single(Descendants(buttons[0]).OfType<Image>()).Source);
             Assert.Equal(1, loads);
