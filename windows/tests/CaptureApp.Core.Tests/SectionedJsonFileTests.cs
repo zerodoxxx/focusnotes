@@ -44,6 +44,11 @@ public sealed class SectionedJsonFileTests : IDisposable
         Assert.True(SectionedJsonFile.Exists(SettingsPath));
         Assert.Equal("dark", (string?)SectionedJsonFile.ReadSection(SettingsPath, "theme"));
         Assert.Equal("Ctrl+Alt+Shift+G", (string?)SectionedJsonFile.ReadSection(SettingsPath, "shortcuts")!["CaptureArea"]);
+
+        SectionedJsonFile.Update(SettingsPath, "theme", _ => null);
+        SectionedJsonFile.Update(SettingsPath, "shortcuts", _ => null);
+        Assert.True(SectionedJsonFile.Exists(SettingsPath));
+        Assert.Empty(Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(SettingsPath))));
     }
 
     [Fact]

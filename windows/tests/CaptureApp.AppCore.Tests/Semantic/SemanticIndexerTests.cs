@@ -247,8 +247,8 @@ public sealed class SemanticIndexerTests : IDisposable
         var indexer = Create();
         await indexer.FlushAsync();
         Assert.Empty(embedder.Images);
-        using (var store = Inspect())
-            Assert.Equal(new[] { "a.md#t" }, store.Keys());
+        using var store = Inspect();
+        Assert.Equal(new[] { "a.md#t" }, store.Keys());
 
         var embedded = 0;
         embedder.Gate = () =>
@@ -258,17 +258,21 @@ public sealed class SemanticIndexerTests : IDisposable
         };
         gate = true;
         indexer.ImageEmbeddingAllowedChanged(this, true);
+        Assert.Equal([Debounce], time.PendingDelays);
+        time.Advance(Debounce);
+        await Wait.Until(() => store.Keys().Contains("a.md#i1"), "the first image after the gate opened");
         await indexer.FlushAsync();
         Assert.Single(embedder.Images);
+
         indexer.ImageEmbeddingAllowedChanged(this, false);
         embedder.Gate = null;
         gate = true;
         indexer.ImageEmbeddingAllowedChanged(this, true);
         time.Advance(Debounce);
-        await Wait.Until(() => embedder.Images.Count == 2, "image embeddings after the gate reopened");
-        await indexer.FlushAsync();
-        using var after = Inspect();
-        Assert.Equal(new[] { "a.md#i1", "a.md#i1#ocr", "a.md#i2", "a.md#t" }, after.Keys());
+        await Wait.Until(() => store.Keys().Contains("a.md#i2"), "the second image after the gate reopened");
+        await indexer.StopAsync();
+        Assert.Equal([11, 22], embedder.Images);
+        Assert.Equal(new[] { "a.md#i1", "a.md#i1#ocr", "a.md#i2", "a.md#t" }, store.Keys());
     }
 
     [Fact]
