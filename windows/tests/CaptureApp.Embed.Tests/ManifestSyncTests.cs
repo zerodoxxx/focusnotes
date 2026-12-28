@@ -17,7 +17,7 @@ public sealed partial class ManifestSyncTests
     private static string SwiftSource => File.ReadAllText(Path.Combine(Repo.Root(), "Sources", "EmbedKit", "ModelManifest.swift"));
 
     [Fact]
-    public void ModelEntriesMatchTheMacManifest()
+    public void ModelEntriesMatchTheMacManifestAndBundledLicenses()
     {
         var swift = SwiftSource;
         var repo = Regex.Match(swift, """huggingFaceRepo: "([^"]+)",""").Groups[1].Value;
@@ -38,6 +38,14 @@ public sealed partial class ManifestSyncTests
         var swiftModelId = Regex.Match(File.ReadAllText(Path.Combine(Repo.Root(), "Sources", "EmbedKit", "Embedder.swift")), @"modelID = ""([^""]+)""").Groups[1].Value;
         Assert.Contains(revision, swiftModelId);
         Assert.Equal(Embedder.ModelID, swiftModelId);
+
+        foreach (var license in manifest.Licenses)
+        {
+            var linked = Path.Combine(AppContext.BaseDirectory, "ModelLicenses", license.ResourceName);
+            Assert.True(File.Exists(linked), $"{license.ResourceName} is not copied next to the app");
+            Assert.Equal(license.Sha256, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(linked))).ToLowerInvariant());
+            Assert.Equal(File.ReadAllBytes(Path.Combine(Repo.Root(), "licenses", license.ResourceName)), File.ReadAllBytes(linked));
+        }
     }
 
     private static List<ModelArtifact> SwiftArtifacts(string swift, string hfBase) =>
@@ -69,18 +77,6 @@ public sealed partial class ManifestSyncTests
 
         Assert.Equal(new[] { "onnx/a.onnx", "b.json" }, SwiftArtifacts(resolvable, "base").Select(a => a.Path));
         Assert.ThrowsAny<Exception>(() => SwiftArtifacts(source, "base"));
-    }
-
-    [Fact]
-    public void BundledLicenseFilesHaveTheManifestHashes()
-    {
-        foreach (var license in ModelManifest.Current.Licenses)
-        {
-            var linked = Path.Combine(AppContext.BaseDirectory, "ModelLicenses", license.ResourceName);
-            Assert.True(File.Exists(linked), $"{license.ResourceName} is not copied next to the app");
-            Assert.Equal(license.Sha256, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(linked))).ToLowerInvariant());
-            Assert.Equal(File.ReadAllBytes(Path.Combine(Repo.Root(), "licenses", license.ResourceName)), File.ReadAllBytes(linked));
-        }
     }
 
 }

@@ -70,34 +70,26 @@ public sealed class ParserTests
         Assert.Equal(BlockKind.Text, selection.Kind);
         Assert.Equal($"{literalLink}\n\n{literalLink}", selection.Body);
 
-        foreach (var invalidUrl in new[] { "javascript:alert(1)", "file:///tmp/page", "https://example.test/%GG" })
+        string[] sources =
+        [
+            "[Source](<javascript:alert(1)>)", "[Source](<file:///tmp/page>)", "[Source](<https://example.test/%GG>)",
+            "[Source](<file://remote/tmp/Paper.pdf>)", "[Source](<file:///tmp/Paper.txt>)",
+            "[Source](<file:///tmp/Paper.pdf>) · page 0", "[Source](<file:///tmp/Paper.pdf>) · page 1234567",
+            "[Source](<file:///tmp/Paper%GG.pdf>)", "[Source](<https://example.test/Paper.pdf>) · page 12"
+        ];
+        Assert.All(sources, source =>
         {
-            var malformedText = $"[Source](<{invalidUrl}>)\n\n![](assets/shot.png)";
-            var malformedCapture = new Capture(Id, CheckVault.Now, CaptureContent.Text(malformedText), new());
-            var parsed = Assert.Single(NoteParser.Parse(CaptureFormat.Block(malformedCapture, "", CheckVault.Zone), "Root.md", "Root", CheckVault.Zone).Blocks);
+            var body = $"{source}\n\n![](assets/shot.png)";
+            var capture = new Capture(Id, CheckVault.Now, CaptureContent.Text(body), new());
+            var parsed = Assert.Single(NoteParser.Parse(CaptureFormat.Block(capture, "", CheckVault.Zone), "Root.md", "Root", CheckVault.Zone).Blocks);
             Assert.Equal(BlockKind.Text, parsed.Kind);
-            Assert.Equal(malformedText, parsed.Body);
-        }
-    }
-
-    [Theory]
-    [InlineData("[Source](<file://remote/tmp/Paper.pdf>)")]
-    [InlineData("[Source](<file:///tmp/Paper.txt>)")]
-    [InlineData("[Source](<file:///tmp/Paper.pdf>) · page 0")]
-    [InlineData("[Source](<file:///tmp/Paper.pdf>) · page 1234567")]
-    [InlineData("[Source](<file:///tmp/Paper%GG.pdf>)")]
-    [InlineData("[Source](<https://example.test/Paper.pdf>) · page 12")]
-    public void InvalidPdfSourceLinesRemainText(string sourceLine)
-    {
-        var body = $"{sourceLine}\n\n![](assets/shot.png)";
-        var capture = new Capture(Id, CheckVault.Now, CaptureContent.Text(body), new());
-        var parsed = Assert.Single(NoteParser.Parse(CaptureFormat.Block(capture, "", CheckVault.Zone), "Root.md", "Root", CheckVault.Zone).Blocks);
-        Assert.Equal(BlockKind.Text, parsed.Kind);
-        Assert.Null(parsed.AssetPath);
+            Assert.Equal(body, parsed.Body);
+            Assert.Null(parsed.AssetPath);
+        });
     }
 
     [Fact]
-    public void LooseBlocksTitlesBOMChunkingAndMalformedBoundaries()
+    public void OrdinaryHeadingsAndLooseTextDoNotSplitCaptures()
     {
         var first = new Capture(Id, CheckVault.Now, CaptureContent.Text("first body"), new());
         var second = first with
@@ -115,16 +107,6 @@ public sealed class ParserTests
         Assert.Contains("### ordinary heading", mixed.Blocks[0].Body, StringComparison.Ordinal);
         Assert.Equal("first body\n\nUser text between captures\n### another ordinary heading", mixed.Blocks[2].Body);
         Assert.Equal("second body", mixed.Blocks[3].Body);
-        var longText = new string('é', 5000);
-        var chunked = NoteParser.Parse("# Long\n\n" + longText + "\n\nShort paragraph", "Long.md", "Fallback", CheckVault.Zone);
-        Assert.Equal(new[] { 2000, 2000, 1000, 15 }, chunked.Blocks.Select(b => NoteTitle.Graphemes(b.Body).Count));
-        Assert.Equal(longText, string.Concat(chunked.Blocks.Take(3).Select(b => b.Body)));
-        var fallback = NoteParser.Parse("No leading title\n\nparagraph", "Fallback.md", "Fallback", CheckVault.Zone);
-        Assert.Equal("Fallback", fallback.Title);
-        Assert.Equal("No leading title", fallback.Blocks[0].Body);
-        Assert.Equal("Stem", NoteParser.Parse("\uFEFF# \t \n\nbody", "Stem.md", "Stem", CheckVault.Zone).Title);
-        var malformed = NoteParser.Parse($"# Malformed\n\n### 2026-02-30 10:04\n<!-- capture:{Id:D} -->\n\nBad date\n\n### 2026-10-13 10:04\n<!-- capture:not-a-uuid -->\n\nBad marker", "Malformed.md", "Fallback", CheckVault.Zone);
-        Assert.All(malformed.Blocks, b => Assert.Equal(BlockKind.Loose, b.Kind));
     }
 
     [Fact]

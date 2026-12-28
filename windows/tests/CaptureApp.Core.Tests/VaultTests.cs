@@ -29,7 +29,8 @@ public sealed class VaultTests
             ["Sessions/Archive/Review.md"] = "# Archived Session\n",
             [".support/private.md"] = "# Hidden\n",
             ["~$draft.md"] = "# Temporary\n",
-            ["assets/docs/asset-note.md"] = "# Asset\n"
+            ["assets/docs/asset-note.md"] = "# Asset\n",
+            ["ASSETS/docs/Note.md"] = "# Secret\n"
         };
         foreach (var (path, text) in inputs)
         {
@@ -63,7 +64,7 @@ public sealed class VaultTests
     }
 
     [Fact]
-    public void InboxSymlinksAndHardlinksAreRefused()
+    public void LinksToUnsafeFilesAndDirectoriesAreRefusedAndNotListed()
     {
         using var e = new CheckVault();
         Directory.CreateDirectory(e.Vault.Root);
@@ -90,14 +91,8 @@ public sealed class VaultTests
             Assert.Equal("outside bytes\n", CheckVault.Read(outside));
             File.Delete(e.Vault.InboxUrl);
         }
-    }
 
-    [Fact]
-    public void UnsafeFilesAndDirectoriesAreNotListed()
-    {
-        using var e = new CheckVault();
         e.Vault.Prepare();
-        var outside = Path.Combine(e.Base, "outside.md");
         CheckVault.WriteAbsolute(outside, "# Outside\nprivate body\n");
         var directory = Path.Combine(e.Base, "outside-folder");
         CheckVault.WriteAbsolute(Path.Combine(directory, "Nested.md"), "# Nested\n");
@@ -135,7 +130,7 @@ public sealed class VaultTests
     }
 
     [Fact]
-    public void MissingRootAdoptsExternalCreationWithoutPreparing()
+    public void SnapshotAndIdentityChecksWorkBeforeVaultPreparation()
     {
         using var e = new CheckVault();
         Assert.Empty(e.Vault.ListNotes());
@@ -145,6 +140,33 @@ public sealed class VaultTests
         e.Write("Sessions/External.md", "# External\nbody\n");
         Assert.Equal("# External\nbody\n", NoteFile.Utf8.GetString(e.Vault.FileSnapshot("Sessions/External.md")!.Contents!));
         Assert.Contains(e.Vault.ListNotes(), n => n.Title == "External" && n.Kind == NoteKind.Session);
+
+        foreach (var path in new[]
+        {
+            "folder\\name.md",
+            "folder/name\a.md",
+            "../outside.md",
+            "/absolute.md",
+            "folder//name.md"
+        }
+
+        )
+        {
+            Assert.Throws<VaultFileException>(() => e.Vault.FileSnapshot(path));
+        }
+
+        foreach (var id in new[]
+        {
+            "../outside.md",
+            "Inbox.md?x",
+            "file://server/Inbox.md",
+            "NotMarkdown.txt"
+        }
+
+        )
+        {
+            Assert.Throws<VaultFileException>(() => e.Vault.NoteLocation(id));
+        }
     }
 
     [Fact]
@@ -173,40 +195,5 @@ public sealed class VaultTests
         var missing = new Vault(Path.Combine(e.Base, "NotMounted"), namingRules: new() { WindowsRules = false });
         Assert.Equal(missing.UrlForRelativePath("notes/math/queued.md"), missing.ResolveNoteName("notes/math/queued").Url);
         Assert.False(Directory.Exists(missing.Root));
-    }
-
-    [Fact]
-    public void CaseVariantAssetsAndUnsafeIdentities()
-    {
-        using var e = new CheckVault();
-        e.Write("ASSETS/docs/Note.md", "# Secret\n");
-        e.Vault.Prepare();
-        Assert.DoesNotContain(e.Vault.ListNotes(), n => n.Title == "Secret");
-        foreach (var path in new[]
-        {
-            "folder\\name.md",
-            "folder/name\a.md",
-            "../outside.md",
-            "/absolute.md",
-            "folder//name.md"
-        }
-
-        )
-        {
-            Assert.Throws<VaultFileException>(() => e.Vault.FileSnapshot(path));
-        }
-
-        foreach (var id in new[]
-        {
-            "../outside.md",
-            "Inbox.md?x",
-            "file://server/Inbox.md",
-            "NotMarkdown.txt"
-        }
-
-        )
-        {
-            Assert.Throws<VaultFileException>(() => e.Vault.NoteLocation(id));
-        }
     }
 }

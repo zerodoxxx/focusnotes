@@ -7,7 +7,7 @@ namespace CaptureApp.Core.Tests;
 public sealed class TypedNoteCollisionTests
 {
     [Fact]
-    public void DefaultSaveUsesTheExactPathWithoutMatchingOtherFoldersOrHeaders()
+    public void DefaultSaveUsesTheExactPathAndForceNewSkipsFilesAndDirectories()
     {
         using var e = new CheckVault(windowsRules: true);
         var archived = e.Write("Archive/Foo.md", "# A different header\n\nExisting body\n");
@@ -36,6 +36,16 @@ public sealed class TypedNoteCollisionTests
         e.Service.Save(JsonSerializer.Deserialize<PreparedCapture>(JsonSerializer.Serialize(nested))!);
         Assert.Equal(contents, CheckVault.Read(archived));
         Assert.False(File.Exists(e.Vault.UrlForRelativePath("Archive/Foo 2.md")));
+
+        e.Write("Archive/Foo 2.md", "# Second\n");
+        Directory.CreateDirectory(e.Vault.UrlForRelativePath("Archive/Foo 3.md"));
+        var prepared = Prepare(e, "archive\\foo\n\nIndependent body", newNote: true);
+        Assert.True(prepared.CreatesNote);
+        Assert.Equal(e.Vault.UrlForRelativePath("Archive/foo 4.md"), prepared.Destination.Url);
+        Assert.Equal("foo 4", prepared.Destination.Title);
+        e.Service.Save(prepared);
+        Assert.Contains("Independent body", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
+        Assert.Equal(contents, CheckVault.Read(archived));
     }
 
     [Fact]
@@ -118,22 +128,6 @@ public sealed class TypedNoteCollisionTests
     }
 
     [Fact]
-    public void ForceNewKeepsTheFolderAndSkipsExistingFilesAndDirectories()
-    {
-        using var e = new CheckVault(windowsRules: true);
-        var original = e.Write("Archive/Foo.md", "# Foo\n\nOriginal body\n");
-        e.Write("Archive/Foo 2.md", "# Second\n");
-        Directory.CreateDirectory(e.Vault.UrlForRelativePath("Archive/Foo 3.md"));
-        var prepared = Prepare(e, "archive\\foo\n\nIndependent body", newNote: true);
-        Assert.True(prepared.CreatesNote);
-        Assert.Equal(e.Vault.UrlForRelativePath("Archive/foo 4.md"), prepared.Destination.Url);
-        Assert.Equal("foo 4", prepared.Destination.Title);
-        e.Service.Save(prepared);
-        Assert.Contains("Independent body", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
-        Assert.Equal("# Foo\n\nOriginal body\n", CheckVault.Read(original));
-    }
-
-    [Fact]
     public void HomeRelativeWindowsPathsAppendAndCreateNumberedExternalNotes()
     {
         using var e = new CheckVault(registry: true, windowsRules: true);
@@ -153,18 +147,17 @@ public sealed class TypedNoteCollisionTests
         Assert.Contains("Independent external body", CheckVault.Read(forced.Destination.Url), StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("CON")]
-    [InlineData("folder/NUL.md")]
-    [InlineData("folder\\LPT1")]
-    [InlineData("folder/name.")]
-    public void AppendResolverAndForceNewBothRejectWindowsReservedNames(string name)
+    [Fact]
+    public void AppendResolverAndForceNewBothRejectWindowsReservedNames()
     {
         using var e = new CheckVault(windowsRules: true);
-        Assert.Throws<NotePathNameException>(() => Target(e, name));
-        Assert.Throws<NotePathNameException>(() => Prepare(e, name, newNote: true));
-        Assert.Empty(e.Service.ReservedNoteUrls);
-        Assert.False(Directory.Exists(e.Vault.Root));
+        Assert.All(new[] { "CON", "folder/NUL.md", "folder\\LPT1", "folder/name." }, name =>
+        {
+            Assert.Throws<NotePathNameException>(() => Target(e, name));
+            Assert.Throws<NotePathNameException>(() => Prepare(e, name, newNote: true));
+            Assert.Empty(e.Service.ReservedNoteUrls);
+            Assert.False(Directory.Exists(e.Vault.Root));
+        });
     }
 
     private static PreparedCapture Prepare(CheckVault e, string markdown, bool newNote = false) =>

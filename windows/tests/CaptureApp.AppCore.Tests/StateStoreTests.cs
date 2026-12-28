@@ -1,6 +1,5 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text;
 using System.Text.Json;
 using CaptureApp.AppCore;
 using CaptureApp.AppCore.Tests.Semantic;
@@ -12,33 +11,6 @@ namespace CaptureApp.AppCore.Tests;
 
 public sealed class StateStoreTests
 {
-    [Fact]
-    public void StateDirectoryUsesPerUserApplicationSupportAndBundleId()
-    {
-        var actual = StatePaths.DefaultDirectory();
-        var parent = OperatingSystem.IsWindows()
-            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
-            : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support");
-        Assert.Equal(System.IO.Path.GetFullPath(System.IO.Path.Combine(parent, AppInfo.BundleId)), actual);
-    }
-
-    [Fact]
-    public void DraftMigratesLegacyMarkdownAndQuarantinesInvalidJson()
-    {
-        using var temp = new TempDirectory();
-        var store = new NoteDraftStore(temp.Path);
-        File.WriteAllText(store.LegacyUrl, "legacy draft", new UTF8Encoding(false));
-        Assert.Equal(new NoteDraftSnapshot("legacy draft", false), store.LoadSnapshot());
-        store.Store("legacy draft", true);
-        Assert.False(File.Exists(store.LegacyUrl));
-        Assert.Equal(new NoteDraftSnapshot("legacy draft", true), new NoteDraftStore(temp.Path).LoadSnapshot());
-
-        File.WriteAllText(store.Url, "{ invalid", new UTF8Encoding(false));
-        Assert.Equal(new NoteDraftSnapshot("", false), store.LoadSnapshot());
-        Assert.True(File.Exists(System.IO.Path.Combine(temp.Path, NoteDraftStore.CorruptFileName)));
-        store.Dispose();
-    }
-
     [Fact]
     public async Task DraftWritesCoalesceLatestSnapshotAndRespectMaximumWait()
     {
@@ -125,7 +97,7 @@ public sealed class StateStoreTests
     }
 
     [Fact]
-    public void PinStoreAndQuickNoteStateRoundTripSortedIdentitiesAndIntent()
+    public void PinStoreAndQuickNoteStateRoundTripAndPreservePinsWhenUnreadable()
     {
         using var temp = new TempDirectory();
         var pins = new NotePinStore(temp.Path);
@@ -150,36 +122,20 @@ public sealed class StateStoreTests
         var suggestion = new NoteSuggestion("A", NoteKind.Note, "A.md", DateTimeOffset.UtcNow);
         state.Suggestions = [suggestion, suggestion with { Kind = NoteKind.Inbox }];
         Assert.Equal(NoteKind.Note, state.Kinds["A.md"]);
-    }
 
-    [Fact]
-    public void UnreadablePinStoreRejectsMutationsWithoutErasingPins()
-    {
-        using var temp = new TempDirectory();
         var store = new NotePinStore(temp.Path);
         store.Set("a.md", true);
         store.Set("b.md", true);
         WithUnreadablePinStore(store.Url, () =>
         {
+            Assert.False(store.IsPinned("a.md"));
+            Assert.Empty(store.Paths());
             var toggleFailure = Record.Exception(() => store.Toggle("c.md"));
             Assert.True(toggleFailure is IOException or UnauthorizedAccessException, toggleFailure?.ToString());
             var setFailure = Record.Exception(() => store.Set("c.md", true));
             Assert.True(setFailure is IOException or UnauthorizedAccessException, setFailure?.ToString());
         });
-        Assert.Equal(new[] { "a.md", "b.md" }, store.Paths().Order(StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public void UnreadablePinStoreReadsAsEmptyForQueries()
-    {
-        using var temp = new TempDirectory();
-        var store = new NotePinStore(temp.Path);
-        store.Set("a.md", true);
-        WithUnreadablePinStore(store.Url, () =>
-        {
-            Assert.False(store.IsPinned("a.md"));
-            Assert.Empty(store.Paths());
-        });
+        Assert.Equal(new[] { "Z.md", "a.md", "b.md" }, store.Paths().Order(StringComparer.Ordinal));
     }
 
     [Fact]

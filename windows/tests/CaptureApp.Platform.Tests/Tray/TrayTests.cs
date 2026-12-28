@@ -100,45 +100,24 @@ public sealed class TrayCallbackTests
         using var tray = CreateTray(requests, version4Callbacks: true);
 
         Assert.NotEqual(IntPtr.Zero, tray.NativeWindowHandleForTesting);
+        Send(tray, WmMouseMove, x: 410, y: 320);
+        Send(tray, WmContextMenu, x: 410, y: 320, iconId: 2);
+        Assert.Empty(requests);
+        // Explorer sends mouse-up before the semantic callback for each click.
+        Send(tray, WmRButtonUp, x: 410, y: 320);
+        Assert.Empty(requests);
         Send(tray, WmContextMenu, x: 410, y: 320);
+        Assert.Single(requests);
+        Send(tray, WmLButtonUp, x: 411, y: 321);
+        Assert.Single(requests);
         Send(tray, NinSelect, x: 411, y: 321);
+        Assert.Equal(2, requests.Count);
         Send(tray, NinKeySelect, x: -1, y: -1);
 
         Assert.Equal(3, requests.Count);
         Assert.Equal(new CaptureApp.Platform.Tray.TrayNativeMethods.Point { X = 410, Y = 320 }, requests[0]);
         Assert.Equal(new CaptureApp.Platform.Tray.TrayNativeMethods.Point { X = 411, Y = 321 }, requests[1]);
         Assert.Null(requests[2]);
-    }
-
-    [Fact]
-    public void VersionFourCallbacksIgnoreOtherIconsAndNonActivationEvents()
-    {
-        var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = CreateTray(requests, version4Callbacks: true);
-
-        Send(tray, WmMouseMove, x: 410, y: 320);
-        Send(tray, WmContextMenu, x: 410, y: 320, iconId: 2);
-
-        Assert.Empty(requests);
-    }
-
-    [Fact]
-    public void VersionFourMouseUpAndSemanticCallbackPairsPresentOneMenuPerClick()
-    {
-        var requests = new List<CaptureApp.Platform.Tray.TrayNativeMethods.Point?>();
-        using var tray = CreateTray(requests, version4Callbacks: true);
-
-        // Explorer sends both callbacks for each physical click. The mouse-up must
-        // not start a native menu loop before the semantic activation arrives.
-        Send(tray, WmLButtonUp, x: 410, y: 320);
-        Assert.Empty(requests);
-        Send(tray, NinSelect, x: 410, y: 320);
-        Assert.Single(requests);
-
-        Send(tray, WmRButtonUp, x: 411, y: 321);
-        Assert.Single(requests);
-        Send(tray, WmContextMenu, x: 411, y: 321);
-        Assert.Equal(2, requests.Count);
     }
 
     [Fact]

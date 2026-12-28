@@ -7,37 +7,6 @@ namespace CaptureApp.Core.Tests;
 public sealed class NoteWriterTests
 {
     [Fact]
-    public void ExactCreationSeparatorsAndExistingBytes()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var capture = CheckVault.Capture();
-        var block = CaptureFormat.Block(capture, "", CheckVault.Zone);
-        var path = e.Vault.UrlForRelativePath("New.md");
-        e.Writer.Append(capture, path, "New");
-        Assert.Equal("# New\n\n" + block, CheckVault.Read(path));
-        foreach (var (name, before) in new[]
-        {
-            ("no trailing newline", "# N\n\nold"),
-            ("one trailing newline", "# N\n\nold\n"),
-            ("two trailing newlines", "# N\n\nold\n\n"),
-            ("empty file", "")
-        }
-
-        )
-        {
-            var file = e.Write(name + ".md", before);
-            e.Writer.Append(capture, file, "N");
-            Assert.Equal(before.Length == 0 ? "# N\n\n" + block : "# N\n\nold\n\n" + block, CheckVault.Read(file));
-        }
-
-        var keep = e.Write("Keep.md", "# Keep\n\nexisting é text\n");
-        var beforeBytes = File.ReadAllBytes(keep);
-        e.Writer.Append(capture, keep, "Keep");
-        Assert.True(File.ReadAllBytes(keep).AsSpan().StartsWith(beforeBytes));
-    }
-
-    [Fact]
     public async Task IndependentWritersRaceCreationAndAppendOffsets()
     {
         using var e = new CheckVault();

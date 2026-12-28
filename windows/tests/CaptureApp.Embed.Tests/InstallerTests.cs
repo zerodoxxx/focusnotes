@@ -227,7 +227,7 @@ public sealed class InstallerTests
     }
 
     [Fact]
-    public async Task FreshInstallDownloadsVerifiesAndCommits()
+    public async Task InstallReusesRepairsAndRemovesModels()
     {
         using var fixture = new Fixture();
         var progress = new List<ModelInstaller.Progress>();
@@ -242,10 +242,27 @@ public sealed class InstallerTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "data", "models.download")));
         Assert.Equal(1.0, progress[^1].Fraction);
         Assert.Equal(fixture.Manifest.TotalDownloadBytes, progress[^1].TotalBytes);
+
+        fixture.Server.Requests.Clear();
+        await fixture.Installer().InstallAsync(_ => { });
+        Assert.Empty(fixture.Server.Requests);
+
+        File.WriteAllText(Path.Combine(fixture.Models, "tokenizer.json"), "damaged");
+        fixture.Server.Requests.Clear();
+        var installer = fixture.Installer();
+        await installer.InstallAsync(_ => { });
+        Assert.Equal(new[] { "tokenizer.json" }, fixture.Server.Requests.Select(request => request.Path));
+
+        Directory.CreateDirectory(installer.StagingDirectory);
+        File.WriteAllText(Path.Combine(installer.StagingDirectory, "x.part"), "x");
+        installer.Remove();
+        Assert.False(Directory.Exists(fixture.Models));
+        Assert.False(Directory.Exists(installer.StagingDirectory));
+        installer.Remove();
     }
 
     [Fact]
-    public async Task ResumesWithARangeRequestAfterATruncatedResponse()
+    public async Task TruncatedResponseResumesFromTheReceivedOffset()
     {
         using var fixture = new Fixture();
         fixture.Server.Faults = (path, attempt) => path == Fixture.Big && attempt == 0 ? Fault.TruncateHalf : Fault.None;
@@ -260,24 +277,7 @@ public sealed class InstallerTests
     }
 
     [Fact]
-    public async Task ContinuesAPartialDownloadLeftByAnEarlierRun()
-    {
-        using var fixture = new Fixture();
-        var installer = fixture.Installer();
-        var partial = Path.Combine(installer.StagingDirectory, Fixture.Big + ".part");
-        Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
-        await File.WriteAllBytesAsync(partial, fixture.Server.Files[Fixture.Big].AsSpan(0, 1000).ToArray());
-        Assert.True(installer.HasPartialDownload);
-
-        await installer.InstallAsync(_ => { });
-
-        Assert.Equal("bytes=1000-", fixture.Server.Requests.Single(request => request.Path == Fixture.Big).Range);
-        Assert.Equal(fixture.Server.Files[Fixture.Big], await File.ReadAllBytesAsync(Path.Combine(fixture.Models, Fixture.Big)));
-        Assert.False(installer.HasPartialDownload);
-    }
-
-    [Fact]
-    public async Task ABadHashIsRetriedOnceThenFailsWithoutTouchingInstalledModels()
+    public async Task BadHashRetriesPreserveInstalledModelsAndLaterInstallSucceeds()
     {
         using var fixture = new Fixture();
         Directory.CreateDirectory(fixture.Models);
@@ -290,15 +290,11 @@ public sealed class InstallerTests
         Assert.Equal(2, fixture.Server.RequestCount("tokenizer.json"));
         Assert.Equal("keep", await File.ReadAllTextAsync(Path.Combine(fixture.Models, "previous.txt")));
         Assert.False(File.Exists(Path.Combine(fixture.Models, "tokenizer.json")));
-    }
 
-    [Fact]
-    public async Task AGoodDownloadAfterOneBadHashSucceeds()
-    {
-        using var fixture = new Fixture();
-        fixture.Server.Faults = (path, attempt) => path == "tokenizer.json" && attempt == 0 ? Fault.Corrupt : Fault.None;
+        // The next installation starts with one corrupt response and succeeds on retry.
+        fixture.Server.Faults = (path, attempt) => path == "tokenizer.json" && attempt == 2 ? Fault.Corrupt : Fault.None;
         await fixture.Installer().InstallAsync(_ => { });
-        Assert.Equal(2, fixture.Server.RequestCount("tokenizer.json"));
+        Assert.Equal(4, fixture.Server.RequestCount("tokenizer.json"));
         Assert.True(File.Exists(Path.Combine(fixture.Models, "tokenizer.json")));
     }
 
@@ -318,82 +314,47 @@ public sealed class InstallerTests
     }
 
     [Fact]
-    public async Task InsufficientDiskSpaceFailsBeforeAnyDownloadAndKeepsPartials()
+    public async Task LowDiskSpacePreservesThePartialDownloadForTheNextInstall()
     {
         using var fixture = new Fixture();
         var installer = fixture.Installer(_ => 1_000);
         var partial = Path.Combine(installer.StagingDirectory, Fixture.Big + ".part");
         Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
-        await File.WriteAllBytesAsync(partial, new byte[10]);
+        var prefix = fixture.Server.Files[Fixture.Big][..1000];
+        await File.WriteAllBytesAsync(partial, prefix);
 
         var error = await Assert.ThrowsAsync<ModelInstallException>(() => installer.InstallAsync(_ => { }));
-
         Assert.Equal(ModelInstallErrorKind.InsufficientDiskSpace, error.Kind);
         Assert.Equal(1_000, error.Available);
-        Assert.Empty(fixture.Server.Requests);
-        Assert.True(File.Exists(partial));
         Assert.Contains("Not enough free disk space", error.Message);
-    }
-
-    [Fact]
-    public async Task ValidInstalledFilesAreReusedWithoutDownloading()
-    {
-        using var fixture = new Fixture();
-        await fixture.Installer().InstallAsync(_ => { });
-        fixture.Server.Requests.Clear();
-
-        await fixture.Installer().InstallAsync(_ => { });
-
         Assert.Empty(fixture.Server.Requests);
+        Assert.Equal(prefix, await File.ReadAllBytesAsync(partial));
+
+        var retry = fixture.Installer();
+        Assert.True(retry.HasPartialDownload);
+        await retry.InstallAsync(_ => { });
+        Assert.Equal("bytes=1000-", fixture.Server.Requests.Single(request => request.Path == Fixture.Big).Range);
+        Assert.False(retry.HasPartialDownload);
+        Assert.Equal(fixture.Server.Files[Fixture.Big], await File.ReadAllBytesAsync(Path.Combine(fixture.Models, Fixture.Big)));
     }
 
     [Fact]
-    public async Task ARepairDownloadsOnlyTheFileThatNoLongerVerifies()
+    public async Task MissingOrTamperedLicenseIsRejectedBeforeInstalling()
     {
-        using var fixture = new Fixture();
-        await fixture.Installer().InstallAsync(_ => { });
-        File.WriteAllText(Path.Combine(fixture.Models, "tokenizer.json"), "damaged");
-        fixture.Server.Requests.Clear();
+        await Assert.AllAsync(new[] { false, true }, async tampered =>
+        {
+            using var fixture = new Fixture();
+            if (tampered)
+                File.WriteAllText(Path.Combine(fixture.Licenses, "L1.txt"), "tampered");
+            else
+                File.Delete(Path.Combine(fixture.Licenses, "L2.txt"));
 
-        await fixture.Installer().InstallAsync(_ => { });
-
-        Assert.Equal(new[] { "tokenizer.json" }, fixture.Server.Requests.Select(request => request.Path));
-    }
-
-    [Fact]
-    public async Task MissingLicenseResourceFailsBeforeDownloading()
-    {
-        using var fixture = new Fixture();
-        File.Delete(Path.Combine(fixture.Licenses, "L2.txt"));
-        var error = await Assert.ThrowsAsync<ModelInstallException>(() => fixture.Installer().InstallAsync(_ => { }));
-        Assert.Equal(ModelInstallErrorKind.MissingBundledResource, error.Kind);
-        Assert.Empty(fixture.Server.Requests);
-    }
-
-    [Fact]
-    public async Task TamperedLicenseResourceIsRejected()
-    {
-        using var fixture = new Fixture();
-        File.WriteAllText(Path.Combine(fixture.Licenses, "L1.txt"), "tampered");
-        var error = await Assert.ThrowsAsync<ModelInstallException>(() => fixture.Installer().InstallAsync(_ => { }));
-        Assert.Equal(ModelInstallErrorKind.ChecksumMismatch, error.Kind);
-        Assert.False(Directory.Exists(fixture.Models));
-    }
-
-    [Fact]
-    public async Task RemoveDeletesModelsAndPartialDownloads()
-    {
-        using var fixture = new Fixture();
-        var installer = fixture.Installer();
-        await installer.InstallAsync(_ => { });
-        Directory.CreateDirectory(installer.StagingDirectory);
-        File.WriteAllText(Path.Combine(installer.StagingDirectory, "x.part"), "x");
-
-        installer.Remove();
-
-        Assert.False(Directory.Exists(fixture.Models));
-        Assert.False(Directory.Exists(installer.StagingDirectory));
-        installer.Remove();
+            var error = await Assert.ThrowsAsync<ModelInstallException>(() => fixture.Installer().InstallAsync(_ => { }));
+            Assert.Equal(tampered ? ModelInstallErrorKind.ChecksumMismatch : ModelInstallErrorKind.MissingBundledResource, error.Kind);
+            if (!tampered)
+                Assert.Empty(fixture.Server.Requests);
+            Assert.False(Directory.Exists(fixture.Models));
+        });
     }
 
     [Fact]

@@ -9,58 +9,55 @@ namespace CaptureApp.Platform.Tests.Hotkeys;
 
 public sealed class HotkeyDefaultsTests
 {
-    [Theory]
-    [InlineData(HotkeyAction.CaptureSelection, "Alt+Shift+Q")]
-    [InlineData(HotkeyAction.CaptureArea, "Alt+Shift+G")]
-    [InlineData(HotkeyAction.CaptureSelectionOutsideSession, "Ctrl+Shift+Q")]
-    [InlineData(HotkeyAction.CaptureAreaOutsideSession, "Ctrl+Shift+G")]
-    [InlineData(HotkeyAction.SearchNotes, "Alt+Shift+F")]
-    [InlineData(HotkeyAction.ToggleSession, "Alt+Shift+A")]
-    [InlineData(HotkeyAction.WriteNote, "Alt+Shift+W")]
-    [InlineData(HotkeyAction.WriteNoteOutsideSession, "Ctrl+Shift+W")]
-    [InlineData(HotkeyAction.AddSubheading, "Alt+Shift+H")]
-    [InlineData(HotkeyAction.OpenNotesFolder, "Alt+Shift+E")]
-    public void DefaultsPassRebindingGuards(HotkeyAction action, string expected)
+    [Fact]
+    public void DefaultsPassRebindingGuards()
     {
-        var chord = HotkeyDefaults.For(action);
-        Assert.Equal(expected, chord.DisplayString);
-        Assert.True(HotkeyValidator.Validate(chord).IsValid);
-        Assert.Empty(AltGrGuard.GetConflictingLayouts(chord));
+        (HotkeyAction Action, string Expected)[] defaults =
+        [
+            (HotkeyAction.CaptureSelection, "Alt+Shift+Q"),
+            (HotkeyAction.CaptureArea, "Alt+Shift+G"),
+            (HotkeyAction.CaptureSelectionOutsideSession, "Ctrl+Shift+Q"),
+            (HotkeyAction.CaptureAreaOutsideSession, "Ctrl+Shift+G"),
+            (HotkeyAction.SearchNotes, "Alt+Shift+F"),
+            (HotkeyAction.ToggleSession, "Alt+Shift+A"),
+            (HotkeyAction.WriteNote, "Alt+Shift+W"),
+            (HotkeyAction.WriteNoteOutsideSession, "Ctrl+Shift+W"),
+            (HotkeyAction.AddSubheading, "Alt+Shift+H"),
+            (HotkeyAction.OpenNotesFolder, "Alt+Shift+E")
+        ];
+        Assert.All(defaults, item =>
+        {
+            var chord = HotkeyDefaults.For(item.Action);
+            Assert.Equal(item.Expected, chord.DisplayString);
+            Assert.True(HotkeyValidator.Validate(chord).IsValid);
+            Assert.Empty(AltGrGuard.GetConflictingLayouts(chord));
+        });
     }
 }
 
 public sealed class KeyChordTests
 {
-    [Theory]
-    [InlineData("Ctrl+Alt+Shift+Q", "Ctrl+Alt+Shift+Q")]
-    [InlineData("shift + ctrl + alt + q", "Ctrl+Alt+Shift+Q")]
-    [InlineData("shift + alt + q", "Alt+Shift+Q")]
-    [InlineData("Win+F12", "Win+F12")]
-    [InlineData("Ctrl+Shift+Backspace", "Ctrl+Shift+Backspace")]
-    public void ParsesAndDisplaysChordsCanonically(string source, string expected)
-    {
-        Assert.Equal(expected, KeyChord.Parse(source).DisplayString);
-    }
-
-    [Theory]
-    [InlineData("Ctrl+Alt+Q", false)]
-    [InlineData("Win+Alt+Shift+Q", false)]
-    [InlineData("Ctrl+P", false)]
-    [InlineData("Ctrl+Shift+Z", false)]
-    [InlineData("Ctrl+Shift+N", false)]
-    [InlineData("Escape", false)]
-    [InlineData("Shift+Enter", false)]
-    [InlineData("Ctrl+Alt+Shift+Q", true)]
-    [InlineData("Alt+Shift+Q", true)]
-    [InlineData("Alt+Shift+F12", true)]
-    public void AppliesRebindingGuards(string display, bool expectedValid)
-    {
-        Assert.Equal(expectedValid, HotkeyValidator.Validate(KeyChord.Parse(display)).IsValid);
-    }
-
     [Fact]
-    public void RejectsMoreThanOneKeyAndDuplicateModifiers()
+    public void ParsesAndValidatesChords()
     {
+        (string Source, string Expected)[] examples =
+        [
+            ("Ctrl+Alt+Shift+Q", "Ctrl+Alt+Shift+Q"),
+            ("shift + ctrl + alt + q", "Ctrl+Alt+Shift+Q"),
+            ("shift + alt + q", "Alt+Shift+Q"),
+            ("Win+F12", "Win+F12"),
+            ("Ctrl+Shift+Backspace", "Ctrl+Shift+Backspace")
+        ];
+        Assert.All(examples, example => Assert.Equal(example.Expected, KeyChord.Parse(example.Source).DisplayString));
+
+        (string Display, bool ExpectedValid)[] validation =
+        [
+            ("Ctrl+Alt+Q", false), ("Win+Alt+Shift+Q", false), ("Ctrl+P", false),
+            ("Ctrl+Shift+Z", false), ("Ctrl+Shift+N", false), ("Escape", false),
+            ("Shift+Enter", false), ("Ctrl+Alt+Shift+Q", true), ("Alt+Shift+Q", true), ("Alt+Shift+F12", true)
+        ];
+        Assert.All(validation, example =>
+            Assert.Equal(example.ExpectedValid, HotkeyValidator.Validate(KeyChord.Parse(example.Display)).IsValid));
         Assert.Throws<FormatException>(() => KeyChord.Parse("Ctrl+Q+W"));
         Assert.Throws<FormatException>(() => KeyChord.Parse("Ctrl+Ctrl+Q"));
     }
@@ -69,7 +66,7 @@ public sealed class KeyChordTests
 public sealed class HotkeyBindingStoreTests
 {
     [Fact]
-    public void NewlyReservedShortcutMigratesWithoutDiscardingOtherBindingsOrEditingSettings()
+    public void ReservedShortcutMigrationPreservesSettingsAndExplicitBindings()
     {
         using var directory = new TemporaryDirectory();
         var settingsPath = Path.Combine(directory.Path, "settings.json");
@@ -90,19 +87,13 @@ public sealed class HotkeyBindingStoreTests
         Assert.Equal(KeyChord.Parse("Ctrl+Shift+N"), adjustment.PreviousChord);
         Assert.Equal(bindings[HotkeyAction.WriteNote], adjustment.Replacement);
         Assert.Equal(original, File.ReadAllText(settingsPath));
-    }
 
-    [Fact]
-    public void ReservedShortcutMigrationDoesNotStealExplicitBindingsOrOtherDefaults()
-    {
-        using var directory = new TemporaryDirectory();
-        var settingsPath = Path.Combine(directory.Path, "settings.json");
         File.WriteAllText(settingsPath, """
             {"shortcuts":{"WriteNote":"Ctrl+Shift+N","ToggleSession":"Alt+Shift+W","SearchNotes":"Alt+Shift+D"}}
             """);
-        var store = new HotkeyBindingStore(settingsPath);
+        store = new HotkeyBindingStore(settingsPath);
 
-        var bindings = store.Load();
+        bindings = store.Load();
 
         Assert.Equal(KeyChord.Parse("Alt+Shift+W"), bindings[HotkeyAction.ToggleSession]);
         Assert.Equal(KeyChord.Parse("Alt+Shift+D"), bindings[HotkeyAction.SearchNotes]);
@@ -112,39 +103,37 @@ public sealed class HotkeyBindingStoreTests
         Assert.Single(store.Adjustments);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SavedBindingsTakePriorityOverNewDefaultsRegardlessOfJsonOrder(bool reverse)
-    {
-        using var directory = new TemporaryDirectory();
-        var settingsPath = Path.Combine(directory.Path, "settings.json");
-        var entries = new[]
-        {
-            "\"SearchNotes\":\"Ctrl+Shift+Q\"",
-            "\"ToggleSession\":\"Ctrl+Shift+G\"",
-            "\"CaptureSelection\":\"Alt+Shift+Q\"",
-            "\"OpenNotesFolder\":\"Alt+Shift+D\""
-        };
-        File.WriteAllText(settingsPath, "{\"shortcuts\":{" + string.Join(",", reverse ? entries.Reverse() : entries) + "}}");
-        var store = new HotkeyBindingStore(settingsPath);
-
-        var bindings = store.Load();
-
-        Assert.Equal(KeyChord.Parse("Ctrl+Shift+Q"), bindings[HotkeyAction.SearchNotes]);
-        Assert.Equal(KeyChord.Parse("Ctrl+Shift+G"), bindings[HotkeyAction.ToggleSession]);
-        Assert.Equal(KeyChord.Parse("Alt+Shift+Q"), bindings[HotkeyAction.CaptureSelection]);
-        Assert.Equal(KeyChord.Parse("Alt+Shift+D"), bindings[HotkeyAction.OpenNotesFolder]);
-        Assert.Equal(KeyChord.Parse("Alt+Shift+J"), bindings[HotkeyAction.CaptureSelectionOutsideSession]);
-        Assert.Equal(KeyChord.Parse("Alt+Shift+K"), bindings[HotkeyAction.CaptureAreaOutsideSession]);
-        Assert.Equal(bindings.Count, bindings.Values.Distinct().Count());
-        Assert.Equal(2, store.Adjustments.Count);
-        Assert.Equal(bindings.OrderBy(pair => pair.Key), store.Load().OrderBy(pair => pair.Key));
-    }
-
     [Fact]
-    public void ExplicitNewActionBindingIsPreservedWhileItsOriginalDefaultIsUsedElsewhere()
+    public void SavedBindingsTakePriorityOverNewDefaultsAndExplicitNewActions()
     {
+        bool[] examples = [false, true];
+        Assert.All(examples, reverse =>
+        {
+            using var directory = new TemporaryDirectory();
+            var settingsPath = Path.Combine(directory.Path, "settings.json");
+            var entries = new[]
+            {
+                "\"SearchNotes\":\"Ctrl+Shift+Q\"",
+                "\"ToggleSession\":\"Ctrl+Shift+G\"",
+                "\"CaptureSelection\":\"Alt+Shift+Q\"",
+                "\"OpenNotesFolder\":\"Alt+Shift+D\""
+            };
+            File.WriteAllText(settingsPath, "{\"shortcuts\":{" + string.Join(",", reverse ? entries.Reverse() : entries) + "}}");
+            var store = new HotkeyBindingStore(settingsPath);
+
+            var bindings = store.Load();
+
+            Assert.Equal(KeyChord.Parse("Ctrl+Shift+Q"), bindings[HotkeyAction.SearchNotes]);
+            Assert.Equal(KeyChord.Parse("Ctrl+Shift+G"), bindings[HotkeyAction.ToggleSession]);
+            Assert.Equal(KeyChord.Parse("Alt+Shift+Q"), bindings[HotkeyAction.CaptureSelection]);
+            Assert.Equal(KeyChord.Parse("Alt+Shift+D"), bindings[HotkeyAction.OpenNotesFolder]);
+            Assert.Equal(KeyChord.Parse("Alt+Shift+J"), bindings[HotkeyAction.CaptureSelectionOutsideSession]);
+            Assert.Equal(KeyChord.Parse("Alt+Shift+K"), bindings[HotkeyAction.CaptureAreaOutsideSession]);
+            Assert.Equal(bindings.Count, bindings.Values.Distinct().Count());
+            Assert.Equal(2, store.Adjustments.Count);
+            Assert.Equal(bindings.OrderBy(pair => pair.Key), store.Load().OrderBy(pair => pair.Key));
+        });
+
         using var directory = new TemporaryDirectory();
         var settingsPath = Path.Combine(directory.Path, "settings.json");
         File.WriteAllText(settingsPath, """
@@ -160,7 +149,7 @@ public sealed class HotkeyBindingStoreTests
     }
 
     [Fact]
-    public void SavedBindingsWithoutOutsideQuickNoteUpgradeToItsDefault()
+    public void OutsideQuickNoteUpgradePreservesSavedBindingsAndAvoidsConflicts()
     {
         using var directory = new TemporaryDirectory();
         var settingsPath = Path.Combine(directory.Path, "settings.json");
@@ -177,19 +166,13 @@ public sealed class HotkeyBindingStoreTests
         Assert.Equal(HotkeyDefaults.All.Count, bindings.Count);
         Assert.Empty(store.Adjustments);
         Assert.Equal(original, File.ReadAllText(settingsPath));
-    }
 
-    [Fact]
-    public void OutsideQuickNoteDefaultYieldsToASavedBindingUsingIt()
-    {
-        using var directory = new TemporaryDirectory();
-        var settingsPath = Path.Combine(directory.Path, "settings.json");
         File.WriteAllText(settingsPath, """
             {"shortcuts":{"SearchNotes":"Ctrl+Shift+W"}}
             """);
-        var store = new HotkeyBindingStore(settingsPath);
+        store = new HotkeyBindingStore(settingsPath);
 
-        var bindings = store.Load();
+        bindings = store.Load();
 
         Assert.Equal(KeyChord.Parse("Ctrl+Shift+W"), bindings[HotkeyAction.SearchNotes]);
         Assert.Equal(KeyChord.Parse("Alt+Shift+D"), bindings[HotkeyAction.WriteNoteOutsideSession]);
@@ -198,59 +181,43 @@ public sealed class HotkeyBindingStoreTests
         Assert.Equal(bindings.Count, bindings.Values.Distinct().Count());
     }
 
-    [Theory]
-    [InlineData(HotkeyAction.WriteNote)]
-    [InlineData(HotkeyAction.CaptureArea)]
-    public void EditingOneShortcutRepairsUpgradeAndPreservesOtherSettings(HotkeyAction editedAction)
+    [Fact]
+    public void EditingOneShortcutRepairsUpgradeAndPreservesOtherSettings()
     {
-        using var directory = new TemporaryDirectory();
-        var settingsPath = Path.Combine(directory.Path, "settings.json");
-        const string original = """
-            {"theme":"dark","future":{"nested":[1,true,"kept"]},"disabledShortcuts":["ToggleSession"],
-             "shortcuts":{"WriteNote":"Ctrl+Shift+N","SearchNotes":"Ctrl+Shift+Q","ToggleSession":"Ctrl+Shift+G","futureAction":"kept"}}
-            """;
-        File.WriteAllText(settingsPath, original);
-        var store = new HotkeyBindingStore(settingsPath);
-        using var registrar = new HotkeyRegistrar();
-        var replacement = KeyChord.Parse("Alt+Shift+F22");
+        HotkeyAction[] examples = [HotkeyAction.WriteNote, HotkeyAction.CaptureArea];
+        Assert.All(examples, editedAction =>
+        {
+            using var directory = new TemporaryDirectory();
+            var settingsPath = Path.Combine(directory.Path, "settings.json");
+            const string original = """
+                {"theme":"dark","future":{"nested":[1,true,"kept"]},"disabledShortcuts":["ToggleSession"],
+                 "shortcuts":{"WriteNote":"Ctrl+Shift+N","SearchNotes":"Ctrl+Shift+Q","ToggleSession":"Ctrl+Shift+G","futureAction":"kept"}}
+                """;
+            File.WriteAllText(settingsPath, original);
+            var store = new HotkeyBindingStore(settingsPath);
+            using var registrar = new HotkeyRegistrar();
+            var replacement = KeyChord.Parse("Alt+Shift+F22");
 
-        var result = store.SaveIfAvailable(editedAction, replacement, registrar);
+            var result = store.SaveIfAvailable(editedAction, replacement, registrar);
 
-        Assert.True(result.Succeeded, $"Test chord unavailable: {result.Win32Error}");
-        var loaded = store.Load();
-        Assert.Equal(replacement, loaded[editedAction]);
-        Assert.Equal(KeyChord.Parse("Ctrl+Shift+Q"), loaded[HotkeyAction.SearchNotes]);
-        Assert.Equal(KeyChord.Parse("Ctrl+Shift+G"), loaded[HotkeyAction.ToggleSession]);
-        Assert.Equal(loaded.Count, loaded.Values.Distinct().Count());
-        Assert.Empty(store.Adjustments);
-        var before = JsonNode.Parse(original)!;
-        var after = JsonNode.Parse(File.ReadAllText(settingsPath))!;
-        Assert.True(JsonNode.DeepEquals(before["theme"], after["theme"]));
-        Assert.True(JsonNode.DeepEquals(before["future"], after["future"]));
-        Assert.True(JsonNode.DeepEquals(before["disabledShortcuts"], after["disabledShortcuts"]));
-        Assert.Equal("kept", after["shortcuts"]!["futureAction"]!.GetValue<string>());
+            Assert.True(result.Succeeded, $"Test chord unavailable: {result.Win32Error}");
+            var loaded = store.Load();
+            Assert.Equal(replacement, loaded[editedAction]);
+            Assert.Equal(KeyChord.Parse("Ctrl+Shift+Q"), loaded[HotkeyAction.SearchNotes]);
+            Assert.Equal(KeyChord.Parse("Ctrl+Shift+G"), loaded[HotkeyAction.ToggleSession]);
+            Assert.Equal(loaded.Count, loaded.Values.Distinct().Count());
+            Assert.Empty(store.Adjustments);
+            var before = JsonNode.Parse(original)!;
+            var after = JsonNode.Parse(File.ReadAllText(settingsPath))!;
+            Assert.True(JsonNode.DeepEquals(before["theme"], after["theme"]));
+            Assert.True(JsonNode.DeepEquals(before["future"], after["future"]));
+            Assert.True(JsonNode.DeepEquals(before["disabledShortcuts"], after["disabledShortcuts"]));
+            Assert.Equal("kept", after["shortcuts"]!["futureAction"]!.GetValue<string>());
+        });
     }
 
     [Fact]
-    public void RoundTripsShortcutsAndPreservesOtherSettings()
-    {
-        using var directory = new TemporaryDirectory();
-        var settingsPath = Path.Combine(directory.Path, "settings.json");
-        File.WriteAllText(settingsPath, "{\"theme\":\"dark\",\"shortcuts\":{\"CaptureArea\":\"Ctrl+Alt+Shift+G\"}}");
-        var store = new HotkeyBindingStore(settingsPath);
-        var bindings = store.Load().ToDictionary(pair => pair.Key, pair => pair.Value);
-        bindings[HotkeyAction.SearchNotes] = KeyChord.Parse("Ctrl+Alt+Shift+J");
-        store.Save(bindings);
-
-        var loaded = store.Load();
-        Assert.Equal("Ctrl+Alt+Shift+J", loaded[HotkeyAction.SearchNotes].DisplayString);
-        Assert.Equal("Ctrl+Alt+Shift+G", loaded[HotkeyAction.CaptureArea].DisplayString);
-        Assert.Equal("Alt+Shift+Q", loaded[HotkeyAction.CaptureSelection].DisplayString);
-        Assert.Contains("\"theme\": \"dark\"", File.ReadAllText(settingsPath));
-    }
-
-    [Fact]
-    public void CorruptSettingsAreQuarantinedAndShortcutsFallBackToDefaults()
+    public void CorruptSettingsRecoverAndShortcutsRoundTripWithoutChangingOtherSettings()
     {
         using var directory = new TemporaryDirectory();
         var settingsPath = Path.Combine(directory.Path, "settings.json");
@@ -264,7 +231,20 @@ public sealed class HotkeyBindingStoreTests
         Assert.Equal(corrupt, File.ReadAllText(quarantined));
         store.Save(HotkeyDefaults.All);
         Assert.Contains("\"shortcuts\"", File.ReadAllText(settingsPath));
+
+        File.WriteAllText(settingsPath, "{\"theme\":\"dark\",\"shortcuts\":{\"CaptureArea\":\"Ctrl+Alt+Shift+G\"}}");
+        store = new HotkeyBindingStore(settingsPath);
+        var bindings = store.Load().ToDictionary(pair => pair.Key, pair => pair.Value);
+        bindings[HotkeyAction.SearchNotes] = KeyChord.Parse("Ctrl+Alt+Shift+J");
+        store.Save(bindings);
+
+        var loaded = store.Load();
+        Assert.Equal("Ctrl+Alt+Shift+J", loaded[HotkeyAction.SearchNotes].DisplayString);
+        Assert.Equal("Ctrl+Alt+Shift+G", loaded[HotkeyAction.CaptureArea].DisplayString);
+        Assert.Equal("Alt+Shift+Q", loaded[HotkeyAction.CaptureSelection].DisplayString);
+        Assert.Contains("\"theme\": \"dark\"", File.ReadAllText(settingsPath));
     }
+
 }
 
 public sealed class AltGrGuardTests

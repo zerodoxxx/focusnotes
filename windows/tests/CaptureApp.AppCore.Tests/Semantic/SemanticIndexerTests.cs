@@ -1,4 +1,3 @@
-#pragma warning disable xUnit1051 // Timing tests use real short delays; test-run cancellation is not needed.
 using CaptureApp.AppCore.Semantic;
 using CaptureApp.AppCore.Shell;
 using CaptureApp.Core;
@@ -96,7 +95,7 @@ public sealed class SemanticIndexerTests : IDisposable
             await coordinator.SetThoughtAsync("first thought", saved.CaptureId, saved.Destination.Url);
             Assert.Equal(1, time.PendingTimers);
             await indexer.FlushAsync();
-            var hit = Assert.Single((await indexer.SearchAsync("first thought")).Text);
+            var hit = Assert.Single((await indexer.SearchAsync("first thought", cancellationToken: TestContext.Current.CancellationToken)).Text);
             Assert.Equal("first thought", hit.Snippet);
             Assert.Equal("quiet capture", hit.Body);
             await coordinator.SetThoughtAsync(null, saved.CaptureId, saved.Destination.Url);
@@ -114,7 +113,7 @@ public sealed class SemanticIndexerTests : IDisposable
         time.Advance(TimeSpan.FromSeconds(1.5));
         indexer.Schedule();
         time.Advance(TimeSpan.FromSeconds(1.5));
-        await Task.Delay(100);
+        Assert.Equal([TimeSpan.FromMilliseconds(500)], time.PendingDelays);
         Assert.Empty(embedder.DocumentBatches);
 
         time.Advance(TimeSpan.FromSeconds(0.6));
@@ -126,7 +125,7 @@ public sealed class SemanticIndexerTests : IDisposable
     }
 
     [Fact]
-    public async Task BatchesWithinANoteUpToSixteenAndSplitsOnTitleChange()
+    public async Task BatchesWithinANoteAndUpdatesOnlyChangedBlocks()
     {
         for (var i = 0; i < 20; i++)
         {
@@ -140,6 +139,14 @@ public sealed class SemanticIndexerTests : IDisposable
         Assert.Equal(new[] { ("A", 16), ("A", 4), ("B", 1) }, embedder.DocumentBatches);
         using var store = Inspect();
         Assert.Equal(21, store.Keys().Count);
+        await indexer.FlushAsync();
+        Assert.Equal(3, embedder.DocumentBatches.Count);
+        source.Blocks[0] = FakeSource.Text("a.md#00", "A", "edited");
+        source.Blocks.RemoveAt(1);
+        await indexer.FlushAsync();
+        Assert.Equal(new[] { ("A", 16), ("A", 4), ("B", 1), ("A", 1) }, embedder.DocumentBatches);
+        Assert.Equal(20, store.Keys().Count);
+        Assert.DoesNotContain("a.md#01", store.Keys());
     }
 
     [Fact]
@@ -168,26 +175,6 @@ public sealed class SemanticIndexerTests : IDisposable
         Assert.Equal(new[] { "a.md#1", "a.md#2" }, writer.Keys());
         Assert.Equal(new[] { "a.md#1", "a.md#2" }, inspect.Keys());
         Assert.Equal(new[] { ("A", 2), ("A", 2) }, embedder.DocumentBatches);
-    }
-
-    [Fact]
-    public async Task UnchangedBlocksAreSkippedChangedOnesReembeddedAndRemovedOnesPurged()
-    {
-        source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
-        source.Blocks.Add(FakeSource.Text("a.md#2", "A", "beta"));
-        var indexer = Create();
-        await indexer.FlushAsync();
-        Assert.Equal(new[] { ("A", 2) }, embedder.DocumentBatches);
-
-        await indexer.FlushAsync();
-        Assert.Single(embedder.DocumentBatches);
-
-        source.Blocks[0] = FakeSource.Text("a.md#1", "A", "alpha edited");
-        source.Blocks.RemoveAt(1);
-        await indexer.FlushAsync();
-        Assert.Equal(new[] { ("A", 2), ("A", 1) }, embedder.DocumentBatches);
-        using var store = Inspect();
-        Assert.Equal(new[] { "a.md#1" }, store.Keys());
     }
 
     [Fact]
@@ -225,7 +212,7 @@ public sealed class SemanticIndexerTests : IDisposable
             var indexer = new SemanticIndexer(new VaultSemanticSource(index, vault), () => embedder,
                 () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => gate, time);
             await indexer.FlushAsync();
-            var first = Assert.Single((await indexer.SearchAsync("first reflection")).Images);
+            var first = Assert.Single((await indexer.SearchAsync("first reflection", cancellationToken: TestContext.Current.CancellationToken)).Images);
             Assert.Equal(id, first.CaptureID);
             Assert.Equal("first reflection", first.Snippet);
             Assert.Contains("![](", first.Body, StringComparison.Ordinal);
@@ -236,7 +223,7 @@ public sealed class SemanticIndexerTests : IDisposable
             writer.SetThought("second reflection", id, url, DateTimeOffset.UtcNow);
             index.Reindex(url);
             await indexer.FlushAsync();
-            var changed = Assert.Single((await indexer.SearchAsync("second reflection")).Images);
+            var changed = Assert.Single((await indexer.SearchAsync("second reflection", cancellationToken: TestContext.Current.CancellationToken)).Images);
             Assert.Equal("second reflection", changed.Snippet);
             writer.SetThought(null, id, url, DateTimeOffset.UtcNow);
             index.Reindex(url);
@@ -248,7 +235,7 @@ public sealed class SemanticIndexerTests : IDisposable
     }
 
     [Fact]
-    public async Task ImageGateIsRecheckedPerBlockAndResumesOnFalseToTrue()
+    public async Task ImageGateStopsMidRunAndResumesOnFalseToTrue()
     {
         source.Assets["assets/one.png"] = new byte[11];
         source.Assets["assets/two.png"] = new byte[22];
@@ -260,41 +247,32 @@ public sealed class SemanticIndexerTests : IDisposable
         var indexer = Create();
         await indexer.FlushAsync();
         Assert.Empty(embedder.Images);
-        using (var store = Inspect())
-        {
-            Assert.Equal(new[] { "a.md#t" }, store.Keys());
-        }
+        using var store = Inspect();
+        Assert.Equal(new[] { "a.md#t" }, store.Keys());
 
-        gate = true;
-        indexer.ImageEmbeddingAllowedChanged(this, true);
-        time.Advance(Debounce);
-        await Wait.Until(() => embedder.Images.Count == 2, "image embeddings after the gate opened");
-        await indexer.FlushAsync();
-        using var after = Inspect();
-        Assert.Equal(new[] { "a.md#i1", "a.md#i1#ocr", "a.md#i2", "a.md#t" }, after.Keys());
-    }
-
-    [Fact]
-    public async Task GateClosingMidRunStopsRemainingImages()
-    {
-        source.Assets["assets/one.png"] = new byte[11];
-        source.Assets["assets/two.png"] = new byte[22];
-        source.Blocks.Add(FakeSource.Image("a.md#i1", "A", "assets/one.png"));
-        source.Blocks.Add(FakeSource.Image("a.md#i2", "A", "assets/two.png"));
         var embedded = 0;
         embedder.Gate = () =>
         {
-            if (++embedded == 1)
-            {
-                gate = false;
-            }
-
+            if (++embedded == 2) gate = false;
             return Task.CompletedTask;
         };
-
-        await Create().FlushAsync();
-
+        gate = true;
+        indexer.ImageEmbeddingAllowedChanged(this, true);
+        Assert.Equal([Debounce], time.PendingDelays);
+        time.Advance(Debounce);
+        await Wait.Until(() => store.Keys().Contains("a.md#i1"), "the first image after the gate opened");
+        await indexer.FlushAsync();
         Assert.Single(embedder.Images);
+
+        indexer.ImageEmbeddingAllowedChanged(this, false);
+        embedder.Gate = null;
+        gate = true;
+        indexer.ImageEmbeddingAllowedChanged(this, true);
+        time.Advance(Debounce);
+        await Wait.Until(() => store.Keys().Contains("a.md#i2"), "the second image after the gate reopened");
+        await indexer.StopAsync();
+        Assert.Equal([11, 22], embedder.Images);
+        Assert.Equal(new[] { "a.md#i1", "a.md#i1#ocr", "a.md#i2", "a.md#t" }, store.Keys());
     }
 
     [Fact]
@@ -302,40 +280,41 @@ public sealed class SemanticIndexerTests : IDisposable
     {
         source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
         embedder.Failure = new InvalidOperationException("helper down");
-        var attempts = 0;
-        var indexer = new SemanticIndexer(source, () =>
-        {
-            attempts++;
-            return embedder;
-        }, () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => gate, time);
-
+        var indexer = Create();
         indexer.Schedule();
         time.Advance(Debounce);
-        await Wait.Until(() => time.PendingTimers == 1 && attempts == 1, "the first failure");
 
-        time.Advance(TimeSpan.FromSeconds(4.9));
-        await Task.Delay(100);
-        Assert.Empty(embedder.DocumentBatches);
-        time.Advance(TimeSpan.FromSeconds(0.2));
-        await Wait.Until(() => time.PendingTimers == 1, "the second retry timer");
-        time.Advance(TimeSpan.FromSeconds(14.9));
-        await Task.Delay(100);
-        embedder.Failure = null;
-        time.Advance(TimeSpan.FromSeconds(0.2));
+        foreach (var seconds in new[] { 5, 15, 60 })
+        {
+            await Wait.Until(() => time.PendingTimers == 1, $"the {seconds}s retry timer");
+            Assert.Equal([TimeSpan.FromSeconds(seconds)], time.PendingDelays);
+            Assert.Empty(embedder.DocumentBatches);
+            if (seconds == 60) embedder.Failure = null;
+            time.Advance(TimeSpan.FromSeconds(seconds));
+        }
+
         await Wait.Until(() => embedder.DocumentBatches.Count == 1, "the successful retry");
         await indexer.FlushAsync();
         using var store = Inspect();
         Assert.Equal(new[] { "a.md#1" }, store.Keys());
+
+        source.Blocks.Add(FakeSource.Text("a.md#2", "A", "beta"));
+        embedder.Failure = new InvalidOperationException("helper down again");
+        await indexer.FlushAsync();
+        Assert.Equal([TimeSpan.FromSeconds(5)], time.PendingDelays);
+        await indexer.StopAsync();
+        Assert.Empty(time.PendingDelays);
     }
 
     [Fact]
-    public async Task DisablingStopsWorkAndReleasesTheHelperEnablingResumes()
+    public async Task DisablingCanBeReversedButStoppingPermanentlyClosesTheHelper()
     {
         source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
         var indexer = Create(enabled: false);
+        Assert.Equal(SemanticHits.Empty, await indexer.SearchAsync("anything", cancellationToken: TestContext.Current.CancellationToken));
         indexer.Schedule();
+        Assert.Empty(time.PendingDelays);
         time.Advance(Debounce);
-        await Task.Delay(100);
         Assert.Empty(embedder.DocumentBatches);
 
         indexer.SetEnabled(true);
@@ -346,56 +325,55 @@ public sealed class SemanticIndexerTests : IDisposable
         indexer.SetEnabled(false);
         Assert.Equal(1, embedder.ShutdownCalls);
         Assert.False(indexer.IsEnabled);
-    }
+        Assert.Equal(SemanticHits.Empty, await indexer.SearchAsync("anything", cancellationToken: TestContext.Current.CancellationToken));
 
-    [Fact]
-    public async Task StopClosesTheClientAndIgnoresLaterSchedules()
-    {
-        source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
-        var indexer = Create();
+        indexer.SetEnabled(true);
         await indexer.FlushAsync();
+        Assert.True(indexer.IsEnabled);
         await indexer.StopAsync();
         Assert.Equal(1, embedder.CloseCalls);
         indexer.Schedule();
         indexer.SetEnabled(true);
+        Assert.False(indexer.IsEnabled);
+        Assert.Empty(time.PendingDelays);
         time.Advance(Debounce);
-        await Task.Delay(100);
         Assert.Single(embedder.DocumentBatches);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task NoClientIsCreatedOnceDisableHasReturned(bool flush)
+    [Fact]
+    public async Task NoClientIsCreatedOnceDisableHasReturned()
     {
         source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
-        var clients = 0;
-        var indexer = new SemanticIndexer(source, () =>
+        await Assert.AllAsync(new[] { false, true }, async flush =>
         {
-            Interlocked.Increment(ref clients);
-            return embedder;
-        }, () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => true, time);
-        using var reached = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        indexer.BeforeAcquiringResources = () =>
-        {
-            reached.Set();
-            release.Wait();
-        };
+            var clients = 0;
+            var indexer = new SemanticIndexer(source, () =>
+            {
+                Interlocked.Increment(ref clients);
+                return embedder;
+            }, () => Store(Path.Combine(temp.Path, VectorsFile)), true, () => true, time);
+            using var reached = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            indexer.BeforeAcquiringResources = () =>
+            {
+                reached.Set();
+                release.Wait(TestContext.Current.CancellationToken);
+            };
 
-        Func<Task> use = flush ? indexer.FlushAsync : indexer.WarmAsync;
-        var pending = Task.Run(use);
-        Assert.True(reached.Wait(TimeSpan.FromSeconds(10)), "the resource acquisition was never reached");
-        indexer.SetEnabled(false);
-        release.Set();
-        await pending;
-        await indexer.StopAsync();
+            Func<Task> use = flush ? indexer.FlushAsync : indexer.WarmAsync;
+            var pending = Task.Run(use, TestContext.Current.CancellationToken);
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken), "the resource acquisition was never reached");
+            indexer.SetEnabled(false);
+            release.Set();
+            await pending;
+            await indexer.StopAsync();
 
-        Assert.Equal(0, clients);
+            Assert.Equal(0, clients);
+        });
     }
 
     [Fact]
-    public async Task SearchRanksSemanticTextAndImagesAndStripsTheOcrSuffix()
+    public async Task SemanticSearchReturnsRankedHitsOrAnEmptyResultAtTheDeadline()
     {
         source.Assets["assets/one.png"] = new byte[11];
         source.Blocks.Add(FakeSource.Text("a.md#t", "A", "alpha"));
@@ -405,36 +383,24 @@ public sealed class SemanticIndexerTests : IDisposable
         var indexer = Create();
         await indexer.FlushAsync();
 
-        // The query text is the document prompt for the OCR and body, so use the same one-hot seed as a stored vector.
-        var result = await indexer.SearchAsync("alpha");
-        Assert.Equal(2, result.Text.Count + result.Images.Count);
-        Assert.Contains(result.Text.Concat(result.Images), hit => hit.EmbeddingKey == "a.md#t");
-    }
+        var result = await indexer.SearchAsync("alpha", cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("a.md#t", Assert.Single(result.Text).EmbeddingKey);
+        Assert.Equal("a.md#i", Assert.Single(result.Images).EmbeddingKey);
 
-    [Fact]
-    public async Task SearchFallsBackToEmptyAfterThreeHundredFiftyMilliseconds()
-    {
-        source.Blocks.Add(FakeSource.Text("a.md#1", "A", "alpha"));
-        var indexer = Create();
-        await indexer.FlushAsync();
-        var release = new TaskCompletionSource();
-        embedder.Gate = () => release.Task;
-
-        var search = indexer.SearchAsync("alpha");
-        await Task.Delay(100);
-        Assert.False(search.IsCompleted);
-        time.Advance(TimeSpan.FromMilliseconds(351));
-        var result = await search.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Empty(result.Text);
-        release.SetResult();
-    }
-
-    [Fact]
-    public async Task SearchReturnsEmptyWhenDisabled()
-    {
-        var indexer = Create(enabled: false);
-        var result = await indexer.SearchAsync("anything");
-        Assert.Equal(SemanticHits.Empty, result);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        embedder.Gate = () => { entered.TrySetResult(); return release.Task; };
+        try
+        {
+            var search = indexer.SearchAsync("alpha", cancellationToken: TestContext.Current.CancellationToken);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.Equal([TimeSpan.FromMilliseconds(350)], time.PendingDelays);
+            time.Advance(TimeSpan.FromMilliseconds(349));
+            Assert.False(search.IsCompleted);
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            Assert.Equal(SemanticHits.Empty, await search.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        }
+        finally { release.TrySetResult(); }
     }
 
     [Fact]

@@ -5,15 +5,11 @@ namespace CaptureApp.Embed.Tests;
 public sealed class QueueAndDeadlineTests
 {
     [Fact]
-    public async Task DeadlineReturnsTheResultWhenTheOperationIsFast()
+    public async Task DeadlineReturnsResultsOrFallbackAndCancelsTheLoser()
     {
-        var result = await SemanticDeadline.RunAsync(TimeSpan.FromSeconds(5), "fallback", _ => Task.FromResult("done"));
-        Assert.Equal("done", result);
-    }
+        var fast = await SemanticDeadline.RunAsync(TimeSpan.FromSeconds(5), "fallback", _ => Task.FromResult("done"));
+        Assert.Equal("done", fast);
 
-    [Fact]
-    public async Task DeadlineReturnsTheFallbackAndCancelsTheLoser()
-    {
         var observed = new TaskCompletionSource<bool>();
         var result = await SemanticDeadline.RunAsync(TimeSpan.FromMilliseconds(50), "fallback", async token =>
         {
@@ -31,6 +27,11 @@ public sealed class QueueAndDeadlineTests
         });
         Assert.Equal("fallback", result);
         Assert.True(await observed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        using var cancel = new CancellationTokenSource();
+        var running = SemanticDeadline.RunAsync(TimeSpan.FromSeconds(30), "fallback", token => Task.Delay(Timeout.Infinite, token).ContinueWith(_ => "late", CancellationToken.None), cancel.Token);
+        await cancel.CancelAsync();
+        Assert.Equal("fallback", await running.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -86,83 +87,47 @@ public sealed class QueueAndDeadlineTests
     }
 
     [Fact]
-    public async Task DeadlineHonoursCallerCancellationWithTheFallback()
+    public async Task CancelledAndSupersededQueriesNeverRunWhileTheActiveOneDrains()
     {
-        using var cancel = new CancellationTokenSource();
-        var running = SemanticDeadline.RunAsync(TimeSpan.FromSeconds(30), "fallback", token => Task.Delay(Timeout.Infinite, token).ContinueWith(_ => "late", CancellationToken.None), cancel.Token);
-        await cancel.CancelAsync();
-        Assert.Equal("fallback", await running.WaitAsync(TimeSpan.FromSeconds(5)));
-    }
-
-    [Fact]
-    public async Task OnlyTheLatestPendingQueryRunsAfterTheActiveOneDrains()
-    {
-        var queue = new LatestQueryQueue();
-        var release = new TaskCompletionSource();
-        var started = new TaskCompletionSource();
-        var ran = new List<string>();
-
-        var first = queue.SubmitAsync(async _ =>
+        await Assert.AllAsync(new[] { false, true }, async cancelPending =>
         {
-            lock (ran)
+            var queue = new LatestQueryQueue();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ran = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var first = queue.SubmitAsync(async _ =>
             {
-                ran.Add("first");
+                ran.Enqueue("first");
+                started.SetResult();
+                await release.Task;
+                return [1f];
+            });
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            using var cancel = new CancellationTokenSource();
+            var second = queue.SubmitAsync(_ =>
+            {
+                ran.Enqueue("second");
+                return Task.FromResult(new[] { 2f });
+            }, cancel.Token);
+            Task<float[]> SubmitLatest() => queue.SubmitAsync(_ =>
+            {
+                ran.Enqueue("latest");
+                return Task.FromResult(new[] { 3f });
+            });
+
+            Task<float[]>? latest = null;
+            try
+            {
+                if (cancelPending) await cancel.CancelAsync();
+                else latest = SubmitLatest();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(5)));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(5)));
             }
+            finally { release.TrySetResult(); }
 
-            started.SetResult();
-            await release.Task;
-            return [1f];
+            latest ??= SubmitLatest();
+            Assert.Equal(new[] { 3f }, await latest.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(["first", "latest"], ran.ToArray());
         });
-        await started.Task;
-        var second = queue.SubmitAsync(_ => Record(ran, "second", 2f));
-        var third = queue.SubmitAsync(_ => Record(ran, "third", 3f));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
-        release.SetResult();
-        Assert.Equal(new[] { 3f }, await third.WaitAsync(TimeSpan.FromSeconds(5)));
-        lock (ran)
-        {
-            Assert.Equal(new[] { "first", "third" }, ran);
-        }
-    }
-
-    [Fact]
-    public async Task CancellingAPendingQueryNeverRunsIt()
-    {
-        var queue = new LatestQueryQueue();
-        var release = new TaskCompletionSource();
-        var started = new TaskCompletionSource();
-        var ran = false;
-        var active = queue.SubmitAsync(async _ =>
-        {
-            started.SetResult();
-            await release.Task;
-            return [1f];
-        });
-        await started.Task;
-        using var cancel = new CancellationTokenSource();
-        var pending = queue.SubmitAsync(_ =>
-        {
-            ran = true;
-            return Task.FromResult(new[] { 2f });
-        }, cancel.Token);
-        await cancel.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        release.SetResult();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => active);
-        // A later query still gets served.
-        Assert.Equal(new[] { 9f }, await queue.SubmitAsync(_ => Task.FromResult(new[] { 9f })).WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.False(ran);
-    }
-
-    private static Task<float[]> Record(List<string> ran, string name, float value)
-    {
-        lock (ran)
-        {
-            ran.Add(name);
-        }
-
-        return Task.FromResult(new[] { value });
     }
 }

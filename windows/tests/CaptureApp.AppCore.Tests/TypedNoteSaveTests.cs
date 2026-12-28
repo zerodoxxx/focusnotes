@@ -32,44 +32,35 @@ public sealed class TypedNoteSaveTests
     }
 
     [Fact]
-    public async Task RetryAfterDraftCleanupFailureKeepsTheWrittenNote()
+    public async Task RetryAfterDraftCleanupFailureKeepsTheWrittenNoteAndConsumesTheDraft()
     {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-        var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
+        await Assert.AllAsync(new[] { false, true }, async changedFolder =>
+        {
+            using var temp = new TempDirectory();
+            using var pipeline = TestPipeline.Open(temp);
+            var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+            var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
 
-        File.Move(picked.Url, picked.Url + ".bak");
-        Directory.CreateDirectory(picked.Url);
-        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
-        Assert.Single(pipeline.Journal.RecordPaths());
-        Assert.Equal(draft, pipeline.Drafts.Load());
-        Directory.Delete(picked.Url);
-        File.Move(picked.Url + ".bak", picked.Url);
+            if (!changedFolder)
+            {
+                File.Move(picked.Url, picked.Url + ".bak");
+                Directory.CreateDirectory(picked.Url);
+                await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
+                Assert.Single(pipeline.Journal.RecordPaths());
+                Assert.Equal(draft, pipeline.Drafts.Load());
+                Directory.Delete(picked.Url);
+                File.Move(picked.Url + ".bak", picked.Url);
+            }
 
-        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft));
-        Assert.Equal(job.Prepared.Capture.Id, saved.CaptureId);
-        Assert.Equal(picked, saved.Destination);
-        Assert.Equal(original, File.ReadAllText(picked.Url));
-        Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Automatic.md")));
-        Assert.Empty(pipeline.Journal.RecordPaths());
-        Assert.Empty(pipeline.Drafts.Load());
-    }
-
-    [Fact]
-    public async Task CleanupAfterFolderChangeConsumesTheSubmittedDraft()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-        var (draft, picked, job, original) = await FailDraftCleanup(pipeline);
-
-        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft, outsideSession: true, folder: new NoteFolder("Work")));
-        Assert.Equal(job.Prepared.Capture.Id, saved.CaptureId);
-        Assert.Equal(picked, saved.Destination);
-        Assert.Equal(original, File.ReadAllText(picked.Url));
-        Assert.Empty(pipeline.Drafts.Load());
-        Assert.Empty(pipeline.Journal.RecordPaths());
+            var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft,
+                outsideSession: changedFolder, folder: changedFolder ? new NoteFolder("Work") : null));
+            Assert.Equal(job.Prepared.Capture.Id, saved.CaptureId);
+            Assert.Equal(picked, saved.Destination);
+            Assert.Equal(original, File.ReadAllText(picked.Url));
+            Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Automatic.md")));
+            Assert.Empty(pipeline.Journal.RecordPaths());
+            Assert.Empty(pipeline.Drafts.Load());
+        });
     }
 
     [Fact]
@@ -124,7 +115,7 @@ public sealed class TypedNoteSaveTests
     }
 
     [Fact]
-    public async Task SaveAsNewReplacesAFailedAppendBeforeReplay()
+    public async Task SaveAsNewReplacesFailedAppendAndRetriesFailedJournalReservation()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -151,25 +142,19 @@ public sealed class TypedNoteSaveTests
         Assert.Equal("# Original\n", File.ReadAllText(blocked));
         Assert.Single(pipeline.Index.Search("replacementneedle"));
         Assert.Empty(pipeline.Drafts.Load());
-    }
 
-    [Fact]
-    public async Task SaveAsNewRetriesTheSameReservedPathWhenJournalingFailed()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-        const string draft = "# Existing\n\nretryneedle";
+        Directory.Delete(pipeline.Journal.DirectoryPath);
+        const string reservedDraft = "# Existing\n\nretryneedle";
         File.WriteAllText(Path.Combine(pipeline.Vault.Root, "Existing.md"), "# Existing\n");
         File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
-        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, newNote: true));
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(reservedDraft, newNote: true));
         Assert.Null(coordinator.CommitTail);
         var reserved = Assert.Single(pipeline.Service.ReservedNoteUrls);
         Assert.Equal("Existing 2.md", Path.GetFileName(reserved));
         File.Delete(pipeline.Journal.DirectoryPath);
 
-        var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft, newNote: true));
-        Assert.Equal(reserved, saved.Destination.Url);
+        var reservedSaved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(reservedDraft, newNote: true));
+        Assert.Equal(reserved, reservedSaved.Destination.Url);
         Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Existing 3.md")));
         Assert.Equal(1, File.ReadAllText(reserved).Split("<!-- note:").Length - 1);
         Assert.Empty(pipeline.Journal.RecordPaths());
@@ -177,7 +162,7 @@ public sealed class TypedNoteSaveTests
     }
 
     [Fact]
-    public async Task FailedSubheadingSaveClearsTheCommitTail()
+    public async Task FailedSubheadingsRetryOrDrainOnceAcrossQuit()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -189,37 +174,24 @@ public sealed class TypedNoteSaveTests
 
         Assert.NotNull(await coordinator.AddSubheadingAsync("Tradeoffs"));
         Assert.Null(coordinator.CommitTail);
-    }
-
-    [Fact]
-    public async Task RetypedFailedSubheadingIsWrittenOnceAcrossQuit()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        Directory.Delete(pipeline.Journal.DirectoryPath);
         File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
-        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Tradeoffs"));
+        await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Limits"));
+        Assert.Null(coordinator.CommitTail);
         File.Delete(pipeline.Journal.DirectoryPath);
 
         // The retyped heading retries the failed capture and id, so the quit drain has nothing left to write.
-        Assert.NotNull(await coordinator.AddSubheadingAsync("## Tradeoffs "));
-        Assert.True(await coordinator.BeginTermination());
-        Assert.Equal(1, File.ReadAllText(pipeline.Vault.InboxUrl).Split("## Tradeoffs").Length - 1);
-    }
-
-    [Fact]
-    public async Task DifferentRetypedSubheadingKeepsTheFailedOneForTheQuitDrain()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        Assert.NotNull(await coordinator.AddSubheadingAsync("## Limits "));
+        Assert.Null(coordinator.CommitTail);
+        Directory.Delete(pipeline.Journal.DirectoryPath);
         File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Alpha"));
         File.Delete(pipeline.Journal.DirectoryPath);
-
         Assert.NotNull(await coordinator.AddSubheadingAsync("Beta"));
         Assert.True(await coordinator.BeginTermination());
         var inbox = File.ReadAllText(pipeline.Vault.InboxUrl);
+        Assert.Equal(1, inbox.Split("## Tradeoffs").Length - 1);
+        Assert.Equal(1, inbox.Split("## Limits").Length - 1);
         Assert.Equal(1, inbox.Split("## Alpha").Length - 1);
         Assert.Equal(1, inbox.Split("## Beta").Length - 1);
     }

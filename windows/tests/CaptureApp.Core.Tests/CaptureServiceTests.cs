@@ -11,6 +11,11 @@ public sealed class CaptureServiceTests
     public void DefaultCaptureCanBePreparedWithoutListingAnUnavailableVault()
     {
         using var e = new CheckVault();
+        var capture = CheckVault.Capture("queue while vault is detached");
+        var queued = e.Service.Prepare(capture, "Queued Note");
+        Assert.Equal(e.Vault.UrlForRelativePath("Queued Note.md"), queued.Destination.Url);
+        Assert.False(Directory.Exists(e.Vault.Root));
+
         File.WriteAllText(e.Vault.Root, "obstruction");
         var prepared = e.Service.Resolve(CheckVault.Capture(), new(), CheckVault.Zone);
         Assert.Equal(e.Vault.InboxUrl, prepared.Destination.Url);
@@ -24,7 +29,22 @@ public sealed class CaptureServiceTests
     public void QualifiedCaptureWaitsForExistingVaultBeforeChoosingFileCase()
     {
         using var e = new CheckVault(registry: true);
+        e.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}x");
+        Assert.Throws<ExternalNoteRegistryException>(() => e.Service.Prepare(CheckVault.Capture("queue while vault is detached")));
+        var scanned = false;
+        var error = Assert.Throws<ExternalNoteRegistryException>(() => CaptureService.LoadNotesForRouting(e.Vault.ExternalRegistrySnapshot, _ =>
+        {
+            scanned = true;
+            throw new VaultFileException(VaultFileError.Unavailable);
+        }));
+        Assert.Equal(ExternalNoteRegistryError.MalformedRegistry, error.Kind);
+        Assert.False(scanned);
+        Assert.Throws<VaultFileException>(() => CaptureService.LoadNotesForRouting(() => new(0, ["Desktop/Registered.md"]), _ => throw new VaultFileException(VaultFileError.Unavailable)));
+        Assert.Empty(CaptureService.LoadNotesForRouting(() => null, _ => throw new VaultFileException(VaultFileError.Unavailable)));
+        Assert.Empty(CaptureService.LoadNotesForRouting(() => new(0, []), _ => throw new VaultFileException(VaultFileError.Unavailable)));
+
         e.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}");
+        e.Vault.ExternalNoteRegistry!.InvalidateCache();
         var existing = e.Write("Science/Math.md", "# Math\n\nOriginal\n");
         var capture = CheckVault.Capture("Recovered");
         var note = CheckVault.Capture("science/math\nBody", CaptureContentKind.Note);
@@ -99,30 +119,6 @@ public sealed class CaptureServiceTests
         Assert.Equal(retry.Destination, saved.Destination);
         Assert.Equal(1, CheckVault.Count(CheckVault.Read(saved.Destination.Url), CheckVault.Marker(saved.CaptureId)));
         Assert.Equal(retry.Capture.CreatedAt, Assert.Single(NoteParser.Parse(CheckVault.Read(saved.Destination.Url), "Retry.md", "", CheckVault.Zone).Blocks).CreatedAt);
-    }
-
-    [Fact]
-    public void OfflinePreparationDoesNotCreateRootAndRegistryErrorsFailClosed()
-    {
-        using var e = new CheckVault();
-        var capture = CheckVault.Capture("queue while vault is detached");
-        var queued = e.Service.Prepare(capture, "Queued Note");
-        Assert.Equal(e.Vault.UrlForRelativePath("Queued Note.md"), queued.Destination.Url);
-        Assert.False(Directory.Exists(e.Vault.Root));
-        using var external = new CheckVault(registry: true);
-        external.WriteRegistry("{\"version\":1,\"paths\":[\"Desktop/Registered.md\"]}x");
-        Assert.Throws<ExternalNoteRegistryException>(() => external.Service.Prepare(capture));
-        var scanned = false;
-        var error = Assert.Throws<ExternalNoteRegistryException>(() => CaptureService.LoadNotesForRouting(external.Vault.ExternalRegistrySnapshot, _ =>
-        {
-            scanned = true;
-            throw new VaultFileException(VaultFileError.Unavailable);
-        }));
-        Assert.Equal(ExternalNoteRegistryError.MalformedRegistry, error.Kind);
-        Assert.False(scanned);
-        Assert.Throws<VaultFileException>(() => CaptureService.LoadNotesForRouting(() => new(0, ["Desktop/Registered.md"]), _ => throw new VaultFileException(VaultFileError.Unavailable)));
-        Assert.Empty(CaptureService.LoadNotesForRouting(() => null, _ => throw new VaultFileException(VaultFileError.Unavailable)));
-        Assert.Empty(CaptureService.LoadNotesForRouting(() => new(0, []), _ => throw new VaultFileException(VaultFileError.Unavailable)));
     }
 
     [Fact]

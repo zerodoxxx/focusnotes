@@ -8,78 +8,79 @@ public sealed class FetchScriptTests
 {
     private const string Hash = "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d";
 
-    [Theory]
-    [InlineData("empty")]
-    [InlineData("metadata")]
-    [InlineData("commented-metadata")]
-    [InlineData("revision")]
-    [InlineData("partial")]
-    [InlineData("malformed")]
-    [InlineData("duplicate")]
-    [InlineData("comment")]
-    [InlineData("extra-tokens")]
-    public async Task InvalidManifestFailsBeforeCreatingDestination(string scenario)
+    [Fact]
+    public async Task InvalidManifestsFailBeforeCreatingDestination()
     {
-        using var fixture = new FetchFixture();
-        var rows = fixture.Rows();
-        var source = scenario switch
+        string[] scenarios =
+        [
+            "empty", "metadata", "commented-metadata", "revision", "partial",
+            "malformed", "duplicate", "comment", "extra-tokens"
+        ];
+        await Assert.AllAsync(scenarios, async scenario =>
         {
-            "empty" => "",
-            "metadata" => rows,
-            "commented-metadata" => "// " + fixture.Header + rows,
-            "revision" => fixture.Header + rows,
-            "partial" => fixture.Header + fixture.Rows(9),
-            "malformed" => fixture.Header + rows.Replace(Hash, "invalid", StringComparison.Ordinal),
-            "duplicate" => fixture.Header + rows.Replace("model9.bin", "model0.bin", StringComparison.Ordinal),
-            "comment" => fixture.Header + string.Join("\n", rows.Split('\n').Select(row => "// " + row)),
-            "extra-tokens" => fixture.Header + rows.Replace("),", "), unexpected // comment", StringComparison.Ordinal),
-            _ => throw new InvalidOperationException()
-        };
-        File.WriteAllText(fixture.Manifest, source);
-        if (scenario == "revision")
-            File.WriteAllText(fixture.Config, "// const string Revision = \"test\";");
-        var (exitCode, output) = await fixture.Run();
-        Assert.True(exitCode != 0, output);
-        Assert.DoesNotContain("All semantic model files are present and verified", output);
-        Assert.False(Directory.Exists(fixture.Destination));
+            using var fixture = new FetchFixture();
+            var rows = fixture.Rows();
+            var source = scenario switch
+            {
+                "empty" => "",
+                "metadata" => rows,
+                "commented-metadata" => "// " + fixture.Header + rows,
+                "revision" => fixture.Header + rows,
+                "partial" => fixture.Header + fixture.Rows(9),
+                "malformed" => fixture.Header + rows.Replace(Hash, "invalid", StringComparison.Ordinal),
+                "duplicate" => fixture.Header + rows.Replace("model9.bin", "model0.bin", StringComparison.Ordinal),
+                "comment" => fixture.Header + string.Join("\n", rows.Split('\n').Select(row => "// " + row)),
+                "extra-tokens" => fixture.Header + rows.Replace("),", "), unexpected // comment", StringComparison.Ordinal),
+                _ => throw new InvalidOperationException()
+            };
+            File.WriteAllText(fixture.Manifest, source);
+            if (scenario == "revision")
+                File.WriteAllText(fixture.Config, "// const string Revision = \"test\";");
+            var (exitCode, output) = await fixture.Run();
+            Assert.True(exitCode != 0, output);
+            Assert.DoesNotContain("All semantic model files are present and verified", output);
+            Assert.False(Directory.Exists(fixture.Destination));
+        });
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MissingOrCorruptArtifactFailsWhenDownloadFails(bool corrupt)
+    [Fact]
+    public async Task MissingOrCorruptArtifactsFailWhenDownloadFails()
     {
-        using var fixture = new FetchFixture();
-        fixture.UseCurrentManifest();
-        var firstPath = ModelManifest.Current.ModelFiles[0].Path;
-        var target = Path.Combine(fixture.Destination, firstPath.Replace('/', Path.DirectorySeparatorChar));
-        if (corrupt)
+        await Assert.AllAsync(new[] { false, true }, async corrupt =>
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, "incorrect");
-        }
-        var (exitCode, output) = await fixture.Run();
-        Assert.True(exitCode != 0, output);
-        Assert.Contains($"Downloading {firstPath}", output);
-        Assert.Contains("Unexpected download", output);
-        Assert.DoesNotContain("All semantic model files are present and verified", output);
+            using var fixture = new FetchFixture();
+            fixture.UseCurrentManifest();
+            var firstPath = ModelManifest.Current.ModelFiles[0].Path;
+            var target = Path.Combine(fixture.Destination, firstPath.Replace('/', Path.DirectorySeparatorChar));
+            if (corrupt)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllText(target, "incorrect");
+            }
+            var (exitCode, output) = await fixture.Run();
+            Assert.True(exitCode != 0, output);
+            Assert.Contains($"Downloading {firstPath}", output);
+            Assert.Contains("Unexpected download", output);
+            Assert.DoesNotContain("All semantic model files are present and verified", output);
+        });
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ValidManifestVerifiesAllExistingFiles(bool trailingComments)
+    [Fact]
+    public async Task ValidManifestsVerifyAllExistingFiles()
     {
-        using var fixture = new FetchFixture();
-        var rows = fixture.Rows();
-        if (trailingComments) rows = string.Join("\n", rows.Split('\n').Select(row => row + " // model"));
-        File.WriteAllText(fixture.Manifest, fixture.Header + rows);
-        Directory.CreateDirectory(fixture.Destination);
-        for (var i = 0; i < 10; i++)
-            File.WriteAllText(Path.Combine(fixture.Destination, $"model{i}.bin"), "fixture");
-        var (exitCode, output) = await fixture.Run();
-        Assert.True(exitCode == 0, output);
-        Assert.Contains("All semantic model files are present and verified", output);
+        await Assert.AllAsync(new[] { false, true }, async trailingComments =>
+        {
+            using var fixture = new FetchFixture();
+            var rows = fixture.Rows();
+            if (trailingComments) rows = string.Join("\n", rows.Split('\n').Select(row => row + " // model"));
+            File.WriteAllText(fixture.Manifest, fixture.Header + rows);
+            Directory.CreateDirectory(fixture.Destination);
+            for (var i = 0; i < 10; i++)
+                File.WriteAllText(Path.Combine(fixture.Destination, $"model{i}.bin"), "fixture");
+            var (exitCode, output) = await fixture.Run();
+            Assert.True(exitCode == 0, output);
+            Assert.Contains("All semantic model files are present and verified", output);
+        });
     }
 
     private sealed class FetchFixture : IDisposable

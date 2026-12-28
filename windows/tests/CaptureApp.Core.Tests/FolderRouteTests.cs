@@ -5,31 +5,16 @@ namespace CaptureApp.Core.Tests;
 
 public sealed class FolderRouteTests
 {
-    [Theory]
-    [InlineData("")]
-    [InlineData("/Users/me")]
-    [InlineData("~/Notes")]
-    [InlineData("C:/Notes")]
-    [InlineData("a\\b")]
-    [InlineData("a//b")]
-    [InlineData("a/")]
-    [InlineData(".hidden")]
-    [InlineData("a/../b")]
-    [InlineData("a/./b")]
-    [InlineData(" a")]
-    [InlineData("a:b")]
-    [InlineData("a\n")]
-    [InlineData("CON")]
-    [InlineData("a.")]
-    public void FolderRejectsUnsafeOrSanitizedPaths(string raw)
-        => Assert.Throws<NotePathNameException>(() => new NoteFolder(raw));
-
     [Fact]
-    public void FolderBoundsAndDecodingCannotBypassValidation()
+    public void FolderRejectsUnsafeSanitizedAndOverlongPathsIncludingOnDecode()
     {
-        Assert.Throws<NotePathNameException>(() => new NoteFolder(string.Join('/', Enumerable.Repeat("x", 31))));
-        Assert.Throws<NotePathNameException>(() => new NoteFolder(new string('x', 121)));
-        Assert.Throws<NotePathNameException>(() => new NoteFolder(string.Join('/', Enumerable.Repeat(new string('x', 120), 6))));
+        string[] invalid =
+        [
+            "", "/Users/me", "~/Notes", "C:/Notes", "a\\b", "a//b", "a/", ".hidden", "a/../b", "a/./b",
+            " a", "a:b", "a\n", "CON", "a.", string.Join('/', Enumerable.Repeat("x", 31)), new string('x', 121),
+            string.Join('/', Enumerable.Repeat(new string('x', 120), 6))
+        ];
+        Assert.All(invalid, raw => Assert.Throws<NotePathNameException>(() => new NoteFolder(raw)));
         Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<NoteFolder>("{\"rawValue\":\"../escape\"}"));
         var folder = new NoteFolder("Work/Project");
         Assert.Equal(folder, JsonSerializer.Deserialize<NoteFolder>(JsonSerializer.Serialize(folder)));
@@ -78,6 +63,15 @@ public sealed class FolderRouteTests
     {
         using var e = new CheckVault(windowsRules: true);
         var folder = new NoteFolder("Work/Project");
+        foreach (var blank in new[] { "", "   ", "\n\t" })
+        {
+            Assert.Equal(NotePathNameError.EmptyPath, Assert.Throws<NotePathNameException>(() => e.Sessions.Start(blank)).Kind);
+            Assert.Equal(NotePathNameError.EmptyPath, Assert.Throws<NotePathNameException>(() => e.Sessions.StartInFolder(folder, blank)).Kind);
+        }
+        Assert.Null(e.Sessions.Current());
+        Assert.False(Directory.Exists(e.Vault.Root));
+        Assert.False(Directory.Exists(e.State));
+
         var first = e.Sessions.StartInFolder(folder, "  Planning  ");
         var second = e.Sessions.StartInFolder(new("work/project"), "planning");
         Assert.Equal("Sessions/Work/Project/Planning.md", first.NotePath);
@@ -110,20 +104,5 @@ public sealed class FolderRouteTests
         Assert.All(ambiguity.Candidates, candidate => Assert.Equal("Sessions/Work/Project", string.Join('/', candidate.NotePath.Split('/').SkipLast(1))));
         Assert.Equal(current, e.Sessions.Current());
         Assert.Equal(bytes, File.ReadAllBytes(e.Sessions.StateFileUrl));
-    }
-
-    [Fact]
-    public void BlankSessionNamesDoNotCreateVaultOrState()
-    {
-        using var e = new CheckVault(windowsRules: true);
-        var folder = new NoteFolder("Work/Project");
-        foreach (var blank in new[] { "", "   ", "\n\t" })
-        {
-            Assert.Equal(NotePathNameError.EmptyPath, Assert.Throws<NotePathNameException>(() => e.Sessions.Start(blank)).Kind);
-            Assert.Equal(NotePathNameError.EmptyPath, Assert.Throws<NotePathNameException>(() => e.Sessions.StartInFolder(folder, blank)).Kind);
-        }
-        Assert.Null(e.Sessions.Current());
-        Assert.False(Directory.Exists(e.Vault.Root));
-        Assert.False(Directory.Exists(e.State));
     }
 }

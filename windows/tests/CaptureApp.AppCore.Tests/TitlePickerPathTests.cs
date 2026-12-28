@@ -71,11 +71,12 @@ public sealed class TitlePickerPathTests
     }
 
     [Fact]
-    public async Task EachOfTwoRootNotesWithTheSameHeadingCanBePicked()
+    public async Task DuplicateHeadingChoicesAndRemovedNotePreserveThePickedDestination()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        var host = new HeadlessCaptureHost();
+        var coordinator = new CaptureCoordinator(pipeline, host);
         var vault = pipeline.Vault;
         File.WriteAllText(Path.Combine(vault.Root, "Biology.md"), "# Biology\n");
         File.WriteAllText(Path.Combine(vault.Root, "Biology 2.md"), "# Biology\n");
@@ -96,15 +97,7 @@ public sealed class TitlePickerPathTests
         Assert.DoesNotContain("second pick needle", File.ReadAllText(Path.Combine(vault.Root, "Biology.md")), StringComparison.Ordinal);
         Assert.DoesNotContain("first pick needle", File.ReadAllText(Path.Combine(vault.Root, "Biology 2.md")), StringComparison.Ordinal);
         Assert.DoesNotContain("pick needle", File.ReadAllText(vault.InboxUrl), StringComparison.Ordinal);
-    }
 
-    [Fact]
-    public async Task PickedNoteRemovedBeforeTheCommitKeepsTheCapture()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost();
-        var coordinator = new CaptureCoordinator(pipeline, host);
         var gone = Path.Combine(pipeline.Vault.Root, "Gone.md");
         File.WriteAllText(gone, "# Gone\n");
         var destination = new Destination(gone, "Gone", NoteKind.Note);

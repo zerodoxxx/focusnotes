@@ -6,53 +6,47 @@ namespace CaptureApp.Core.Tests;
 
 public sealed class LongNoteCollisionTests
 {
-    public static IEnumerable<object[]> BoundedLeaves =>
-    [
-        [new string('a', 120), new string('a', 118)],
-        [new string('計', 72) + "abcd", new string('計', 72) + "ab"],
-        [string.Concat(Enumerable.Repeat("😀", 55)), string.Concat(Enumerable.Repeat("😀", 54))]
-    ];
-
-    [Theory]
-    [MemberData(nameof(BoundedLeaves))]
-    public async Task SaveAsNewRetainsSuffixForLongAsciiAndMultibyteLeaves(string leaf, string numberedBase)
-    {
-        using var e = new CheckVault(windowsRules: true);
-        var original = CheckVault.Capture("# " + leaf + "\nbody", CaptureContentKind.Note);
-        var first = e.Service.PrepareNote(original, CheckVault.Zone);
-        var second = await Task.Run(() => e.Service.PrepareNote(original with { Id = Guid.NewGuid() }, CheckVault.Zone, newNote: true), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        var third = await Task.Run(() => e.Service.PrepareNote(original with { Id = Guid.NewGuid() }, CheckVault.Zone, newNote: true), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-
-        Assert.Equal(leaf + ".md", Path.GetFileName(first.Destination.Url));
-        Assert.Equal(numberedBase + " 2.md", Path.GetFileName(second.Destination.Url));
-        Assert.Equal(numberedBase + " 3.md", Path.GetFileName(third.Destination.Url));
-        Assert.True(second.CreatesNote);
-        Assert.True(third.CreatesNote);
-        foreach (var prepared in new[] { first, second, third })
-        {
-            var stem = Path.GetFileNameWithoutExtension(prepared.Destination.Url);
-            Assert.True(NoteTitle.Graphemes(stem).Count <= 120);
-            Assert.True(Encoding.UTF8.GetByteCount(stem) <= 220);
-        }
-    }
-
     [Fact]
-    public async Task SaveAsNewKeepsTheWholeRelativePathWithinTheByteLimit()
+    public async Task SaveAsNewReservesSuffixSpaceWithinBothLeafAndRelativePathLimits()
     {
-        using var e = new CheckVault(windowsRules: true);
         var folders = string.Join('/', Enumerable.Repeat(new string('d', 120), 7));
-        var leaf = new string('n', 53);
-        var name = folders + "/" + leaf;
-        Assert.Equal(NotePathName.MaximumRelativePathBytes, Encoding.UTF8.GetByteCount(name));
-        var original = CheckVault.Capture("# " + name + "\nbody", CaptureContentKind.Note);
-        var first = e.Service.PrepareNote(original, CheckVault.Zone);
-        var second = await Task.Run(() => e.Service.PrepareNote(original with { Id = Guid.NewGuid() }, CheckVault.Zone, newNote: true), TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        (string Name, string NumberedStem)[] cases =
+        [
+            (new string('a', 120), new string('a', 118)),
+            (new string('計', 72) + "abcd", new string('計', 72) + "ab"),
+            (string.Concat(Enumerable.Repeat("😀", 55)), string.Concat(Enumerable.Repeat("😀", 54))),
+            (folders + "/" + new string('n', 53), new string('n', 51))
+        ];
+        var token = TestContext.Current.CancellationToken;
+        await Assert.AllAsync(cases, async row =>
+        {
+            using var e = new CheckVault(windowsRules: true);
+            var original = CheckVault.Capture("# " + row.Name + "\nbody", CaptureContentKind.Note);
+            var first = e.Service.PrepareNote(original, CheckVault.Zone);
+            Assert.Equal(row.Name + ".md", e.Vault.NoteId(first.Destination.Url));
+            var nested = row.Name.Contains('/');
+            if (nested)
+                Assert.Equal(NotePathName.MaximumRelativePathBytes, Encoding.UTF8.GetByteCount(row.Name));
 
-        Assert.Equal(Path.GetDirectoryName(first.Destination.Url), Path.GetDirectoryName(second.Destination.Url));
-        Assert.Equal(new string('n', 51) + " 2.md", Path.GetFileName(second.Destination.Url));
-        Assert.Equal(NotePathName.MaximumRelativePathBytes, Encoding.UTF8.GetByteCount(e.Vault.NoteId(second.Destination.Url)[..^3]));
+            static void CheckStem(PreparedCapture prepared)
+            {
+                var stem = Path.GetFileNameWithoutExtension(prepared.Destination.Url);
+                Assert.True(NoteTitle.Graphemes(stem).Count <= 120);
+                Assert.True(Encoding.UTF8.GetByteCount(stem) <= 220);
+            }
+
+            CheckStem(first);
+            foreach (var suffix in new[] { 2, 3 })
+            {
+                var next = await Task.Run(() => e.Service.PrepareNote(original with { Id = Guid.NewGuid() },
+                    CheckVault.Zone, newNote: true), token).WaitAsync(TimeSpan.FromSeconds(5), token);
+                Assert.True(next.CreatesNote);
+                Assert.Equal(Path.GetDirectoryName(first.Destination.Url), Path.GetDirectoryName(next.Destination.Url));
+                Assert.Equal($"{row.NumberedStem} {suffix}.md", Path.GetFileName(next.Destination.Url));
+                if (nested)
+                    Assert.Equal(NotePathName.MaximumRelativePathBytes, Encoding.UTF8.GetByteCount(e.Vault.NoteId(next.Destination.Url)[..^3]));
+                CheckStem(next);
+            }
+        });
     }
 }

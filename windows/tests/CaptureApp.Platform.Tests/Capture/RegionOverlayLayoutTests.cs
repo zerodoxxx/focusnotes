@@ -15,57 +15,59 @@ namespace CaptureApp.Platform.Tests.Capture;
 [Collection("CaptureOverlay")]
 public sealed class RegionOverlayLayoutTests
 {
-    [Theory]
-    [InlineData(1.0)]
-    [InlineData(1.5)]
-    [InlineData(2.0)]
-    public void OverlayImagesFillTheMonitorDipBounds(double dpiScale)
+    [Fact]
+    public void OverlayImagesFillTheMonitorDipBounds()
     {
-        var imageSize = RunOnSta(() => MeasureOverlayImages(dpiScale));
-        var expectedWidth = 300 / dpiScale;
-        var expectedHeight = 150 / dpiScale;
-
-        Assert.Equal(2, imageSize.Length);
-        Assert.All(imageSize, size =>
+        double[] examples = [1.0, 1.5, 2.0];
+        Assert.All(examples, dpiScale =>
         {
-            Assert.Equal(expectedWidth, size.Width);
-            Assert.Equal(expectedHeight, size.Height);
+            var imageSize = RunOnSta(() => MeasureOverlayImages(dpiScale));
+            var expectedWidth = 300 / dpiScale;
+            var expectedHeight = 150 / dpiScale;
+
+            Assert.Equal(2, imageSize.Length);
+            Assert.All(imageSize, size =>
+            {
+                Assert.Equal(expectedWidth, size.Width);
+                Assert.Equal(expectedHeight, size.Height);
+            });
         });
     }
 
-    [Theory]
-    [InlineData(1.0)]
-    [InlineData(1.5)]
-    [InlineData(2.0)]
-    public void OverlayStartsDimmedBeforeASelection(double dpiScale)
+    [Fact]
+    public void OverlayStartsDimmedBeforeASelection()
     {
-        var pixel = RunOnSta(() =>
+        double[] examples = [1.0, 1.5, 2.0];
+        Assert.All(examples, dpiScale =>
         {
-            var pixels = new byte[300 * 150 * 4];
-            for (var offset = 0; offset < pixels.Length; offset += 4)
+            var pixel = RunOnSta(() =>
             {
-                pixels[offset + 2] = 255;
-                pixels[offset + 3] = 255;
-            }
-            var window = CreateOverlay(dpiScale, pixels);
-            try
-            {
-                var content = (UIElement)window.Content;
-                content.Measure(new WpfSize(window.Width, window.Height));
-                content.Arrange(new WpfRect(0, 0, window.Width, window.Height));
-                var bitmap = new RenderTargetBitmap(300, 150, dpiScale * 96, dpiScale * 96, PixelFormats.Pbgra32);
-                bitmap.Render(content);
-                var center = new byte[4];
-                bitmap.CopyPixels(new Int32Rect(150, 75, 1, 1), center, 4, 0);
-                return center;
-            }
-            finally { window.Close(); }
-        });
+                var pixels = new byte[300 * 150 * 4];
+                for (var offset = 0; offset < pixels.Length; offset += 4)
+                {
+                    pixels[offset + 2] = 255;
+                    pixels[offset + 3] = 255;
+                }
+                var window = CreateOverlay(dpiScale, pixels);
+                try
+                {
+                    var content = (UIElement)window.Content;
+                    content.Measure(new WpfSize(window.Width, window.Height));
+                    content.Arrange(new WpfRect(0, 0, window.Width, window.Height));
+                    var bitmap = new RenderTargetBitmap(300, 150, dpiScale * 96, dpiScale * 96, PixelFormats.Pbgra32);
+                    bitmap.Render(content);
+                    var center = new byte[4];
+                    bitmap.CopyPixels(new Int32Rect(150, 75, 1, 1), center, 4, 0);
+                    return center;
+                }
+                finally { window.Close(); }
+            });
 
-        Assert.Equal(0, pixel[0]);
-        Assert.Equal(0, pixel[1]);
-        Assert.InRange(pixel[2], (byte)136, (byte)138);
-        Assert.Equal(255, pixel[3]);
+            Assert.Equal(0, pixel[0]);
+            Assert.Equal(0, pixel[1]);
+            Assert.InRange(pixel[2], (byte)136, (byte)138);
+            Assert.Equal(255, pixel[3]);
+        });
     }
 
     private static (double Width, double Height)[] MeasureOverlayImages(double dpiScale)

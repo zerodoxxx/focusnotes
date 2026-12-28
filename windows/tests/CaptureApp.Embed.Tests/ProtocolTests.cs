@@ -7,7 +7,7 @@ namespace CaptureApp.Embed.Tests;
 public sealed class ProtocolTests
 {
     [Fact]
-    public void RequestEncodesSwiftFieldNamesAndOmitsNulls()
+    public void RequestsAndResponsesUseSwiftFieldNamesAndRejectMalformedLines()
     {
         var request = new EmbedRequest { Id = "A1", Operation = "embedDocuments", Texts = ["a", "é"], Title = "T", Dimensions = 128 };
         var line = EmbedProtocol.EncodeLine(request);
@@ -18,34 +18,28 @@ public sealed class ProtocolTests
         Assert.Equal(new[] { "dimensions", "id", "operation", "texts", "title" }, names);
         Assert.Equal(128, json.RootElement.GetProperty("dimensions").GetInt32());
         Assert.Equal("é", json.RootElement.GetProperty("texts")[1].GetString());
-    }
 
-    [Fact]
-    public void DecodesRequestsWrittenByTheSwiftClient()
-    {
         var swift = """{"id":"6F2A","operation":"embedImage","imagePNG":"AAEC","dimensions":256}""";
-        var request = EmbedProtocol.DecodeLine<EmbedRequest>(Encoding.UTF8.GetBytes(swift));
-        Assert.Equal(("6F2A", "embedImage", "AAEC", 256), (request.Id, request.Operation, request.ImagePng, request.Dimensions));
-        Assert.Null(request.Text);
-        Assert.Null(request.Texts);
-    }
+        var decodedRequest = EmbedProtocol.DecodeLine<EmbedRequest>(Encoding.UTF8.GetBytes(swift));
+        Assert.Equal(("6F2A", "embedImage", "AAEC", 256), (decodedRequest.Id, decodedRequest.Operation, decodedRequest.ImagePng, decodedRequest.Dimensions));
+        Assert.Null(decodedRequest.Text);
+        Assert.Null(decodedRequest.Texts);
 
-    [Fact]
-    public void ResponseRoundTripsAndMatchesTheSwiftShape()
-    {
         float[] vector = [0.5f, -0.25f, 1f];
         var response = EmbedResponse.Create("X", 256, [vector], processId: 42, visionLoaded: true);
-        var decoded = EmbedProtocol.DecodeLine<EmbedResponse>(EmbedProtocol.EncodeLine(response));
-        Assert.Equal(("X", Embedder.ModelID, 256, 42, true), (decoded.Id, decoded.ModelId, decoded.Dimensions, decoded.ProcessId, decoded.VisionLoaded));
-        Assert.Equal(vector, Float16Vectors.Decode(Convert.FromBase64String(decoded.Vectors!.Single()), 3).Take(3), new FloatComparer());
-        using var json = JsonDocument.Parse(EmbedProtocol.EncodeLine(response).AsMemory(0, EmbedProtocol.EncodeLine(response).Length - 1));
+        var decodedResponse = EmbedProtocol.DecodeLine<EmbedResponse>(EmbedProtocol.EncodeLine(response));
+        Assert.Equal(("X", Embedder.ModelID, 256, 42, true), (decodedResponse.Id, decodedResponse.ModelId, decodedResponse.Dimensions, decodedResponse.ProcessId, decodedResponse.VisionLoaded));
+        Assert.Equal(vector, Float16Vectors.Decode(Convert.FromBase64String(decodedResponse.Vectors!.Single()), 3).Take(3), new FloatComparer());
+        using var responseJson = JsonDocument.Parse(EmbedProtocol.EncodeLine(response).AsMemory(0, EmbedProtocol.EncodeLine(response).Length - 1));
         Assert.Equal(
             new[] { "dimensions", "id", "modelID", "processID", "vectors", "visionLoaded" },
-            json.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
+            responseJson.RootElement.EnumerateObject().Select(p => p.Name).Order().ToArray());
 
         var swiftResponse = $$"""{"id":"Y","modelID":"{{Embedder.ModelID}}","dimensions":256,"error":"boom","processID":7,"visionLoaded":false}""";
         var parsed = EmbedProtocol.DecodeLine<EmbedResponse>(Encoding.UTF8.GetBytes(swiftResponse));
         Assert.Equal(("boom", null), (parsed.Error, parsed.Vectors));
+        var error = Assert.Throws<EmbeddingException>(() => EmbedProtocol.DecodeLine<EmbedResponse>("{nope"u8));
+        Assert.Equal(EmbeddingErrorKind.Transport, error.Kind);
     }
 
     [Fact]
@@ -62,13 +56,6 @@ public sealed class ProtocolTests
         Assert.Throws<EmbeddingException>(() => Float16Vectors.Decode(new byte[3], 2));
         // Little-endian binary16: 1.0 is 0x3C00.
         Assert.Equal(new byte[] { 0x00, 0x3C }, Float16Vectors.Encode([1f]));
-    }
-
-    [Fact]
-    public void MalformedLineIsATransportError()
-    {
-        var error = Assert.Throws<EmbeddingException>(() => EmbedProtocol.DecodeLine<EmbedResponse>("{nope"u8));
-        Assert.Equal(EmbeddingErrorKind.Transport, error.Kind);
     }
 
     private sealed class FloatComparer : IEqualityComparer<float>

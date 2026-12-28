@@ -93,20 +93,29 @@ public sealed class WiringTests
         Assert.Null(QuickNoteView.ShortcutAction(Key.W, ModifierKeys.Control | ModifierKeys.Shift));
     }
 
-    [Theory]
-    [InlineData(ModifierKeys.None, true, InputSubmitAction.Submit)]
-    [InlineData(ModifierKeys.Control, true, InputSubmitAction.Alternate)]
-    [InlineData(ModifierKeys.Control, false, InputSubmitAction.Submit)]
-    [InlineData(ModifierKeys.Alt, true, InputSubmitAction.Ignore)]
-    [InlineData(ModifierKeys.Shift, true, InputSubmitAction.Ignore)]
-    [InlineData(ModifierKeys.Windows, true, InputSubmitAction.Ignore)]
-    [InlineData(ModifierKeys.Control | ModifierKeys.Shift, true, InputSubmitAction.Ignore)]
-    [InlineData(ModifierKeys.Control | ModifierKeys.Alt, true, InputSubmitAction.Ignore)]
-    public void SessionPickerEnterUsesControlOnlyForRename(ModifierKeys modifiers, bool hasAlternate, InputSubmitAction expected) =>
-        Assert.Equal(expected, InputPanelController.SubmissionAction(modifiers, hasAlternate));
+    [Fact]
+    public void SessionPickerEnterUsesControlOnlyForRename()
+    {
+        (ModifierKeys modifiers, bool hasAlternate, InputSubmitAction expected)[] examples =
+        [
+            (ModifierKeys.None, true, InputSubmitAction.Submit),
+            (ModifierKeys.Control, true, InputSubmitAction.Alternate),
+            (ModifierKeys.Control, false, InputSubmitAction.Submit),
+            (ModifierKeys.Alt, true, InputSubmitAction.Ignore),
+            (ModifierKeys.Shift, true, InputSubmitAction.Ignore),
+            (ModifierKeys.Windows, true, InputSubmitAction.Ignore),
+            (ModifierKeys.Control | ModifierKeys.Shift, true, InputSubmitAction.Ignore),
+            (ModifierKeys.Control | ModifierKeys.Alt, true, InputSubmitAction.Ignore),
+        ];
+        Assert.All(examples, example =>
+        {
+            var (modifiers, hasAlternate, expected) = example;
+            Assert.Equal(expected, InputPanelController.SubmissionAction(modifiers, hasAlternate));
+        });
+    }
 
     [Fact]
-    public void ToastMappingKeepsStyleTextAndHint()
+    public void ToastMappingKeepsStyleTextHintAndCaptureAction()
     {
         var toast = UiHost.Map(new AppToast(AppToastStyle.Warning, "Title", "Sub", "Ctrl+Q", "choose note", 6));
         Assert.Equal(ToastStyle.Warning, toast.Style);
@@ -115,13 +124,8 @@ public sealed class WiringTests
         Assert.Equal(new ToastHint("Ctrl+Q", "choose note"), toast.Hint);
         Assert.Equal(6, toast.DurationSeconds);
         Assert.Null(UiHost.Map(new AppToast(AppToastStyle.Success, "x")).Hint);
-    }
-
-    [Fact]
-    public void ToastMappingKeepsTheCaptureAction()
-    {
         var invoked = false;
-        var toast = UiHost.Map(new AppToast(AppToastStyle.Success, "Saved", Action: new("Add a thought", () => invoked = true)));
+        toast = UiHost.Map(new AppToast(AppToastStyle.Success, "Saved", Action: new("Add a thought", () => invoked = true)));
         Assert.NotNull(toast.Action);
         Assert.Equal("Add a thought", toast.Action.Title);
         toast.Action.Invoke();
@@ -177,18 +181,27 @@ public sealed class WiringTests
 
 public sealed class ForegroundTrackerTests
 {
-    [Theory]
-    [InlineData("Shell_TrayWnd", true)]
-    [InlineData("Shell_SecondaryTrayWnd", true)]
-    [InlineData("NotifyIconOverflowWindow", true)]
-    [InlineData("TopLevelWindowForOverflowXamlIsland", true)]
-    [InlineData("Progman", true)]
-    [InlineData("WorkerW", true)]
-    [InlineData("Notepad", false)]
-    [InlineData("Chrome_WidgetWin_1", false)]
-    [InlineData(null, false)]
-    public void ShellClassesAreNeverCaptureTargets(string? className, bool isShell) =>
-        Assert.Equal(isShell, ForegroundTracker.IsShellClass(className));
+    [Fact]
+    public void ShellClassesAreNeverCaptureTargets()
+    {
+        (string? className, bool isShell)[] examples =
+        [
+            ("Shell_TrayWnd", true),
+            ("Shell_SecondaryTrayWnd", true),
+            ("NotifyIconOverflowWindow", true),
+            ("TopLevelWindowForOverflowXamlIsland", true),
+            ("Progman", true),
+            ("WorkerW", true),
+            ("Notepad", false),
+            ("Chrome_WidgetWin_1", false),
+            (null, false),
+        ];
+        Assert.All(examples, example =>
+        {
+            var (className, isShell) = example;
+            Assert.Equal(isShell, ForegroundTracker.IsShellClass(className));
+        });
+    }
 }
 
 public sealed class MenuCaptureFlowTests
@@ -206,27 +219,26 @@ public sealed class MenuCaptureFlowTests
         public CaptureApp.Platform.Context.FrontmostContext CaptureContext() => new(ContextWindow, 7);
     }
 
-    private static async Task<(int Refused, int Captured)> Run(FakeProbe probe)
-    {
-        var (refused, captured, _) = await RunDetailed(probe);
-        return (refused, captured);
-    }
-
-    private static async Task<(int Refused, int Captured, bool? HadTarget)> RunDetailed(FakeProbe probe)
-    {
-        int refused = 0, captured = 0;
-        bool? hadTarget = null;
-        await new MenuCaptureFlow(probe).RunAsync(had => { refused++; hadTarget = had; }, _ => captured++, TimeSpan.FromMilliseconds(60));
-        return (refused, captured, hadTarget);
-    }
-
     [Fact]
-    public async Task OnlyAMissingTargetIsNoTextSelected()
+    public async Task CaptureFlowReportsWhyTheTargetCouldNotBeCaptured()
     {
-        Assert.False((await RunDetailed(new FakeProbe { Last = 0 })).HadTarget);
-        Assert.True((await RunDetailed(new FakeProbe { Restorable = false })).HadTarget);
-        Assert.True((await RunDetailed(new FakeProbe { ForegroundWindow = () => 5 })).HadTarget);
-        Assert.True((await RunDetailed(new FakeProbe { ContextWindow = 5 })).HadTarget);
+        (string Name, FakeProbe Probe, int Refused, int Captured, bool? HadTarget, int Brought)[] examples =
+        [
+            ("available", new(), 0, 1, null, 1),
+            ("missing", new() { Last = 0 }, 1, 0, false, 0),
+            ("unrestorable", new() { Restorable = false }, 1, 0, true, 0),
+            ("never foreground", new() { ForegroundWindow = () => 5 }, 1, 0, true, 1),
+            ("foreground changed", new() { ContextWindow = 5 }, 1, 0, true, 1)
+        ];
+        await Assert.AllAsync(examples, async example =>
+        {
+            int refused = 0, captured = 0;
+            bool? hadTarget = null;
+            await new MenuCaptureFlow(example.Probe).RunAsync(
+                had => { refused++; hadTarget = had; }, _ => captured++, TimeSpan.FromMilliseconds(60));
+            Assert.Equal((example.Refused, example.Captured, example.HadTarget, example.Brought),
+                (refused, captured, hadTarget, example.Probe.Brought));
+        });
     }
 
     [Fact]
@@ -239,37 +251,5 @@ public sealed class MenuCaptureFlowTests
         Assert.Equal(ForegroundTracker.Decision.Keep, ForegroundTracker.Decide(11, 10, "Shell_TrayWnd"));
         Assert.Equal(ForegroundTracker.Decision.Keep, ForegroundTracker.Decide(11, 10, "NotifyIconOverflowWindow"));
         Assert.Equal(ForegroundTracker.Decision.Track, ForegroundTracker.Decide(11, 10, "Notepad"));
-    }
-
-    [Fact]
-    public async Task HappyPathCapturesTheTargetWindow()
-    {
-        var probe = new FakeProbe();
-        Assert.Equal((0, 1), await Run(probe));
-        Assert.Equal(1, probe.Brought);
-    }
-
-    [Fact]
-    public async Task NoTargetOrUnrestorableTargetRefusesWithoutTouchingFocus()
-    {
-        var none = new FakeProbe { Last = 0 };
-        Assert.Equal((1, 0), await Run(none));
-        var gone = new FakeProbe { Restorable = false };
-        Assert.Equal((1, 0), await Run(gone));
-        Assert.Equal(0, none.Brought + gone.Brought);
-    }
-
-    [Fact]
-    public async Task TargetThatNeverComesForegroundRefusesAfterTheDeadline()
-    {
-        var probe = new FakeProbe { ForegroundWindow = () => 5 };
-        Assert.Equal((1, 0), await Run(probe));
-    }
-
-    [Fact]
-    public async Task ForegroundChangingBeforeTheContextReadRefuses()
-    {
-        var probe = new FakeProbe { ContextWindow = 5 };
-        Assert.Equal((1, 0), await Run(probe));
     }
 }

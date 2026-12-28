@@ -6,7 +6,7 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class UnsavedCapturesTests
 {
     [Fact]
-    public async Task CommitsSaveInOrderAndAFailedOneIsKeptUntilTheDrain()
+    public async Task InFlightCommitIsNotRetryableAndFailedCommitDrainsInOrder()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -19,6 +19,7 @@ public sealed class UnsavedCapturesTests
 
         // The first commit is still preparing, so the later ones must wait for it.
         var firstCommit = ledger.Commit(first.Prepared.Capture.Id, gate.Task, job => pipeline.Commit(job));
+        Assert.Null(await ledger.FindRetryAsync(job => job.Prepared.Capture.Content == CaptureContent.Text("firstneedle")));
         var failedCommit = ledger.Commit(failing.Prepared.Capture.Id, Task.FromResult(failing), job =>
         {
             Assert.True(firstCommit.IsCompletedSuccessfully);
@@ -47,22 +48,7 @@ public sealed class UnsavedCapturesTests
     }
 
     [Fact]
-    public async Task AnInFlightCommitIsNotARetryCandidate()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var ledger = pipeline.Unsaved;
-        var gate = new TaskCompletionSource<CaptureJob>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var queued = pipeline.PrepareText("queuedneedle", new CaptureSource());
-        var queuedCommit = ledger.Commit(queued.Prepared.Capture.Id, gate.Task, job => pipeline.Commit(job));
-        Assert.Null(await ledger.FindRetryAsync(job => job.Prepared.Capture.Content == CaptureContent.Text("queuedneedle")));
-        gate.SetResult(queued);
-        await queuedCommit;
-        Assert.Empty(pipeline.Journal.RecordPaths());
-    }
-
-    [Fact]
-    public async Task AnEquivalentRetryReusesTheFailedCaptureId()
+    public async Task RetryReusesTheFailedCaptureIdAndSupersededCapturesAreDiscarded()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -79,21 +65,14 @@ public sealed class UnsavedCapturesTests
         await ledger.DrainAsync(job => pipeline.Commit(job), () => false);
         Assert.Equal(1, File.ReadAllText(pipeline.Vault.InboxUrl).Split("retryneedle").Length - 1);
         Assert.Empty(pipeline.Journal.RecordPaths());
-    }
 
-    [Fact]
-    public async Task ASupersededFailedCaptureIsDiscarded()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var ledger = pipeline.Unsaved;
         var blocked = Path.Combine(pipeline.Vault.Root, "Blocked.md");
         Directory.CreateDirectory(blocked);
-        var failed = pipeline.PrepareText("supersededneedle", new CaptureSource(), "Blocked");
-        await Assert.ThrowsAnyAsync<IOException>(() => ledger.Commit(failed.Prepared.Capture.Id, Task.FromResult(failed), job => pipeline.Commit(job)));
+        var superseded = pipeline.PrepareText("supersededneedle", new CaptureSource(), "Blocked");
+        await Assert.ThrowsAnyAsync<IOException>(() => ledger.Commit(superseded.Prepared.Capture.Id, Task.FromResult(superseded), job => pipeline.Commit(job)));
         Assert.Single(pipeline.Journal.RecordPaths());
 
-        Assert.Null(await ledger.FindRetryAsync(_ => false, job => job.Prepared.Capture.Id == failed.Prepared.Capture.Id));
+        Assert.Null(await ledger.FindRetryAsync(_ => false, job => job.Prepared.Capture.Id == superseded.Prepared.Capture.Id));
         Assert.Empty(pipeline.Journal.RecordPaths());
         Directory.Delete(blocked);
         await ledger.DrainAsync(job => pipeline.Commit(job), () => false);

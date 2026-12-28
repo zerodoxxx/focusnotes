@@ -30,6 +30,9 @@ public sealed class VectorStoreTests
             Assert.Equal(hits[0].Score, hits[1].Score);
             Assert.Empty(store.Nearest(near, 0));
             Assert.Throws<EmbeddingException>(() => store.Nearest([1f], 1));
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Assert.Throws<OperationCanceledException>(() => store.Nearest(Basis(0), 1, cancelled.Token));
         }
 
         using var reopened = new VectorStore(path);
@@ -38,7 +41,7 @@ public sealed class VectorStoreTests
     }
 
     [Fact]
-    public void WritesFromAnotherConnectionInvalidateTheCache()
+    public void IndividualAndBatchWritesInvalidateBothConnectionCaches()
     {
         using var temp = new TempDirectory();
         var path = Path.Combine(temp.Path, "vectors.sqlite");
@@ -52,51 +55,7 @@ public sealed class VectorStoreTests
         Assert.Equal(new[] { "two" }, second.Keys());
         first.Upsert("two", Basis(3));
         Assert.Equal("two", first.Nearest(Basis(3), 1).Single().Key);
-    }
-
-    [Fact]
-    public void FingerprintsRoundTripAndOmitMissingOnes()
-    {
-        using var temp = new TempDirectory();
-        using var store = new VectorStore(Path.Combine(temp.Path, "vectors.sqlite"));
-        store.Upsert("with", Basis(0), "fp-1");
-        store.Upsert("without", Basis(1));
-        Assert.Equal(new Dictionary<string, string> { ["with"] = "fp-1" }, store.Fingerprints());
-        store.Upsert("with", Basis(0), "fp-2");
-        Assert.Equal("fp-2", store.Fingerprints()["with"]);
-        Assert.Throws<EmbeddingException>(() => store.Upsert("", Basis(0)));
-        Assert.Throws<EmbeddingException>(() => store.Upsert("k", Basis(0, 128)));
-    }
-
-    [Fact]
-    public void MetadataSnapshotIncludesNullFingerprintsWithoutDecodingVectors()
-    {
-        using var temp = new TempDirectory();
-        var path = Path.Combine(temp.Path, "vectors.sqlite");
-        using var store = new VectorStore(path);
-        store.Upsert("legacy", Basis(0));
-        store.Upsert("known", Basis(1), "fp");
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE embeddings SET vector = zeroblob(dims * 2) WHERE key = 'legacy'";
-        command.ExecuteNonQuery();
-
-        var snapshot = ((IVectorStore)store).MetadataSnapshot(CancellationToken.None);
-        Assert.Equal(new[] { "known", "legacy" }, snapshot.Keys);
-        Assert.Equal("fp", snapshot["known"]);
-        Assert.Null(snapshot["legacy"]);
-        Assert.Throws<EmbeddingException>(() => store.Keys());
-        Assert.Throws<EmbeddingException>(() => store.Nearest(Basis(0), 2));
-    }
-
-    [Fact]
-    public void BatchWritesRefreshBothConnectionsAndPreserveTieOrder()
-    {
-        using var temp = new TempDirectory();
-        var path = Path.Combine(temp.Path, "vectors.sqlite");
-        using var first = new VectorStore(path);
-        using var second = new VectorStore(path);
+        first.Remove(["two"]);
         first.Upsert("old", Basis(1));
         Assert.Single(first.Nearest(Basis(0), 10));
         Assert.Single(second.Nearest(Basis(0), 10));
@@ -108,26 +67,35 @@ public sealed class VectorStoreTests
     }
 
     [Fact]
-    public void StoresAreIsolatedByModelAndDimensions()
+    public void FingerprintsRoundTripAndMetadataDoesNotDecodeVectors()
     {
         using var temp = new TempDirectory();
         var path = Path.Combine(temp.Path, "vectors.sqlite");
-        using (var store = new VectorStore(path))
-        {
-            store.Upsert("k", Basis(0));
-        }
+        using var store = new VectorStore(path);
+        store.Upsert("with", Basis(0), "fp-1");
+        store.Upsert("without", Basis(1));
+        Assert.Equal(new Dictionary<string, string> { ["with"] = "fp-1" }, store.Fingerprints());
+        store.Upsert("with", Basis(0), "fp-2");
+        Assert.Equal("fp-2", store.Fingerprints()["with"]);
+        Assert.Throws<EmbeddingException>(() => store.Upsert("", Basis(0)));
+        Assert.Throws<EmbeddingException>(() => store.Upsert("k", Basis(0, 128)));
 
-        using (var other = new VectorStore(path, "different-model"))
-        {
-            Assert.Empty(other.Keys());
-        }
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE embeddings SET vector = zeroblob(dims * 2) WHERE key = 'without'";
+        command.ExecuteNonQuery();
 
-        using var again = new VectorStore(path, dimensions: 128);
-        Assert.Empty(again.Keys());
+        var snapshot = ((IVectorStore)store).MetadataSnapshot(CancellationToken.None);
+        Assert.Equal(new[] { "with", "without" }, snapshot.Keys);
+        Assert.Equal("fp-2", snapshot["with"]);
+        Assert.Null(snapshot["without"]);
+        Assert.Throws<EmbeddingException>(() => store.Keys());
+        Assert.Throws<EmbeddingException>(() => store.Nearest(Basis(0), 2));
     }
 
     [Fact]
-    public void ChangedModelFileSizesClearVectorsButUnchangedOnesKeepThem()
+    public void IdentityChangesClearVectorsButUnchangedFilesKeepThem()
     {
         using var temp = new TempDirectory();
         string[] ModelFiles(string name, int extra)
@@ -144,6 +112,22 @@ public sealed class VectorStoreTests
         }
 
         var path = Path.Combine(temp.Path, "identity.sqlite");
+        using (var store = new VectorStore(path))
+        {
+            store.Upsert("k", Basis(0));
+        }
+
+        using (var other = new VectorStore(path, "different-model"))
+        {
+            Assert.Empty(other.Keys());
+            other.Upsert("k", Basis(0));
+        }
+
+        using (var dimensions = new VectorStore(path, dimensions: 128))
+        {
+            Assert.Empty(dimensions.Keys());
+        }
+
         using (var a = new VectorStore(path, modelFiles: ModelFiles("a", 0)))
         {
             a.Upsert("v", Basis(0));
@@ -165,14 +149,4 @@ public sealed class VectorStoreTests
         Assert.Equal(new[] { "v" }, unstamped.Keys());
     }
 
-    [Fact]
-    public void CancelledSearchThrows()
-    {
-        using var temp = new TempDirectory();
-        using var store = new VectorStore(Path.Combine(temp.Path, "vectors.sqlite"));
-        store.Upsert("k", Basis(0));
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-        Assert.Throws<OperationCanceledException>(() => store.Nearest(Basis(0), 1, cancelled.Token));
-    }
 }

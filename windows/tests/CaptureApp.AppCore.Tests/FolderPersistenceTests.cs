@@ -1,4 +1,3 @@
-using System.Text.Json;
 using CaptureApp.Core;
 using Xunit;
 
@@ -7,10 +6,22 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class FolderPersistenceTests
 {
     [Fact]
-    public void DraftPreservesFolderAcrossScheduledPinFlushAndCompletion()
+    public void DraftMigratesLegacyAndPreservesFolderAcrossFlushCompletionAndRecovery()
     {
         using var temp = new TempDirectory();
         using var drafts = new NoteDraftStore(temp.Path, debounceInterval: TimeSpan.FromMinutes(1));
+        File.WriteAllText(drafts.LegacyUrl, "legacy draft");
+        Assert.Equal(new NoteDraftSnapshot("legacy draft", false), drafts.LoadSnapshot());
+        drafts.Store("legacy draft", true);
+        Assert.False(File.Exists(drafts.LegacyUrl));
+        using (var legacyReload = new NoteDraftStore(temp.Path))
+            Assert.Equal(new NoteDraftSnapshot("legacy draft", true), legacyReload.LoadSnapshot());
+        var corruptPath = Path.Combine(temp.Path, NoteDraftStore.CorruptFileName);
+        File.WriteAllText(drafts.Url, "{ invalid");
+        Assert.Equal(new NoteDraftSnapshot("", false), drafts.LoadSnapshot());
+        Assert.Equal("{ invalid", File.ReadAllText(corruptPath));
+        Assert.False(File.Exists(drafts.Url));
+
         var a = new NoteFolder("Work/A");
         var b = new NoteFolder("Work/B");
         drafts.ScheduleStore("older", folder: a);
@@ -46,16 +57,12 @@ public sealed class FolderPersistenceTests
         drafts.FlushScheduledStore(" \n", folder: a);
         Assert.False(File.Exists(drafts.Url));
         Assert.Null(drafts.LoadSnapshot().Folder);
-    }
 
-    [Fact]
-    public void UnsafeSerializedFolderIsQuarantinedAndLegacyDraftStillLoads()
-    {
-        using var temp = new TempDirectory();
-        using var drafts = new NoteDraftStore(temp.Path);
-        File.WriteAllText(drafts.Url, "{\"text\":\"unsafe\",\"pinOnSave\":true,\"folder\":{\"rawValue\":\"../escape\"}}");
+        var unsafeDraft = """{"text":"unsafe","pinOnSave":true,"folder":{"rawValue":"../escape"}}"""u8.ToArray();
+        File.WriteAllBytes(drafts.Url, unsafeDraft);
         Assert.Empty(drafts.Load());
-        Assert.True(File.Exists(Path.Combine(temp.Path, NoteDraftStore.CorruptFileName)));
+        Assert.Equal(unsafeDraft, File.ReadAllBytes(corruptPath));
+        Assert.False(File.Exists(drafts.Url));
         File.WriteAllText(drafts.Url, "{\"text\":\"legacy\",\"pinOnSave\":true}");
         Assert.Equal(new("legacy", true), drafts.LoadSnapshot());
     }

@@ -96,5 +96,6 @@ public sealed class RuntimeReliabilityTests
         Assert.Contains("PASS  watcher change reindexed", report, StringComparison.Ordinal);
         Assert.Contains("PASS  shutdown drain passed", report, StringComparison.Ordinal);
         Assert.Contains("PASS  controller shutdown drain", report, StringComparison.Ordinal);
+        Assert.Contains("PASS  controller in-flight quit recovered", report, StringComparison.Ordinal);
     }
 }

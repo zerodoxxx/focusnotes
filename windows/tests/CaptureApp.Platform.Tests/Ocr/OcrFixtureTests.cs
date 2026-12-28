@@ -76,31 +76,22 @@ public sealed class OcrFixtureTests
         Assert.Contains("return sorted.filter { !$0.content.isEmpty }", code.Text, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("diagram.png")]
-    [InlineData("gradient.png")]
-    [InlineData("table.png")]
-    [Trait("Needs", "OcrModels")]
-    public void DiagramGradientAndTableFixturesStayImages(string fixtureName)
-    {
-        using var engine = CreateEngineAndRequireModels();
-        var path = Path.Combine(FindRepositoryRoot(), "conformance", "ocr", "fixtures", fixtureName);
-        var result = engine.Recognize(File.ReadAllBytes(path), TestContext.Current.CancellationToken);
-
-        Assert.Equal(CaptureDecision.Image, CaptureClassifier.Classify(result).Decision);
-    }
-
     [Fact]
     [Trait("Needs", "OcrModels")]
-    public void EmptyFixtureStaysImageWithZeroCoverage()
+    public void NonTextFixturesStayImages()
     {
         using var engine = CreateEngineAndRequireModels();
-        var path = Path.Combine(FindRepositoryRoot(), "conformance", "ocr", "fixtures", "empty.png");
-        var result = engine.Recognize(File.ReadAllBytes(path), TestContext.Current.CancellationToken);
-
-        Assert.Empty(result.Lines);
-        Assert.Equal(0.0, result.Coverage);
-        Assert.Equal(CaptureDecision.Image, CaptureClassifier.Classify(result).Decision);
+        var fixtures = Path.Combine(FindRepositoryRoot(), "conformance", "ocr", "fixtures");
+        Assert.All(new[] { "diagram.png", "gradient.png", "table.png", "empty.png" }, name =>
+        {
+            var result = engine.Recognize(File.ReadAllBytes(Path.Combine(fixtures, name)), TestContext.Current.CancellationToken);
+            Assert.Equal(CaptureDecision.Image, CaptureClassifier.Classify(result).Decision);
+            if (name == "empty.png")
+            {
+                Assert.Empty(result.Lines);
+                Assert.Equal(0.0, result.Coverage);
+            }
+        });
     }
 
     [Fact]
