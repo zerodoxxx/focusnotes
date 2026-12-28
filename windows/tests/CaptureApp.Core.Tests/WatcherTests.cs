@@ -241,8 +241,10 @@ public sealed class WatcherTests
     [Fact]
     public void WatcherCoalescesAtLatencyAndCancelsPendingBatchesOnStop()
     {
-        using var e = new CheckVault();
+        using var e = new CheckVault(registry: true);
         e.Vault.Prepare();
+        var external = e.Write("External.md", "original", home: true);
+        e.Vault.ExternalNoteRegistry!.Register("External.md");
         var recorder = new Recorder();
         using var watcher = new VaultWatcher(e.Vault, recorder.Append, 0.25);
         watcher.Start();
@@ -264,6 +266,10 @@ public sealed class WatcherTests
         offset = recorder.Count;
         e.Write("Restart.md", "restart");
         recorder.Wait(c => c.NotesChanged.Contains("Restart.md"), offset);
+
+        // Queue the external rescan before Stop without waiting for the native notification.
+        File.WriteAllText(external, "pending external edit");
+        watcher.SimulateErrorForChecks(e.Home);
         watcher.Stop();
         offset = recorder.Count;
         e.Write("AfterStop.md", "stopped");

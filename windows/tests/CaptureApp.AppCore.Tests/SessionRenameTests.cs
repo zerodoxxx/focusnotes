@@ -310,63 +310,50 @@ public sealed class SessionRenameTests
     }
 
     [Fact]
-    public void FailedSessionPersistenceBlocksStaleWritesUntilDurableRenameRecoverySucceeds()
+    public void PendingRenameBlocksStaleWritesUntilSessionStateOrPinsAreRepaired()
     {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var original = pipeline.Sessions.Start("Standup");
-        var job = pipeline.PrepareText("retainthroughfailure", new CaptureSource());
-        pipeline.Stage(job);
-        pipeline.Pins.Set(original.NotePath, true);
-        File.Delete(pipeline.Sessions.StateFileUrl);
-        Directory.CreateDirectory(pipeline.Sessions.StateFileUrl);
+        Assert.All(new[] { "session state", "pins" }, blocked =>
+        {
+            using var temp = new TempDirectory();
+            using var pipeline = TestPipeline.Open(temp);
+            var original = pipeline.Sessions.Start("Standup");
+            var job = pipeline.PrepareText("retainthroughfailure", new CaptureSource());
+            pipeline.Stage(job);
+            pipeline.Pins.Set(original.NotePath, true);
+            var stateFile = pipeline.Sessions.StateFileUrl;
+            string? pinBackup = null;
+            if (blocked == "pins")
+                pinBackup = BlockPins(pipeline);
+            else
+            {
+                File.Delete(stateFile);
+                Directory.CreateDirectory(stateFile);
+            }
 
-        Assert.True(pipeline.RenameSession(Candidate(original), "Daily sync").IdentityUpdatePending);
-        var newPath = "Sessions/Daily sync.md";
-        Assert.False(File.Exists(pipeline.Vault.ManagedUrl(original.NotePath)));
-        Assert.True(File.Exists(pipeline.Vault.ManagedUrl(newPath)));
-        Assert.Equal(newPath, pipeline.Sessions.Current()?.NotePath);
-        Assert.NotNull(Record.Exception(() => pipeline.Commit(job)));
-        Assert.False(File.Exists(pipeline.Vault.ManagedUrl(original.NotePath)));
-        Assert.Single(pipeline.Journal.RecordPaths());
+            Assert.True(pipeline.RenameSession(Candidate(original), "Daily sync").IdentityUpdatePending);
+            const string newPath = "Sessions/Daily sync.md";
+            var intent = IntentPath(pipeline.StateDirectory);
+            var oldFile = pipeline.Vault.ManagedUrl(original.NotePath);
+            Assert.True(File.Exists(intent));
+            Assert.False(File.Exists(oldFile));
+            Assert.True(File.Exists(pipeline.Vault.ManagedUrl(newPath)));
+            Assert.Equal(newPath, pipeline.Sessions.Current()?.NotePath);
+            Assert.NotNull(Record.Exception(() => pipeline.Commit(job)));
+            Assert.False(File.Exists(oldFile));
+            Assert.Single(pipeline.Journal.RecordPaths());
 
-        Directory.Delete(pipeline.Sessions.StateFileUrl);
-        var saved = pipeline.Commit(job);
-        Assert.Equal(pipeline.Vault.ManagedUrl(newPath), saved.Destination.Url);
-        Assert.False(File.Exists(pipeline.Vault.ManagedUrl(original.NotePath)));
-        Assert.False(pipeline.Pins.IsPinned(original.NotePath));
-        Assert.True(pipeline.Pins.IsPinned(newPath));
-        Assert.Empty(pipeline.Journal.RecordPaths());
-        Assert.Single(pipeline.Index.Search("retainthroughfailure"));
-    }
+            if (pinBackup is not null) RepairPins(pipeline, pinBackup);
+            else Directory.Delete(stateFile);
 
-    [Fact]
-    public void UnreadablePinsRetainRenameIntentAndMigrateAfterRepair()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var original = pipeline.Sessions.Start("Standup");
-        var job = pipeline.PrepareText("retainpinthroughfailure", new CaptureSource());
-        pipeline.Stage(job);
-        pipeline.Pins.Set(original.NotePath, true);
-        var pinBackup = Path.Combine(pipeline.StateDirectory, "pinned-backup.json");
-        File.Move(pipeline.Pins.Url, pinBackup);
-        Directory.CreateDirectory(pipeline.Pins.Url);
-
-        Assert.True(pipeline.RenameSession(Candidate(original), "Daily sync").IdentityUpdatePending);
-        Assert.True(File.Exists(IntentPath(pipeline.StateDirectory)));
-        Assert.False(File.Exists(pipeline.Vault.ManagedUrl(original.NotePath)));
-        Assert.NotNull(Record.Exception(() => pipeline.Commit(job)));
-        Assert.Single(pipeline.Journal.RecordPaths());
-
-        Directory.Delete(pipeline.Pins.Url);
-        File.Move(pinBackup, pipeline.Pins.Url);
-        var saved = pipeline.Commit(job);
-        Assert.Equal(pipeline.Vault.ManagedUrl("Sessions/Daily sync.md"), saved.Destination.Url);
-        Assert.False(pipeline.Pins.IsPinned(original.NotePath));
-        Assert.True(pipeline.Pins.IsPinned("Sessions/Daily sync.md"));
-        Assert.False(File.Exists(IntentPath(pipeline.StateDirectory)));
-        Assert.Empty(pipeline.Journal.RecordPaths());
+            var saved = pipeline.Commit(job);
+            Assert.Equal(pipeline.Vault.ManagedUrl(newPath), saved.Destination.Url);
+            Assert.False(File.Exists(oldFile));
+            Assert.False(pipeline.Pins.IsPinned(original.NotePath));
+            Assert.True(pipeline.Pins.IsPinned(newPath));
+            Assert.False(File.Exists(intent));
+            Assert.Empty(pipeline.Journal.RecordPaths());
+            Assert.Single(pipeline.Index.Search("retainthroughfailure"));
+        });
     }
 
     [Fact]

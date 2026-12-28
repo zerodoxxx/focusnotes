@@ -45,20 +45,6 @@ public sealed class VaultNamingWindowsTests
     }
 
     [Fact]
-    public void LegacyFlatFallbackStillAppliesToLegalWindowsNames()
-    {
-        foreach (var (name, stem) in new[] { ("TODO/", "TODO-"), ("a//b", "a--b"), ("pros / cons", "pros - cons"), ("TODO\\", "TODO-") })
-        {
-            var note = new TypedNote("# " + name + "\nBody", CheckVault.Now, CheckVault.Zone, Windows);
-            Assert.Equal(stem, note.PathName!.LeafName);
-        }
-        Assert.Equal("Read https---x.com", new TypedNote("# Read https://x.com\nBody", CheckVault.Now, CheckVault.Zone, Windows).PathName!.LeafName);
-        var drive = new TypedNote("# C:\\Users\\me\\Note\nBody", CheckVault.Now, CheckVault.Zone, Windows);
-        Assert.Null(drive.PathName);
-        Assert.Equal(NotePathNameError.InvalidComponent, drive.PathNameError);
-    }
-
-    [Fact]
     public void QuickNoteTitlesWithReservedCharactersSaveAndReopenByTheirOriginalHeading()
     {
         using var e = new CheckVault(windowsRules: true);

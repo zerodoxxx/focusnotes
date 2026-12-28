@@ -47,16 +47,24 @@ public sealed class AcquisitionWaitTests
             var release = new TaskCompletionSource<PendingCapture?>(TaskCreationOptions.RunContinuationsAsynchronously);
             Assert.True(coordinator.BeginAcquisition(() => release.Task));
 
-            Task<Session?> operation = change switch
+            async Task<Session?> ChangeSessionAsync()
             {
-                "end" => Task.Run(async () => { await coordinator.EndSessionAsync(session); return (Session?)null; }),
-                "start" => Task.Run(async () => (Session?)await coordinator.StartSessionAsync("Kinetics")),
-                "quit" => Task.Run(async () => (Session?)await coordinator.StartSessionAsync("Kinetics")),
-                "folder" => Task.Run(async () => (Session?)await coordinator.StartFolderSessionAsync("Work", "Kinetics")),
-                _ => Task.Run(async () => (Session?)await coordinator.ResumeSessionAsync(
-                    new SessionCandidate(earlier!.Name, earlier.NotePath, DateTimeOffset.UtcNow))),
-            };
-            await Task.Delay(100, TestContext.Current.CancellationToken);
+                if (change == "end")
+                {
+                    await coordinator.EndSessionAsync(session);
+                    return null;
+                }
+                return change switch
+                {
+                    "start" or "quit" => await coordinator.StartSessionAsync("Kinetics"),
+                    "folder" => await coordinator.StartFolderSessionAsync("Work", "Kinetics"),
+                    "resume" => await coordinator.ResumeSessionAsync(new SessionCandidate(earlier!.Name, earlier.NotePath, earlier.StartedAt)),
+                    _ => throw new ArgumentOutOfRangeException(nameof(change))
+                };
+            }
+
+            // Enter the operation synchronously up to its first await while acquisition is blocked.
+            var operation = ChangeSessionAsync();
             Assert.False(operation.IsCompleted);
 
             if (change == "quit")
@@ -95,8 +103,7 @@ public sealed class AcquisitionWaitTests
             var release = new TaskCompletionSource<PendingCapture?>(TaskCreationOptions.RunContinuationsAsynchronously);
             Assert.True(coordinator.BeginAcquisition(() => release.Task));
 
-            var add = Task.Run(() => kind == "subheading" ? coordinator.AddSubheadingAsync(text) : coordinator.AddNoteAsync(text), TestContext.Current.CancellationToken);
-            await Task.Delay(100, TestContext.Current.CancellationToken);
+            var add = kind == "subheading" ? coordinator.AddSubheadingAsync(text) : coordinator.AddNoteAsync(text);
             Assert.False(add.IsCompleted);
 
             release.SetResult(PendingCaptures.Selection(Needle, new()));
@@ -108,5 +115,4 @@ public sealed class AcquisitionWaitTests
             Assert.InRange(needle, 0, entry - 1);
         });
     }
-
 }

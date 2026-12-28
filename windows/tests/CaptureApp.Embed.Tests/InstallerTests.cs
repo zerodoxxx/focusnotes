@@ -262,42 +262,18 @@ public sealed class InstallerTests
     }
 
     [Fact]
-    public async Task ResumesTruncatedAndPreviouslyInterruptedDownloads()
+    public async Task TruncatedResponseResumesFromTheReceivedOffset()
     {
-        await Assert.AllAsync(new[] { false, true }, async previousRun =>
-        {
-            using var fixture = new Fixture();
-            var installer = fixture.Installer();
-            if (previousRun)
-            {
-                var partial = Path.Combine(installer.StagingDirectory, Fixture.Big + ".part");
-                Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
-                await File.WriteAllBytesAsync(partial, fixture.Server.Files[Fixture.Big].AsSpan(0, 1000).ToArray());
-                Assert.True(installer.HasPartialDownload);
-            }
-            else
-            {
-                fixture.Server.Faults = (path, attempt) => path == Fixture.Big && attempt == 0 ? Fault.TruncateHalf : Fault.None;
-            }
+        using var fixture = new Fixture();
+        fixture.Server.Faults = (path, attempt) => path == Fixture.Big && attempt == 0 ? Fault.TruncateHalf : Fault.None;
+        await fixture.Installer().InstallAsync(_ => { });
 
-            await installer.InstallAsync(_ => { });
-
-            if (previousRun)
-            {
-                Assert.Equal("bytes=1000-", fixture.Server.Requests.Single(request => request.Path == Fixture.Big).Range);
-                Assert.False(installer.HasPartialDownload);
-            }
-            else
-            {
-                Assert.Equal(2, fixture.Server.RequestCount(Fixture.Big));
-                var resumed = fixture.Server.Requests.Last(request => request.Path == Fixture.Big).Range;
-                Assert.NotNull(resumed);
-                Assert.StartsWith("bytes=", resumed);
-                Assert.NotEqual("bytes=0-", resumed);
-            }
-
-            Assert.Equal(fixture.Server.Files[Fixture.Big], await File.ReadAllBytesAsync(Path.Combine(fixture.Models, Fixture.Big)));
-        });
+        Assert.Equal(2, fixture.Server.RequestCount(Fixture.Big));
+        var resumed = fixture.Server.Requests.Last(request => request.Path == Fixture.Big).Range;
+        Assert.NotNull(resumed);
+        Assert.StartsWith("bytes=", resumed);
+        Assert.NotEqual("bytes=0-", resumed);
+        Assert.Equal(fixture.Server.Files[Fixture.Big], await File.ReadAllBytesAsync(Path.Combine(fixture.Models, Fixture.Big)));
     }
 
     [Fact]
@@ -338,21 +314,28 @@ public sealed class InstallerTests
     }
 
     [Fact]
-    public async Task InsufficientDiskSpaceFailsBeforeAnyDownloadAndKeepsPartials()
+    public async Task LowDiskSpacePreservesThePartialDownloadForTheNextInstall()
     {
         using var fixture = new Fixture();
         var installer = fixture.Installer(_ => 1_000);
         var partial = Path.Combine(installer.StagingDirectory, Fixture.Big + ".part");
         Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
-        await File.WriteAllBytesAsync(partial, new byte[10]);
+        var prefix = fixture.Server.Files[Fixture.Big][..1000];
+        await File.WriteAllBytesAsync(partial, prefix);
 
         var error = await Assert.ThrowsAsync<ModelInstallException>(() => installer.InstallAsync(_ => { }));
-
         Assert.Equal(ModelInstallErrorKind.InsufficientDiskSpace, error.Kind);
         Assert.Equal(1_000, error.Available);
-        Assert.Empty(fixture.Server.Requests);
-        Assert.True(File.Exists(partial));
         Assert.Contains("Not enough free disk space", error.Message);
+        Assert.Empty(fixture.Server.Requests);
+        Assert.Equal(prefix, await File.ReadAllBytesAsync(partial));
+
+        var retry = fixture.Installer();
+        Assert.True(retry.HasPartialDownload);
+        await retry.InstallAsync(_ => { });
+        Assert.Equal("bytes=1000-", fixture.Server.Requests.Single(request => request.Path == Fixture.Big).Range);
+        Assert.False(retry.HasPartialDownload);
+        Assert.Equal(fixture.Server.Files[Fixture.Big], await File.ReadAllBytesAsync(Path.Combine(fixture.Models, Fixture.Big)));
     }
 
     [Fact]

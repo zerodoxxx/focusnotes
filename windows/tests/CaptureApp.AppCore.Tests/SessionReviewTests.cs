@@ -62,63 +62,59 @@ public sealed class SessionReviewTests
     [Fact]
     public async Task RemovingTheExcerptKeepsTheSourceAndThought()
     {
-        var cases = new (string source, string target, int? page)[]
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var session = pipeline.StartSession("Reading");
+        var file = pipeline.Vault.ManagedUrl(session.NotePath);
+        var sources = new (string Markdown, string Target, int? Page)[]
         {
             ("[Source](<file:///C:/Docs/Paper.pdf>) · page 12", @"C:\Docs\Paper.pdf", 12),
             ("[Source](<https://example.org/reading#intro>)", "https://example.org/reading#intro", null),
         };
-        await Assert.AllAsync(cases, async caseData =>
+        foreach (var source in sources)
         {
-            var (source, target, page) = caseData;
-            using var temp = new TempDirectory();
-            using var pipeline = TestPipeline.Open(temp);
-            var session = pipeline.StartSession("Reading");
-            var saved = pipeline.Commit(pipeline.PrepareText($"{source}\n\nremove me", new()));
-            var file = saved.Destination.Url;
-            await pipeline.SetThoughtAsync("keep me", saved.CaptureId, file);
-            File.WriteAllText(file, File.ReadAllText(file).Replace("remove me", ""));
+            var saved = pipeline.Commit(pipeline.PrepareText($"{source.Markdown}\n\nremove me", new(), createdAt: Start));
+            await pipeline.SetThoughtAsync("keep " + source.Target, saved.CaptureId, file);
+        }
 
-            var entry = Assert.Single(SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).ByTime);
-            Assert.Equal(target, entry.Link?.Target);
-            Assert.Equal(page, entry.Link?.Page);
-            Assert.Equal("", entry.Excerpt);
-            Assert.Equal("keep me", entry.Thought);
+        File.WriteAllText(file, File.ReadAllText(file).Replace("remove me", ""));
+        var entries = SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).ByTime;
+        Assert.Equal(sources.Length, entries.Count);
+        Assert.All(sources, (source, index) =>
+        {
+            var entry = entries[index];
+            Assert.Equal(source.Target, entry.Link?.Target);
+            Assert.Equal(source.Page, entry.Link?.Page);
+            Assert.Empty(entry.Excerpt);
+            Assert.Equal("keep " + source.Target, entry.Thought);
             Assert.Null(entry.AssetPath);
         });
     }
 
     [Fact]
-    public void KeepsImagesAndGroupsPdfPagesWithoutCombiningDifferentDocuments()
+    public void PdfPagesGroupByLocalDocumentAndForeignPathsRemainUnavailable()
     {
         var review = ReadBlocks(
             ("Paper", "Reader", "[Source](<file:///C:/Notes/Paper%20A.pdf>) · page 12\n\n![](../assets/shot.png)"),
             ("Paper", "Reader", "[Source](<file:///C:/Other/Paper%20A.pdf>) · page 8\n\nother"),
-            ("Other title", "Reader", "[Source](<file:///C:/Notes/Paper%20A.pdf>) · page 42\n\nlast"));
+            ("Other title", "Reader", "[Source](<file://localhost/C:/Notes/Paper%20A.pdf>) · page 42\n\nlast"),
+            ("Preview (page 12)", "Preview", "[Source](<file:///Users/Reader/Operating%20Systems.pdf>) · page 12\n\nPassage"));
 
+        Assert.Equal(4, review.ByTime.Count);
+        Assert.Equal(review.ByTime[0].SourceKey, review.ByTime[2].SourceKey);
+        Assert.NotEqual(review.ByTime[0].SourceKey, review.ByTime[1].SourceKey);
+        Assert.All(review.BySource.Take(2), entry => Assert.Equal(@"C:\Notes\Paper A.pdf", entry.Link?.Target));
         Assert.Equal("assets/shot.png", review.BySource[0].AssetPath);
-        Assert.Equal(@"C:\Notes\Paper A.pdf", review.BySource[0].Link?.Target);
         Assert.Contains("12", review.BySource[0].Link?.Label);
         Assert.Equal("last", review.BySource[1].Excerpt);
         Assert.Contains("42", review.BySource[1].Link?.Label);
         Assert.Equal("other", review.BySource[2].Excerpt);
-    }
 
-    [Fact]
-    public void PdfLinksGroupLocalPagesAndLeaveForeignPathsUnavailable()
-    {
-        var review = ReadBlocks(
-            ("Reader", "Reader", "[Source](<file://localhost/C:/Docs/Local.pdf>) · page 1\n\none"),
-            ("Reader", "Reader", "[Source](<file:///C:/Docs/Local.pdf>) · page 2\n\ntwo"),
-            ("Preview (page 12)", "Preview", "[Source](<file:///Users/Reader/Operating%20Systems.pdf>) · page 12\n\nPassage"));
-        Assert.Equal(3, review.ByTime.Count);
-        Assert.All(review.ByTime.Take(2), entry => Assert.Equal(@"C:\Docs\Local.pdf", entry.Link?.Target));
-        Assert.Equal(review.ByTime[0].SourceKey, review.ByTime[1].SourceKey);
-        var entry = Assert.Single(review.BySource, item => item.Excerpt == "Passage");
-        Assert.Equal("Operating Systems.pdf", entry.Title);
-        Assert.Equal("PDF", entry.Detail);
-        Assert.Equal("Passage", entry.Excerpt);
-        Assert.Equal("Page 12 · PDF unavailable on this device", entry.Link?.Label);
-        Assert.Null(entry.Link?.Target);
+        var foreign = Assert.Single(review.BySource, item => item.Excerpt == "Passage");
+        Assert.Equal("Operating Systems.pdf", foreign.Title);
+        Assert.Equal("PDF", foreign.Detail);
+        Assert.Equal("Page 12 · PDF unavailable on this device", foreign.Link?.Label);
+        Assert.Null(foreign.Link?.Target);
     }
 
     [Fact]
@@ -189,6 +185,14 @@ public sealed class SessionReviewTests
         var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
         pipeline.StartSession("Original");
         var saved = pipeline.Commit(pipeline.PrepareText("excerpt", new()));
+        var hit = Assert.IsType<SearchHit>(pipeline.Index.Capture(saved.CaptureId));
+        var target = Assert.IsType<Guid>(SessionReview.Target(hit));
+        Assert.Equal(saved.CaptureId, target);
+        Assert.Equal(target, SessionReview.Target(hit with { BlockKind = BlockKind.Note }));
+        Assert.Null(SessionReview.Target(hit with { NoteKind = NoteKind.Note }));
+        Assert.Null(SessionReview.Target(hit with { NoteKind = NoteKind.Inbox }));
+        Assert.Null(SessionReview.Target(hit with { CaptureID = null }));
+
         var copy = pipeline.StartSession("Copy");
         var copyPath = pipeline.Vault.ManagedUrl(copy.NotePath);
         var original = File.ReadAllBytes(saved.Destination.Url);
@@ -196,28 +200,12 @@ public sealed class SessionReviewTests
         Assert.Equal("Sessions/Original.md", pipeline.NotePathFor(saved.CaptureId));
 
         var composer = new ThoughtComposer(coordinator.SetThoughtAsync);
-        composer.Begin(saved.CaptureId, null, () => Task.FromResult(copyPath));
-        var result = await composer.SaveAsync(saved.CaptureId, "for this copy", coordinator.SetReviewThoughtAsync);
+        composer.Begin(target, null, () => Task.FromResult(copyPath));
+        var result = await composer.SaveAsync(target, "for this copy", coordinator.SetReviewThoughtAsync);
 
         Assert.IsType<ThoughtSaveOutcome.Saved>(result);
         Assert.Equal(original, File.ReadAllBytes(saved.Destination.Url));
         Assert.Equal("for this copy", SessionReview.Read(pipeline.Vault, copy.NotePath, pipeline.TimeZone).Find(saved.CaptureId)?.Thought);
-    }
-
-    [Fact]
-    public void OnlySessionSearchResultsWithIdsHaveAReviewTarget()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        pipeline.StartSession("Topic");
-        var capture = pipeline.Commit(pipeline.PrepareText("excerpt", new()));
-        var hit = Assert.IsType<SearchHit>(pipeline.Index.Capture(capture.CaptureId));
-
-        Assert.Equal(capture.CaptureId, SessionReview.Target(hit));
-        Assert.Equal(capture.CaptureId, SessionReview.Target(hit with { BlockKind = BlockKind.Note }));
-        Assert.Null(SessionReview.Target(hit with { NoteKind = NoteKind.Note }));
-        Assert.Null(SessionReview.Target(hit with { NoteKind = NoteKind.Inbox }));
-        Assert.Null(SessionReview.Target(hit with { CaptureID = null }));
     }
 
     [Fact]
@@ -263,11 +251,7 @@ public sealed class SessionReviewTests
         var fixtures = Path.Combine(directory.FullName, "conformance", "session-review");
         using var expected = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixtures, "expected.json")));
         var root = expected.RootElement;
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.StartSession("Shared review");
-        File.WriteAllText(pipeline.Vault.ManagedUrl(session.NotePath), File.ReadAllText(Path.Combine(fixtures, "session.md")));
-        var review = SessionReview.Read(pipeline.Vault, session.NotePath, TimeZoneInfo.Utc);
+        var review = ReadSession(File.ReadAllText(Path.Combine(fixtures, "session.md")));
         static string?[] Strings(JsonElement value) => value.EnumerateArray().Select(x => x.GetString()).ToArray();
         Assert.Equal(root.GetProperty("captureIDs").EnumerateArray().Select(x => x.GetGuid()), review.ByTime.Select(x => x.Id));
         Assert.Equal(Strings(root.GetProperty("timeline")), review.ByTime.Select(x => x.Excerpt));
@@ -326,14 +310,17 @@ public sealed class SessionReviewTests
         Assert.Equal([tiedA.NotePath, tiedZ.NotePath, older.NotePath], SessionReview.Choices(pipeline.Vault).Select(x => x.NotePath));
     }
 
-    private static SessionReview ReadBlocks(params (string Heading, string App, string Body)[] blocks)
+    private static SessionReview ReadBlocks(params (string Heading, string App, string Body)[] blocks) =>
+        ReadSession("# Study\n" + string.Concat(blocks.Select(b => Block(b.Heading, b.App, b.Body))));
+
+    private static SessionReview ReadSession(string markdown)
     {
         using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.StartSession("Study");
-        File.AppendAllText(pipeline.Vault.ManagedUrl(session.NotePath),
-            string.Concat(blocks.Select(b => Block(b.Heading, b.App, b.Body))));
-        return SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone);
+        var vault = new Vault(temp.Path);
+        Directory.CreateDirectory(vault.SessionsUrl);
+        const string notePath = "Sessions/Study.md";
+        File.WriteAllText(vault.ManagedUrl(notePath), markdown);
+        return SessionReview.Read(vault, notePath, TimeZoneInfo.Utc);
     }
 
     private static string Block(string heading, string app, string body) =>

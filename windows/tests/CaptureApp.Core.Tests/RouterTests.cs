@@ -79,24 +79,34 @@ public sealed class RouterTests
     }
 
     [Fact]
-    public void WindowsRoutingFlattensMalformedSeparatorsButRejectsUnsafeNames()
+    public void TypedAndChosenTitlesUseTheSameWindowsFallbackForMalformedPaths()
     {
         using var e = new CheckVault(windowsRules: true);
         e.Vault.Prepare();
         var notes = e.Vault.ListNotes();
-        (string Title, string File)[] flat =
+        TypedNote Typed(string title) => new("# " + title + "\nBody", CheckVault.Now, CheckVault.Zone, e.Vault.NamingRules);
+
+        (string Title, string Stem)[] flat =
         [
-            ("pros / cons", "pros - cons.md"), ("pros \\ cons", "pros - cons.md"), ("TODO/", "TODO-.md"),
-            ("a//b", "a--b.md"), ("https://example.com/page", "https---example.com-page.md")
+            ("pros / cons", "pros - cons"), ("pros \\ cons", "pros - cons"), ("TODO/", "TODO-"),
+            ("TODO\\", "TODO-"), ("a//b", "a--b"), ("https://example.com/page", "https---example.com-page"),
+            ("Read https://x.com", "Read https---x.com")
         ];
         Assert.All(flat, row =>
         {
+            Assert.Equal(row.Stem, Typed(row.Title).PathName!.LeafName);
             var result = Router.Destination(row.Title, null, notes, e.Vault);
-            Assert.Equal(e.Vault.UrlForRelativePath(row.File), result.Url);
+            Assert.Equal(e.Vault.UrlForRelativePath(row.Stem + ".md"), result.Url);
             Assert.Equal(NoteTitle.CleanTitle(row.Title), result.Title);
             Assert.Equal(NoteKind.Note, result.Kind);
         });
-        Assert.All(new[] { "..", "a/..", "CON", "C:\\Notes\\a" }, title =>
-            Assert.Throws<NotePathNameException>(() => Router.Destination(title, null, notes, e.Vault)));
+
+        Assert.All(new[] { "..", "a/..", "CON", @"C:\Notes\a", @"C:\Users\me\Note" }, title =>
+        {
+            var typed = Typed(title);
+            Assert.Null(typed.PathName);
+            Assert.Equal(NotePathNameError.InvalidComponent, typed.PathNameError);
+            Assert.Throws<NotePathNameException>(() => Router.Destination(title, null, notes, e.Vault));
+        });
     }
 }

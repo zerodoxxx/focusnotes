@@ -42,32 +42,22 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public async Task OnlyStagedSuccessToastsOfferThoughts()
+    public async Task OnlyStagedCapturesOfferAThoughtActionAndItCommitsAtMostOnce()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
         var host = new HeadlessCaptureHost(presentsUi: true);
         var coordinator = new CaptureCoordinator(pipeline, host);
         await coordinator.AddNoteAsync("ordinary note");
-        Assert.All(host.Toasts, toast => Assert.Null(toast.Action));
         Assert.NotEmpty(host.Toasts);
-        await coordinator.StageAsync(PendingCaptures.Selection("excerpt", new()));
-        Assert.Equal("Add a thought", host.Toasts.Last().Action?.Title);
-        await coordinator.CommitPending()!;
-    }
+        Assert.All(host.Toasts, toast => Assert.Null(toast.Action));
 
-    [Fact]
-    public async Task ThoughtActionCommitsOnceAndStaleActionLeavesNewerCapturePending()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost(presentsUi: true);
-        var coordinator = new CaptureCoordinator(pipeline, host);
         var capture = PendingCaptures.Selection("excerpt", new("Browser", "Page title", "https://example.com/page"));
         ThoughtTarget? target = null;
         coordinator.ThoughtRequested += value => target = value;
         await coordinator.StageAsync(capture);
         var action = Assert.IsType<AppToastAction>(host.Toasts.Last().Action);
+        Assert.Equal("Add a thought", action.Title);
         action.Invoke();
         var request = Assert.IsType<ThoughtTarget>(target);
         Assert.Equal(capture.Id, request.CaptureId);
@@ -88,7 +78,8 @@ public sealed class ThoughtTests
         var newer = PendingCaptures.Selection("new", new());
         target = null;
         await coordinator.StageAsync(old);
-        var staleAction = host.Toasts.Last().Action!;
+        var staleAction = Assert.IsType<AppToastAction>(host.Toasts.Last().Action);
+        Assert.Equal("Add a thought", staleAction.Title);
         await coordinator.StageAsync(newer);
         staleAction.Invoke();
         Assert.Equal(old.Id, target!.CaptureId);

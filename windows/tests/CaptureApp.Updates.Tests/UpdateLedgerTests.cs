@@ -28,6 +28,9 @@ public sealed class UpdateLedgerTests
         ledger.CheckSucceeded(now);
         Assert.Equal(0, ledger.State.ConsecutiveFailures);
         Assert.Equal(now.AddHours(24), ledger.NextAutomaticCheck(now));
+        var rolledBack = now.AddDays(-30);
+        Assert.Equal(rolledBack, ledger.NextAutomaticCheck(rolledBack));
+        Assert.True(ledger.ShouldCheckAutomatically(rolledBack));
         ledger.CheckFailed(now, null);
         Assert.Equal(now.AddHours(1), ledger.NextAutomaticCheck(now));
         Assert.Equal(TimeSpan.FromHours(3), UpdateBackoff.Delay(1, TimeSpan.FromHours(3)));
@@ -42,18 +45,11 @@ public sealed class UpdateLedgerTests
     }
 
     [Fact]
-    public void ClockMovedBackNeverStallsChecksBeyondADay()
+    public void OnlyRepeatedFailuresOfTheSameVersionPauseAutomaticUpdates()
     {
         var ledger = NewLedger();
-        ledger.CheckSucceeded(T0.AddDays(30));
-        Assert.Equal(T0, ledger.NextAutomaticCheck(T0));
-        Assert.True(ledger.ShouldCheckAutomatically(T0));
-    }
-
-    [Fact]
-    public void FailedApplyRetriesThenPausesUntilManualRetry()
-    {
-        var ledger = NewLedger();
+        ledger.ApplyStarted("1.1.5");
+        Assert.Equal(StartupOutcome.RetryAtQuit, ledger.ReconcileStartup("1.1.0"));
         ledger.ApplyStarted("1.2.0");
         Assert.Equal(StartupOutcome.RetryAtQuit, ledger.ReconcileStartup("1.1.0"));
         Assert.False(ledger.IsPaused("1.2.0"));
@@ -70,16 +66,6 @@ public sealed class UpdateLedgerTests
         Assert.Equal(StartupOutcome.Applied, ledger.ReconcileStartup("1.2.0"));
         Assert.Null(ledger.State.PendingApplyVersion);
         Assert.Equal(StartupOutcome.None, ledger.ReconcileStartup("1.2.0"));
-    }
-
-    [Fact]
-    public void FailureCountIsPerVersion()
-    {
-        var ledger = NewLedger();
-        ledger.ApplyStarted("1.2.0");
-        ledger.ReconcileStartup("1.1.0");
-        ledger.ApplyStarted("1.3.0");
-        Assert.Equal(StartupOutcome.RetryAtQuit, ledger.ReconcileStartup("1.1.0"));
     }
 
     [Fact]

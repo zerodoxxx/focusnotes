@@ -53,6 +53,11 @@ internal sealed class ManualTime : TimeProvider
         get { lock (gate) return timers.Count; }
     }
 
+    public TimeSpan[] PendingDelays
+    {
+        get { lock (gate) return timers.Select(timer => timer.Due - now).ToArray(); }
+    }
+
     private sealed class ManualTimer(ManualTime owner, TimerCallback callback, object? state) : ITimer
     {
         private TimeSpan period = Timeout.InfiniteTimeSpan;
