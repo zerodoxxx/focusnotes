@@ -83,7 +83,9 @@ dotnet build -c Release --no-restore -warnaserror
 dotnet test -c Release --no-build
 ```
 
-`CaptureApp.Conformance.Tests` validates every scenario with System.Text.Json and executes each scenario as a separate xUnit theory case. `IAreaExecutor`, keyed by `Area`, returns the complete file tree and ordered operation results for exact comparison. The registered executors include `searchindex`. These executions explicitly turn `VaultNamingRules.WindowsRules` off on every operating system to compare against Mac truth. Scenarios are skipped only when their platform metadata specifies an exclusion.
+`CaptureApp.Conformance.Tests` validates every fixture with System.Text.Json. The runner loads the scenarios once and reports one xUnit theory case per area. Each scenario still starts with its own files, clock and time zone. Failures identify the scenario ID, and result mismatches include the operation index. A failure in one scenario leaves the other scenarios in that area running.
+
+Each `IAreaExecutor` returns the complete file tree and ordered operation results for exact comparison. The executors set `VaultNamingRules.WindowsRules` to false on every operating system to match the Swift reference. The runner reports platform exclusions separately so the remaining scenarios in the area still run.
 
 A scenario whose seeded file paths cannot exist on Windows may add top-level metadata:
 
