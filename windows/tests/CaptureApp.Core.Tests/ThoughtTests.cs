@@ -12,40 +12,35 @@ public sealed class ThoughtTests
     private static string? Set(string? text, string contents, Guid? id = null) =>
         CaptureFormat.SettingThought(text, id ?? Id, contents, CheckVault.Now, CheckVault.Zone);
 
-    [Theory]
-    [InlineData("```")]
-    [InlineData("~~~")]
-    public void WriterRejectsThoughtInsideOpenCaptureFence(string fence)
+    [Fact]
+    public void WriterRejectsThoughtInsideOpenCaptureFence()
     {
         using var e = new CheckVault();
         e.Vault.Prepare();
-        var contents = Body + "\n" + fence + "\ncode\n";
-        var path = e.Write("N.md", contents);
-        var before = File.ReadAllBytes(path);
+        Assert.All(new[] { "```", "~~~" }, fence =>
+        {
+            var contents = Body + "\n" + fence + "\ncode\n";
+            var path = e.Write("N.md", contents);
+            var before = File.ReadAllBytes(path);
 
-        Assert.Throws<InvalidDataException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
-        Assert.Equal(before, File.ReadAllBytes(path));
-        Assert.Null(Set("reflection", contents));
-        Assert.Equal(contents, Set(null, contents));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MarkerExamplesRemainCaptureText(bool fenced)
-    {
-        var example = "<!-- thought:" + Id.ToString("D") + (fenced ? " at=old -->" : " is an example -->");
-        var excerpt = "start\n" + (fenced ? "```\n" : "") + example + "\nrest" + (fenced ? "\n```" : "");
-        var original = Marker + "\n\n" + excerpt + "\n";
-        Assert.Equal(excerpt, Assert.Single(NoteParser.Parse(original, "N.md", "N", CheckVault.Zone).Blocks).Body);
-        Assert.Equal(original, Set(null, Set("reflection", original)!));
+            Assert.Throws<InvalidDataException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
+            Assert.Equal(before, File.ReadAllBytes(path));
+            Assert.Null(Set("reflection", contents));
+            Assert.Equal(contents, Set(null, contents));
+        });
     }
 
     [Fact]
-    public void LegacyThoughtBackslashesRemainLiteral()
+    public void MarkerExamplesRemainCaptureText()
     {
-        var original = Body + "\n\n<!-- thought:" + Id.ToString("D") + " at=old -->\n**My thought**\n\n\\# literal\n\\\\server\n";
-        Assert.Equal("\\# literal\n\\\\server", Assert.Single(NoteParser.Parse(original, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+        Assert.All(new[] { false, true }, fenced =>
+        {
+            var example = "<!-- thought:" + Id.ToString("D") + (fenced ? " at=old -->" : " is an example -->");
+            var excerpt = "start\n" + (fenced ? "```\n" : "") + example + "\nrest" + (fenced ? "\n```" : "");
+            var original = Marker + "\n\n" + excerpt + "\n";
+            Assert.Equal(excerpt, Assert.Single(NoteParser.Parse(original, "N.md", "N", CheckVault.Zone).Blocks).Body);
+            Assert.Equal(original, Set(null, Set("reflection", original)!));
+        });
     }
 
     [Fact]
@@ -69,42 +64,43 @@ public sealed class ThoughtTests
         Assert.Contains("reflection", File.ReadAllText(path));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RewritePreservesAnExternalReplacementAfterValidation(bool raceRestore)
+    [Fact]
+    public void RewritePreservesAnExternalReplacementAfterValidation()
     {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var path = e.Write("N.md", Body + "\n");
-        var edited = Body.Replace("Hello", "Edited externally", StringComparison.Ordinal) + "\n";
-        var external = e.Write("external.md", edited);
-        var revised = edited.Replace("Edited externally", "Edited again", StringComparison.Ordinal);
-        var replacements = 0;
-        try
+        Assert.All(new[] { false, true }, raceRestore =>
         {
-            var secondEdit = raceRestore ? e.Write("external-2.md", revised) : null;
-            NoteFile.BeforeThoughtReplaceHook.Value = target =>
+            using var e = new CheckVault();
+            e.Vault.Prepare();
+            var path = e.Write("N.md", Body + "\n");
+            var edited = Body.Replace("Hello", "Edited externally", StringComparison.Ordinal) + "\n";
+            var external = e.Write("external.md", edited);
+            var revised = edited.Replace("Edited externally", "Edited again", StringComparison.Ordinal);
+            var replacements = 0;
+            try
             {
-                if (++replacements == 1) File.Replace(external, target, null);
-                else if (replacements == 2 && secondEdit is not null) File.Replace(secondEdit, target, null);
-            };
+                var secondEdit = raceRestore ? e.Write("external-2.md", revised) : null;
+                NoteFile.BeforeThoughtReplaceHook.Value = target =>
+                {
+                    if (++replacements == 1) File.Replace(external, target, null);
+                    else if (replacements == 2 && secondEdit is not null) File.Replace(secondEdit, target, null);
+                };
 
-            if (raceRestore)
-            {
-                Assert.ThrowsAny<IOException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
-                var recovery = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
-                Assert.Equal(revised, File.ReadAllText(recovery));
-                Assert.Equal(edited, File.ReadAllText(path));
+                if (raceRestore)
+                {
+                    Assert.ThrowsAny<IOException>(() => e.Writer.SetThought("reflection", Id, path, CheckVault.Now));
+                    var recovery = Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
+                    Assert.Equal(revised, File.ReadAllText(recovery));
+                    Assert.Equal(edited, File.ReadAllText(path));
+                }
+                else
+                {
+                    e.Writer.SetThought("reflection", Id, path, CheckVault.Now);
+                    Assert.Equal(Set("reflection", edited), File.ReadAllText(path));
+                    Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
+                }
             }
-            else
-            {
-                e.Writer.SetThought("reflection", Id, path, CheckVault.Now);
-                Assert.Equal(Set("reflection", edited), File.ReadAllText(path));
-                Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, ".recovered-*"));
-            }
-        }
-        finally { NoteFile.BeforeThoughtReplaceHook.Value = null; }
+            finally { NoteFile.BeforeThoughtReplaceHook.Value = null; }
+        });
     }
 
     [Fact]
@@ -121,24 +117,7 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public void SameSourceAppendRepeatsHeadingAfterThought()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var reflected = Set("reflection", Body + "\n")!;
-        var path = e.Write("N.md", reflected);
-        var capture = CheckVault.Capture("Next");
-        e.Writer.Append(capture, path, "N");
-
-        Assert.Contains($"reflection\n\n### Safari\n<!-- capture:{capture.Id:D}", CheckVault.Read(path));
-        Assert.True(NoteParser.NeedsSourceHeading("Safari", reflected, CheckVault.Zone));
-        var state = new NoteParser.SourceHeadingState();
-        state.Consume(reflected, CheckVault.Zone);
-        Assert.True(state.NeedsHeading("Safari", CheckVault.Zone));
-    }
-
-    [Fact]
-    public void FencedThoughtCodeStaysLiteralInMarkdownAndRoundTrips()
+    public void FencedThoughtCodeStaysLiteralAndAutoClosingDoesNotChangeTheThought()
     {
         const string code = "```c\n#include <x.h>\n<!-- literal -->\n\\path\n```";
         const string text = "# heading\n" + code + "\n\\# literal";
@@ -146,11 +125,24 @@ public sealed class ThoughtTests
 
         Assert.Contains("\n" + code + "\n", updated);
         Assert.Equal(text, Assert.Single(NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+
+        const string openFence = "# heading\n~~~~c\n#include <x.h>";
+        const string closedFence = openFence + "\n~~~~";
+        var autoClosed = Set(openFence, Body + "\n\n" + Next)!;
+        var blocks = NoteParser.Parse(autoClosed, "N.md", "N", CheckVault.Zone).Blocks;
+        var explicitlyClosed = Set(closedFence, Body + "\n")!;
+
+        Assert.Contains("\n~~~~\n\n### Next\n", autoClosed);
+        Assert.Equal(2, blocks.Count);
+        Assert.Equal(openFence, blocks[0].Thought);
+        Assert.Equal(closedFence, Assert.Single(NoteParser.Parse(explicitlyClosed, "N.md", "N", CheckVault.Zone).Blocks).Thought);
     }
 
     [Fact]
-    public void ThoughtUpdatesSkipEmptyDuplicateCaptureFragments()
+    public void ThoughtUpdatesChooseTheLastNonemptyMatchingCapture()
     {
+        Assert.Null(Set("thought", Body, Guid.NewGuid()));
+        Assert.Null(Set("thought", Body.Replace("<!-- capture:", "<!-- note:", StringComparison.Ordinal)));
         var original = Body + "\n";
         var fragment = "\n### Safari\n" + Marker + "\n\n \t\n";
         var updated = Set("reflection", original + fragment)!;
@@ -161,21 +153,13 @@ public sealed class ThoughtTests
         Assert.Null(Set("reflection", Marker + "\n\n"));
         var updatedThoughtOnly = Set("new", thoughtOnly + fragment)!;
         Assert.Equal("new", Assert.Single(NoteParser.Parse(updatedThoughtOnly, "N.md", "N", CheckVault.Zone).Blocks).Thought);
-    }
 
-    [Fact]
-    public void AutoClosedThoughtFenceStaysOutOfParsedThought()
-    {
-        const string openFence = "# heading\n~~~~c\n#include <x.h>";
-        const string closedFence = openFence + "\n~~~~";
-        var updated = Set(openFence, Body + "\n\n" + Next)!;
-        var blocks = NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks;
-        var explicitlyClosed = Set(closedFence, Body + "\n")!;
-
-        Assert.Contains("\n~~~~\n\n### Next\n", updated);
-        Assert.Equal(2, blocks.Count);
-        Assert.Equal(openFence, blocks[0].Thought);
-        Assert.Equal(closedFence, Assert.Single(NoteParser.Parse(explicitlyClosed, "N.md", "N", CheckVault.Zone).Blocks).Thought);
+        var first = Body + "\n\n";
+        var last = Set("last", first + Marker + "\n\nsecond\n")!;
+        Assert.StartsWith(first, last);
+        var block = Assert.Single(NoteParser.Parse(last, "N.md", "N", CheckVault.Zone).Blocks);
+        Assert.Equal("second", block.Body);
+        Assert.Equal("last", block.Thought);
     }
 
     [Fact]
@@ -192,7 +176,7 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public void LastCaptureReplaceAndBlankRemovalKeepOneFinalNewline()
+    public void LastCaptureReplaceAndBlankRemovalPreserveContent()
     {
         var original = Body + "\n";
         var inserted = Set("old", original)!;
@@ -202,42 +186,33 @@ public sealed class ThoughtTests
         Assert.False(replaced.EndsWith("\n\n", StringComparison.Ordinal));
         Assert.DoesNotContain("old", replaced);
         Assert.Equal(original, Set(" \n\t", replaced));
+
+        var zeroWidthOriginal = Body + "\n\u200b\n";
+        Assert.Equal(zeroWidthOriginal, Set("\u200b", zeroWidthOriginal));
+        var zeroWidthThought = Set("reflect\u200b", zeroWidthOriginal)!;
+        Assert.Contains("reflect\u200b", zeroWidthThought);
+        Assert.Equal(zeroWidthOriginal, Set("\u200b\n", zeroWidthThought));
     }
 
     [Fact]
-    public void FoundationWhitespaceIsBlankWhileThoughtBodyPreservesZeroWidthSpace()
+    public void ParserSplitsThoughtAndKeepsEmptyCapture()
     {
-        var original = Body + "\n\u200b\n";
-        Assert.Equal(original, Set("\u200b", original));
-        var inserted = Set("reflect\u200b", original)!;
-        Assert.Contains("reflect\u200b", inserted);
-        Assert.Equal(original, Set("\u200b\n", inserted));
-    }
-
-    [Fact]
-    public void MissingAndNoteIdentitiesAreRejectedAndDuplicateEditsOnlyLast()
-    {
-        Assert.Null(Set("thought", Body, Guid.NewGuid()));
-        Assert.Null(Set("thought", Body.Replace("<!-- capture:", "<!-- note:", StringComparison.Ordinal)));
-        var first = Body + "\n\n";
-        var updated = Set("last", first + Marker + "\n\nsecond\n")!;
-        Assert.StartsWith(first, updated);
-        var block = Assert.Single(NoteParser.Parse(updated, "N.md", "N", CheckVault.Zone).Blocks);
-        Assert.Equal("second", block.Body);
-        Assert.Equal("last", block.Thought);
-    }
-
-    [Theory]
-    [InlineData("hello", "reflect")]
-    [InlineData("![](assets/a.png)", "reflect")]
-    [InlineData("", "reflect")]
-    public void ParserSplitsThoughtAndKeepsEmptyCapture(string body, string thought)
-    {
-        var contents = Marker + "\n\n" + body + "\n\n" + CaptureFormat.ThoughtBlock(Id, thought, CheckVault.Now, CheckVault.Zone);
-        var block = Assert.Single(NoteParser.Parse(contents, "N.md", "N", CheckVault.Zone).Blocks);
-        Assert.Equal(body, block.Body);
-        Assert.Equal(thought, block.Thought);
-        Assert.Equal(body.StartsWith("![](", StringComparison.Ordinal) ? BlockKind.Image : BlockKind.Text, block.Kind);
+        const string legacy = "<!-- thought:a1b2c3d4-0000-4000-8000-00000000000f at=old -->\n**My thought**\n\n";
+        const string literal = "\\# literal\n\\\\server";
+        var thought = CaptureFormat.ThoughtBlock(Id, "reflect", CheckVault.Now, CheckVault.Zone);
+        (string Body, string Block, string Expected)[] cases =
+        [
+            ("hello", thought, "reflect"), ("![](assets/a.png)", thought, "reflect"), ("", thought, "reflect"),
+            ("Hello é  ", legacy + literal + "\n", literal)
+        ];
+        Assert.All(cases, row =>
+        {
+            var contents = Marker + "\n\n" + row.Body + "\n\n" + row.Block;
+            var block = Assert.Single(NoteParser.Parse(contents, "N.md", "N", CheckVault.Zone).Blocks);
+            Assert.Equal(row.Body, block.Body);
+            Assert.Equal(row.Expected, block.Thought);
+            Assert.Equal(row.Body.StartsWith("![](", StringComparison.Ordinal) ? BlockKind.Image : BlockKind.Text, block.Kind);
+        });
     }
 
     [Fact]
@@ -264,6 +239,16 @@ public sealed class ThoughtTests
         Assert.Equal(Body + "\n", CheckVault.Read(path));
         writer.Append(CheckVault.Capture(), path, "N");
         Assert.StartsWith(Body + "\n", CheckVault.Read(path));
+
+        var reflected = Set("reflection", Body + "\n")!;
+        CheckVault.WriteAbsolute(path, reflected);
+        var capture = CheckVault.Capture("Next");
+        e.Writer.Append(capture, path, "N");
+        Assert.Contains($"reflection\n\n### Safari\n<!-- capture:{capture.Id:D}", CheckVault.Read(path));
+        Assert.True(NoteParser.NeedsSourceHeading("Safari", reflected, CheckVault.Zone));
+        var state = new NoteParser.SourceHeadingState();
+        state.Consume(reflected, CheckVault.Zone);
+        Assert.True(state.NeedsHeading("Safari", CheckVault.Zone));
     }
 
     [Fact]

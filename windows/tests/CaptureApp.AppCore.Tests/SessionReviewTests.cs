@@ -11,22 +11,6 @@ public sealed class SessionReviewTests
     private static readonly DateTimeOffset Start = new(2026, 10, 5, 10, 4, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task ReviewNoticesDistinguishAnAppendFromAThoughtEditOrAnUnchangedFile()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.StartSession("Reading");
-        SessionReview Read() => SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone);
-        var before = Read();
-        var capture = pipeline.Commit(pipeline.PrepareText("Passage", new(), createdAt: Start));
-        var added = Read();
-        Assert.Equal("New captures available", added.UpdateNoticeSince(before));
-        Assert.Null(Read().UpdateNoticeSince(added));
-        await pipeline.SetThoughtAsync("Read it again", capture.CaptureId, capture.Destination.Url);
-        Assert.Equal("Session changed", Read().UpdateNoticeSince(added));
-    }
-
-    [Fact]
     public void OrdersByInstantWithFileOrderForTiesAndGroupsByDocumentAcrossHeadings()
     {
         using var temp = new TempDirectory();
@@ -49,49 +33,58 @@ public sealed class SessionReviewTests
     }
 
     [Fact]
-    public void KeepsEscapedTextDirectiveAndQueryIntactForTheBrowser()
+    public void PreservesSourceLocationsExcerptTextAndAppGrouping()
     {
-        const string url = "https://site.test/read?q=A%2DB#intro:~:text=round%2Drobin%20scheduling";
-        var entry = Assert.Single(ReadBlocks(("Article", "Edge", $"[Source](<{url}>)\n\nClip")).ByTime);
-        Assert.Equal(url, entry.Link?.Target);
+        const string escapedUrl = "https://site.test/read?q=A%2DB#intro:~:text=round%2Drobin%20scheduling";
+        const string paperUrl = "https://example.org/paper_(draft)#intro";
+        var review = ReadBlocks(
+            ("Article", "Edge", $"[Source](<{escapedUrl}>)\n\nClip"),
+            ("Paper", "Reader", $"[Source](<{paperUrl}>)\nAn excerpt"),
+            ("Paper", "Reader", "[Source](<https://example.org/paper>)\n![](../assets/shot.png)"),
+            ("Home", "Reader", "first"), ("Home", "Editor", "second"), ("Home", "Reader", "third"));
+
+        Assert.Collection(review.ByTime.Take(3),
+            entry => Assert.Equal(escapedUrl, entry.Link?.Target),
+            entry =>
+            {
+                Assert.Equal(paperUrl, entry.Link?.Target);
+                Assert.Equal("An excerpt", entry.Excerpt);
+            },
+            entry =>
+            {
+                Assert.Equal("![](../assets/shot.png)", entry.Excerpt);
+                Assert.Null(entry.AssetPath);
+            });
+        Assert.Equal(["first", "third", "second"], review.BySource
+            .Where(entry => entry.Excerpt is "first" or "second" or "third").Select(entry => entry.Excerpt));
     }
 
     [Fact]
-    public void ASourcePastedDirectlyAboveAnExcerptRetainsItsLocation()
+    public async Task RemovingTheExcerptKeepsTheSourceAndThought()
     {
-        const string url = "https://example.org/paper_(draft)#intro";
-        var entry = Assert.Single(ReadBlocks(("Paper", "Reader", $"[Source](<{url}>)\nAn excerpt")).ByTime);
-        Assert.Equal(url, entry.Link?.Target);
-        Assert.Equal("An excerpt", entry.Excerpt);
-    }
+        var cases = new (string source, string target, int? page)[]
+        {
+            ("[Source](<file:///C:/Docs/Paper.pdf>) · page 12", @"C:\Docs\Paper.pdf", 12),
+            ("[Source](<https://example.org/reading#intro>)", "https://example.org/reading#intro", null),
+        };
+        await Assert.AllAsync(cases, async caseData =>
+        {
+            var (source, target, page) = caseData;
+            using var temp = new TempDirectory();
+            using var pipeline = TestPipeline.Open(temp);
+            var session = pipeline.StartSession("Reading");
+            var saved = pipeline.Commit(pipeline.PrepareText($"{source}\n\nremove me", new()));
+            var file = saved.Destination.Url;
+            await pipeline.SetThoughtAsync("keep me", saved.CaptureId, file);
+            File.WriteAllText(file, File.ReadAllText(file).Replace("remove me", ""));
 
-    [Theory]
-    [InlineData("[Source](<file:///C:/Docs/Paper.pdf>) · page 12", @"C:\Docs\Paper.pdf", 12)]
-    [InlineData("[Source](<https://example.org/reading#intro>)", "https://example.org/reading#intro", null)]
-    public async Task RemovingTheExcerptKeepsTheSourceAndThought(string source, string target, int? page)
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.StartSession("Reading");
-        var saved = pipeline.Commit(pipeline.PrepareText($"{source}\n\nremove me", new()));
-        var file = saved.Destination.Url;
-        await pipeline.SetThoughtAsync("keep me", saved.CaptureId, file);
-        File.WriteAllText(file, File.ReadAllText(file).Replace("remove me", ""));
-
-        var entry = Assert.Single(SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).ByTime);
-        Assert.Equal(target, entry.Link?.Target);
-        Assert.Equal(page, entry.Link?.Page);
-        Assert.Equal("", entry.Excerpt);
-        Assert.Equal("keep me", entry.Thought);
-        Assert.Null(entry.AssetPath);
-    }
-
-    [Fact]
-    public void ImageMarkdownImmediatelyBelowASourceRemainsText()
-    {
-        var entry = Assert.Single(ReadBlocks(("Paper", "Reader", "[Source](<https://example.org/paper>)\n![](../assets/shot.png)")).ByTime);
-        Assert.Equal("![](../assets/shot.png)", entry.Excerpt);
-        Assert.Null(entry.AssetPath);
+            var entry = Assert.Single(SessionReview.Read(pipeline.Vault, session.NotePath, pipeline.TimeZone).ByTime);
+            Assert.Equal(target, entry.Link?.Target);
+            Assert.Equal(page, entry.Link?.Page);
+            Assert.Equal("", entry.Excerpt);
+            Assert.Equal("keep me", entry.Thought);
+            Assert.Null(entry.AssetPath);
+        });
     }
 
     [Fact]
@@ -111,32 +104,21 @@ public sealed class SessionReviewTests
     }
 
     [Fact]
-    public void LocalhostPdfRequiresADriveRootAndUsesTheSameDocumentAsTheLocalFileUrl()
+    public void PdfLinksGroupLocalPagesAndLeaveForeignPathsUnavailable()
     {
         var review = ReadBlocks(
             ("Reader", "Reader", "[Source](<file://localhost/C:/Docs/Local.pdf>) · page 1\n\none"),
-            ("Reader", "Reader", "[Source](<file:///C:/Docs/Local.pdf>) · page 2\n\ntwo"));
-        Assert.All(review.ByTime, entry => Assert.Equal(@"C:\Docs\Local.pdf", entry.Link?.Target));
+            ("Reader", "Reader", "[Source](<file:///C:/Docs/Local.pdf>) · page 2\n\ntwo"),
+            ("Preview (page 12)", "Preview", "[Source](<file:///Users/Reader/Operating%20Systems.pdf>) · page 12\n\nPassage"));
+        Assert.Equal(3, review.ByTime.Count);
+        Assert.All(review.ByTime.Take(2), entry => Assert.Equal(@"C:\Docs\Local.pdf", entry.Link?.Target));
         Assert.Equal(review.ByTime[0].SourceKey, review.ByTime[1].SourceKey);
-    }
-
-    [Fact]
-    public void KeepsForeignDocumentPageButNeverOpensItsPathOnWindows()
-    {
-        var entry = Assert.Single(ReadBlocks(("Preview (page 12)", "Preview",
-            "[Source](<file:///Users/Reader/Operating%20Systems.pdf>) · page 12\n\nPassage")).BySource);
+        var entry = Assert.Single(review.BySource, item => item.Excerpt == "Passage");
         Assert.Equal("Operating Systems.pdf", entry.Title);
         Assert.Equal("PDF", entry.Detail);
         Assert.Equal("Passage", entry.Excerpt);
         Assert.Equal("Page 12 · PDF unavailable on this device", entry.Link?.Label);
         Assert.Null(entry.Link?.Target);
-    }
-
-    [Fact]
-    public void SameHeadingInUnrelatedAppsDoesNotMergeDifferentSources()
-    {
-        var review = ReadBlocks(("Home", "Reader", "first"), ("Home", "Editor", "second"), ("Home", "Reader", "third"));
-        Assert.Equal(["first", "third", "second"], review.BySource.Select(entry => entry.Excerpt));
     }
 
     [Fact]
@@ -163,12 +145,19 @@ public sealed class SessionReviewTests
     }
 
     [Fact]
-    public async Task ListsUnindexedNestedSessionsAndRereadsOnlyTheChosenFileWithoutActivation()
+    public async Task ReviewsUnindexedNestedSessionsAndNoticesChangesWithoutActivation()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
         var ended = pipeline.StartSession("Past/Study");
+        SessionReview ReadEnded() => SessionReview.Read(pipeline.Vault, ended.NotePath, pipeline.TimeZone);
+        var beforeCapture = ReadEnded();
         var saved = pipeline.Commit(pipeline.PrepareText("full text", new()));
+        var afterCapture = ReadEnded();
+        Assert.Equal("New captures available", afterCapture.UpdateNoticeSince(beforeCapture));
+        Assert.Null(ReadEnded().UpdateNoticeSince(afterCapture));
+        await pipeline.SetThoughtAsync("Read it again", saved.CaptureId, saved.Destination.Url);
+        Assert.Equal("Session changed", ReadEnded().UpdateNoticeSince(afterCapture));
         pipeline.EndSession();
         var active = pipeline.StartSession("New/Study");
         var vault = pipeline.Vault;
@@ -231,30 +220,37 @@ public sealed class SessionReviewTests
         Assert.Null(SessionReview.Target(hit with { CaptureID = null }));
     }
 
-    [Theory]
-    [InlineData("[Source](<file://remote/Docs/Paper.pdf>)")]
-    [InlineData("[Source](<file://localhost/share/Paper.pdf>)")]
-    [InlineData("[Source](<file:////remote/share/Paper.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/unsafe.exe>)")]
-    [InlineData("[Source](<file:///C:/Docs/unsafe.exe:stream.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/Paper.pdf%00.exe.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/%2E%2E/Paper.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/%2Fremote/Paper.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/Paper.pdf#other>)")]
-    [InlineData("[Source](<file:///C:/Docs/%5C%5Cremote/share/Paper.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/CON.pdf>)")]
-    [InlineData("[Source](<file:///C:/Docs/a.pdf>) · page 0")]
-    [InlineData("[Source](<file:///C:/Docs/a.pdf?other.exe>)")]
-    [InlineData("[Source](<javascript:alert>)")]
-    [InlineData("[Source](<https://user:pw@site.test/page>)")]
-    [InlineData("[Source](<https://site.test/bad%GG>)")]
-    [InlineData("[Source](<https://site.test/x>) trailing")]
-    [InlineData("body\n\n[Source](<https://site.test/x>)")]
-    public void MalformedAndUnsafeLocationsNeverProvideAnOpenAction(string line)
+    [Fact]
+    public void MalformedAndUnsafeLocationsNeverProvideAnOpenAction()
     {
-        var entry = Assert.Single(ReadBlocks(("Heading", "App", line + "\n\nVisible excerpt")).ByTime);
-        Assert.Null(entry.Link?.Target);
-        Assert.Contains("Visible excerpt", entry.Excerpt);
+        var cases = new string[]
+        {
+            "[Source](<file://remote/Docs/Paper.pdf>)",
+            "[Source](<file://localhost/share/Paper.pdf>)",
+            "[Source](<file:////remote/share/Paper.pdf>)",
+            "[Source](<file:///C:/Docs/unsafe.exe>)",
+            "[Source](<file:///C:/Docs/unsafe.exe:stream.pdf>)",
+            "[Source](<file:///C:/Docs/Paper.pdf%00.exe.pdf>)",
+            "[Source](<file:///C:/Docs/%2E%2E/Paper.pdf>)",
+            "[Source](<file:///C:/Docs/%2Fremote/Paper.pdf>)",
+            "[Source](<file:///C:/Docs/Paper.pdf#other>)",
+            "[Source](<file:///C:/Docs/%5C%5Cremote/share/Paper.pdf>)",
+            "[Source](<file:///C:/Docs/CON.pdf>)",
+            "[Source](<file:///C:/Docs/a.pdf>) · page 0",
+            "[Source](<file:///C:/Docs/a.pdf?other.exe>)",
+            "[Source](<javascript:alert>)",
+            "[Source](<https://user:pw@site.test/page>)",
+            "[Source](<https://site.test/bad%GG>)",
+            "[Source](<https://site.test/x>) trailing",
+            "body\n\n[Source](<https://site.test/x>)",
+        };
+        var entries = ReadBlocks(cases.Select(line => ("Heading", "App", line + "\n\nVisible excerpt")).ToArray()).ByTime;
+        Assert.Equal(cases.Length, entries.Count);
+        Assert.All(entries, entry =>
+        {
+            Assert.Null(entry.Link?.Target);
+            Assert.Contains("Visible excerpt", entry.Excerpt);
+        });
     }
 
     [Fact]
@@ -292,26 +288,27 @@ public sealed class SessionReviewTests
         Assert.Equal(links[2], review.ByTime[2].Link?.Target);
     }
 
-    [Theory]
-    [InlineData("#:~:text=secret", "Open passage")]
-    [InlineData("#%73ecret", "Open passage")]
-    [InlineData("#12345", "Open passage")]
-    [InlineData("", "Open source")]
-    [InlineData("#choosing-a-time-slice", "Choosing a time slice")]
-    [InlineData("#part-two:~:text=private%20text", "Part two")]
-    public void LabelsOnlySuitableSectionSlugs(string fragment, string expected)
-    {
-        var entry = Assert.Single(ReadBlocks(("Article", "Reader", $"[Source](<https://example.org/{fragment}>)\n\nClip")).ByTime);
-        Assert.Equal(expected, entry.Link?.Label);
-        Assert.Equal("https://example.org/" + fragment, entry.Link?.Target);
-    }
-
     [Fact]
-    public void DoesNotDisplayOverlongSectionNames()
+    public void LabelsOnlySuitableSectionSlugs()
     {
-        var fragment = "#" + new string('a', 81);
-        var entry = Assert.Single(ReadBlocks(("Article", "Reader", $"[Source](<https://example.org/{fragment}>)\n\nClip")).ByTime);
-        Assert.Equal("Open passage", entry.Link?.Label);
+        var cases = new (string fragment, string expected)[]
+        {
+            ("#:~:text=secret", "Open passage"),
+            ("#%73ecret", "Open passage"),
+            ("#12345", "Open passage"),
+            ("", "Open source"),
+            ("#choosing-a-time-slice", "Choosing a time slice"),
+            ("#part-two:~:text=private%20text", "Part two"),
+            ("#" + new string('a', 81), "Open passage"),
+        };
+        var entries = ReadBlocks(cases.Select(item =>
+            ("Article", "Reader", $"[Source](<https://example.org/{item.fragment}>)\n\nClip")).ToArray()).ByTime;
+        Assert.Equal(cases.Length, entries.Count);
+        Assert.All(entries, (entry, index) =>
+        {
+            Assert.Equal(cases[index].expected, entry.Link?.Label);
+            Assert.Equal("https://example.org/" + cases[index].fragment, entry.Link?.Target);
+        });
     }
 
     [Fact]

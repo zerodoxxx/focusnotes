@@ -10,41 +10,54 @@ public sealed class RetryHoldTests
 {
     private const string Needle = "retry hold needle";
 
-    [Theory]
-    [InlineData("..")]
-    [InlineData("a/../b")]
-    public async Task FailedTitleKeepsTheCapturePendingThroughTheErrorToast(string title)
+    [Fact]
+    public async Task InvalidTitleKeepsTheCaptureThroughDismissalUntilExplicitlySaved()
     {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost();
-        var coordinator = new CaptureCoordinator(pipeline, host);
-        var inboxBefore = File.ReadAllText(pipeline.Vault.InboxUrl);
-        var capture = PendingCaptures.Selection(Needle, new());
-        await coordinator.StageAsync(capture);
-        await RetryHold.HoldAsync(coordinator, host, capture, title);
+        await Assert.AllAsync(new[] { "..", "a/../b" }, async title =>
+        {
+            using var temp = new TempDirectory();
+            using var pipeline = TestPipeline.Open(temp);
+            var host = new HeadlessCaptureHost();
+            var coordinator = new CaptureCoordinator(pipeline, host);
+            var inboxBefore = File.ReadAllText(pipeline.Vault.InboxUrl);
+            var capture = PendingCaptures.Selection(Needle, new());
+            await coordinator.StageAsync(capture);
+            await RetryHold.HoldAsync(coordinator, host, capture, title);
 
-        // The warning says the capture was kept and never claims it was not saved.
-        var warning = Assert.Single(RetryHold.Toasts(host), toast => toast.Title == Strings.CouldNotSaveToNote);
-        Assert.Contains("Capture kept", warning.Subtitle, StringComparison.Ordinal);
-        Assert.DoesNotContain(RetryHold.Toasts(host), toast => toast.Title == Strings.CouldNotSaveCapture
-            || toast.Subtitle?.Contains("not saved", StringComparison.Ordinal) == true);
-        Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
+            // The warning says the capture was kept and never claims it was not saved.
+            var warning = Assert.Single(RetryHold.Toasts(host), toast => toast.Title == Strings.CouldNotSaveToNote);
+            Assert.Contains("Capture kept", warning.Subtitle, StringComparison.Ordinal);
+            Assert.DoesNotContain(RetryHold.Toasts(host), toast => toast.Title == Strings.CouldNotSaveCapture
+                || toast.Subtitle?.Contains("not saved", StringComparison.Ordinal) == true);
+            Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
 
-        // Implicit commits, including the one inside every other toast, leave it alone.
-        Assert.Null(coordinator.CommitPending());
-        coordinator.ShowToast(new(AppToastStyle.Success, "Unrelated"));
-        Assert.Equal(capture.Id, coordinator.Pending?.Id);
-        Assert.Null(coordinator.PendingWithRetryWarning);
-        Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
+            // Implicit commits, including the one inside every other toast, leave it alone.
+            Assert.Null(coordinator.CommitPending());
+            coordinator.ShowToast(new(AppToastStyle.Success, "Unrelated"));
+            Assert.Equal(capture.Id, coordinator.Pending?.Id);
+            Assert.Null(coordinator.PendingWithRetryWarning);
+            Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
 
-        // A valid explicit title saves it once and clears the hold.
-        var saved = await coordinator.CommitPending("science/Biology", true)!;
-        Assert.Equal(Path.Combine(pipeline.Vault.Root, "science", "Biology.md"), saved.Destination.Url);
-        Assert.Null(coordinator.Pending);
-        Assert.Single(Regex.Matches(File.ReadAllText(saved.Destination.Url), Regex.Escape(Needle)));
-        Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
-        Assert.Null(coordinator.CommitPending());
+            coordinator.SettleUnchosenCapture(capture.Id, false);
+            Assert.Equal(capture.Id, coordinator.PendingWithRetryWarning?.Id);
+            Assert.Equal(Strings.ChooseWhereToSave, RetryHold.Toasts(host)[^1].Title);
+            Assert.DoesNotContain(Needle, File.ReadAllText(pipeline.Vault.InboxUrl), StringComparison.Ordinal);
+
+            // A valid explicit title saves it once and clears the hold.
+            var saved = await coordinator.CommitPending("science/Biology", true)!;
+            Assert.Equal(Path.Combine(pipeline.Vault.Root, "science", "Biology.md"), saved.Destination.Url);
+            Assert.Null(coordinator.Pending);
+            Assert.Single(Regex.Matches(File.ReadAllText(saved.Destination.Url), Regex.Escape(Needle)));
+            Assert.Equal(inboxBefore, File.ReadAllText(pipeline.Vault.InboxUrl));
+            Assert.Null(coordinator.CommitPending());
+
+            var plain = PendingCaptures.Selection("plain escape capture", new());
+            await coordinator.StageAsync(plain);
+            coordinator.SettleUnchosenCapture(plain.Id, false);
+            Assert.Null(coordinator.Pending);
+            await coordinator.WaitForCommitsAsync();
+            Assert.Contains("plain escape capture", File.ReadAllText(pipeline.Vault.InboxUrl), StringComparison.Ordinal);
+        });
     }
 
     [Fact]
@@ -74,50 +87,7 @@ public sealed class RetryHoldTests
     }
 
     [Fact]
-    public async Task EscapeKeepsAHeldCaptureAndShowsItsWarningAgain()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost();
-        var coordinator = new CaptureCoordinator(pipeline, host);
-        var capture = PendingCaptures.Selection(Needle, new());
-        await coordinator.StageAsync(capture);
-        await RetryHold.HoldAsync(coordinator, host, capture, "..");
-        coordinator.ShowToast(new(AppToastStyle.Success, "Unrelated"));
-        Assert.Null(coordinator.PendingWithRetryWarning);
-
-        coordinator.SettleUnchosenCapture(capture.Id, false);
-        Assert.Equal(capture.Id, coordinator.PendingWithRetryWarning?.Id);
-        Assert.Equal(Strings.ChooseWhereToSave, RetryHold.Toasts(host)[^1].Title);
-        Assert.DoesNotContain(Needle, File.ReadAllText(pipeline.Vault.InboxUrl), StringComparison.Ordinal);
-
-        // A capture that was never held still saves to its default on Escape.
-        var plain = PendingCaptures.Selection("plain escape capture", new());
-        await coordinator.StageAsync(plain);
-        coordinator.SettleUnchosenCapture(plain.Id, false);
-        Assert.Null(coordinator.Pending);
-        await coordinator.WaitForCommitsAsync();
-        Assert.Contains("plain escape capture", File.ReadAllText(pipeline.Vault.InboxUrl), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task QuitSavesAHeldCaptureToItsStagedDefault()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost();
-        var coordinator = new CaptureCoordinator(pipeline, host);
-        var capture = PendingCaptures.Selection(Needle, new());
-        await coordinator.StageAsync(capture);
-        await RetryHold.HoldAsync(coordinator, host, capture, "..");
-
-        Assert.True(await coordinator.BeginTermination());
-        Assert.Null(coordinator.Pending);
-        Assert.Single(Regex.Matches(File.ReadAllText(pipeline.Vault.InboxUrl), Regex.Escape(Needle)));
-    }
-
-    [Fact]
-    public async Task NewerCaptureSavesAHeldCaptureToItsDefaultFirst()
+    public async Task NewerCaptureAndQuitSaveHeldCapturesToTheirDefault()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -133,5 +103,9 @@ public sealed class RetryHoldTests
         Assert.Null(coordinator.PendingWithRetryWarning);
         Assert.Single(Regex.Matches(File.ReadAllText(pipeline.Vault.InboxUrl), Regex.Escape(Needle)));
         Assert.DoesNotContain("newer capture", File.ReadAllText(pipeline.Vault.InboxUrl), StringComparison.Ordinal);
+        await RetryHold.HoldAsync(coordinator, host, newer, "..");
+        Assert.True(await coordinator.BeginTermination());
+        Assert.Null(coordinator.Pending);
+        Assert.Single(Regex.Matches(File.ReadAllText(pipeline.Vault.InboxUrl), "newer capture"));
     }
 }

@@ -7,10 +7,20 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class FolderPersistenceTests
 {
     [Fact]
-    public void DraftPreservesFolderAcrossScheduledPinFlushAndCompletion()
+    public void DraftMigratesLegacyAndPreservesFolderAcrossFlushCompletionAndRecovery()
     {
         using var temp = new TempDirectory();
         using var drafts = new NoteDraftStore(temp.Path, debounceInterval: TimeSpan.FromMinutes(1));
+        File.WriteAllText(drafts.LegacyUrl, "legacy draft");
+        Assert.Equal(new NoteDraftSnapshot("legacy draft", false), drafts.LoadSnapshot());
+        drafts.Store("legacy draft", true);
+        Assert.False(File.Exists(drafts.LegacyUrl));
+        using (var legacyReload = new NoteDraftStore(temp.Path))
+            Assert.Equal(new NoteDraftSnapshot("legacy draft", true), legacyReload.LoadSnapshot());
+        File.WriteAllText(drafts.Url, "{ invalid");
+        Assert.Equal(new NoteDraftSnapshot("", false), drafts.LoadSnapshot());
+        Assert.True(File.Exists(Path.Combine(temp.Path, NoteDraftStore.CorruptFileName)));
+
         var a = new NoteFolder("Work/A");
         var b = new NoteFolder("Work/B");
         drafts.ScheduleStore("older", folder: a);
@@ -46,13 +56,7 @@ public sealed class FolderPersistenceTests
         drafts.FlushScheduledStore(" \n", folder: a);
         Assert.False(File.Exists(drafts.Url));
         Assert.Null(drafts.LoadSnapshot().Folder);
-    }
 
-    [Fact]
-    public void UnsafeSerializedFolderIsQuarantinedAndLegacyDraftStillLoads()
-    {
-        using var temp = new TempDirectory();
-        using var drafts = new NoteDraftStore(temp.Path);
         File.WriteAllText(drafts.Url, "{\"text\":\"unsafe\",\"pinOnSave\":true,\"folder\":{\"rawValue\":\"../escape\"}}");
         Assert.Empty(drafts.Load());
         Assert.True(File.Exists(Path.Combine(temp.Path, NoteDraftStore.CorruptFileName)));

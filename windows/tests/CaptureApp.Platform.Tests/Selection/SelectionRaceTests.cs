@@ -40,118 +40,116 @@ public sealed class SelectionRaceTests
         Assert.Empty(services.Restorations);
     }
 
-    [Theory]
-    [InlineData("AfterUia")]
-    [InlineData("AfterModifiers")]
-    [InlineData("AfterSnapshot")]
-    [InlineData("BeforeInjection")]
-    public async Task B_FocusSwitchPreventsInjection(string checkpoint)
+    [Fact]
+    public async Task B_FocusSwitchPreventsInjection()
     {
         await using var desktop = await DesktopProbe.RequireAsync();
         await using var target = await HelperTarget.StartAsync();
         await using var other = await HelperTarget.StartAsync();
-        // Start from a known, live-owned plain clipboard (earlier tests leave arbitrary owners/formats behind).
-        await target.CommandAsync("seed");
-        var token = TestContext.Current.CancellationToken;
-        var services = new InstrumentedServices();
-        var hookObserved = false;
-        services.Hook = async point =>
+        await Assert.AllAsync(new[] { SelectionCheckpoint.AfterUia, SelectionCheckpoint.AfterModifiers, SelectionCheckpoint.AfterSnapshot, SelectionCheckpoint.BeforeInjection }, async checkpoint =>
         {
-            if (point.ToString() == checkpoint)
+            // Start from a known, live-owned plain clipboard (earlier tests leave arbitrary owners/formats behind).
+            await target.CommandAsync("seed");
+            var token = TestContext.Current.CancellationToken;
+            var services = new InstrumentedServices();
+            var hookObserved = false;
+            services.Hook = async point =>
             {
-                hookObserved = true;
-                await other.FocusAsync();
-            }
-        };
+                if (point == checkpoint)
+                {
+                    hookObserved = true;
+                    await other.FocusAsync();
+                }
+            };
 
-        SelectionResult? result = null;
-        for (var attempt = 0; attempt < 3; attempt++)
+            SelectionResult? result = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                await target.FocusAsync();
+                result = await new SelectionReader(services).ReadAsync(true, target.Context, token);
+                if (result.Failure != SelectionFailure.SelectionUndetermined || result.Detail != "G3 entry" || hookObserved) break;
+                Assert.Equal(0, services.Injections);
+                if (!services.IsFrontmost(target.Context)) break;
+                if (attempt < 2) await Task.Delay(100, token);
+            }
+
+            Assert.True(hookObserved, $"Focus-switch hook {checkpoint} was not reached ({result?.Failure} at {result?.Detail}).");
+            Assert.True(result?.Failure == SelectionFailure.TargetChanged, $"{result?.Failure} at {result?.Detail}");
+            Assert.Equal(0, services.Injections);
+            Assert.Equal(0, (await target.CommandAsync("mode", "normal")).Copies);
+        });
+    }
+
+    [Fact]
+    public async Task C_ModifiersHeldPastDeadlinePreventInjection()
+    {
+        await using var desktop = await DesktopProbe.RequireAsync();
+        await using var target = await HelperTarget.StartAsync();
+        await Assert.AllAsync(new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c }, async key =>
         {
             await target.FocusAsync();
-            result = await new SelectionReader(services).ReadAsync(true, target.Context, token);
-            if (result.Failure != SelectionFailure.SelectionUndetermined || result.Detail != "G3 entry" || hookObserved) break;
-            Assert.Equal(0, services.Injections);
-            if (!services.IsFrontmost(target.Context)) break;
-            if (attempt < 2) await Task.Delay(100, token);
-        }
-
-        Assert.True(hookObserved, $"Focus-switch hook {checkpoint} was not reached ({result?.Failure} at {result?.Detail}).");
-        Assert.True(result?.Failure == SelectionFailure.TargetChanged, $"{result?.Failure} at {result?.Detail}");
-        Assert.Equal(0, services.Injections);
-        Assert.Equal(0, (await target.CommandAsync("mode", "normal")).Copies);
-    }
-
-    [Theory]
-    [InlineData(0x10)]
-    [InlineData(0x11)]
-    [InlineData(0x12)]
-    [InlineData(0x5b)]
-    [InlineData(0x5c)]
-    public async Task C_ModifiersHeldPastDeadlinePreventInjection(int key)
-    {
-        await using var desktop = await DesktopProbe.RequireAsync();
-        await using var target = await HelperTarget.StartAsync();
-        await target.FocusAsync();
-        await target.CommandAsync("modifiers", key.ToString());
-        var services = new InstrumentedServices();
-        SelectionResult result;
-        try { result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken); }
-        finally { await target.CommandAsync("release-modifiers"); }
-        Assert.True(result.Failure == SelectionFailure.ModifiersHeld, $"{result.Failure} at {result.Detail}");
-        Assert.Equal("Release the shortcut keys and try again", result.Message);
-        Assert.Equal(0, services.Injections);
-    }
-
-    [Theory]
-    [InlineData(0x11)]
-    [InlineData(0x12)]
-    public async Task ModifierReleaseAfterNormalHotkeyHoldCapturesAndRestoresClipboard(int key)
-    {
-        await using var desktop = await DesktopProbe.RequireAsync();
-        await using var target = await HelperTarget.StartAsync();
-        await target.CommandAsync("seed");
-        var original = await target.CommandAsync("dump");
-        await target.FocusAsync();
-        var token = TestContext.Current.CancellationToken;
-        var services = new InstrumentedServices();
-        Task? release = null;
-        var injectionsBeforeRelease = -1;
-        services.Hook = async point =>
-        {
-            if (point != SelectionCheckpoint.AfterUia) return;
-            // Start the physical hold after initial UIA setup, so slow fixture startup
-            // cannot accidentally release the key before the modifier wait is exercised.
-            await target.CommandAsync("modifiers", key.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            Assert.True(services.ModifiersHeld, "The native keydown must be visible to GetAsyncKeyState.");
-            release = ReleaseLaterAsync();
-        };
-        async Task ReleaseLaterAsync()
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(450), token);
-            injectionsBeforeRelease = Volatile.Read(ref services.Injections);
-            await target.CommandAsync("release-modifiers");
-        }
-
-        SelectionResult result;
-        try
-        {
-            result = await new SelectionReader(services).ReadAsync(true, target.Context, token);
-            if (release is not null) await release;
-        }
-        finally
-        {
-            try { if (release is not null) await release; }
+            await target.CommandAsync("modifiers", key.ToString());
+            var services = new InstrumentedServices();
+            SelectionResult result;
+            try { result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken); }
             finally { await target.CommandAsync("release-modifiers"); }
-        }
-        Assert.NotNull(release);
-        Assert.Equal(0, injectionsBeforeRelease);
-        Assert.True(result.IsSuccess, $"Selection refused after modifier release: {result.Failure} at {result.Detail}.");
-        Assert.Equal("first selected text", result.Capture?.Text);
-        Assert.Equal(SelectionMethod.Clipboard, result.Capture?.Method);
-        Assert.Equal(1, services.Injections);
-        Assert.False(services.ModifiersHeld);
-        AssertSnapshot(original, await target.CommandAsync("dump"));
-        Assert.True(Assert.Single(services.Restorations).Restored);
+            Assert.True(result.Failure == SelectionFailure.ModifiersHeld, $"{result.Failure} at {result.Detail}");
+            Assert.Equal("Release the shortcut keys and try again", result.Message);
+            Assert.Equal(0, services.Injections);
+        });
+    }
+
+    [Fact]
+    public async Task ModifierReleaseAfterNormalHotkeyHoldCapturesAndRestoresClipboard()
+    {
+        await using var desktop = await DesktopProbe.RequireAsync();
+        await Assert.AllAsync(new[] { 0x11, 0x12 }, async key =>
+        {
+            await using var target = await HelperTarget.StartAsync();
+            await target.CommandAsync("seed");
+            var original = await target.CommandAsync("dump");
+            await target.FocusAsync();
+            var token = TestContext.Current.CancellationToken;
+            var services = new InstrumentedServices();
+            Task? release = null;
+            var injectionsBeforeRelease = -1;
+            services.Hook = async point =>
+            {
+                if (point != SelectionCheckpoint.AfterUia) return;
+                // Start the physical hold after initial UIA setup, so slow fixture startup
+                // cannot accidentally release the key before the modifier wait is exercised.
+                await target.CommandAsync("modifiers", key.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Assert.True(services.ModifiersHeld, "The native keydown must be visible to GetAsyncKeyState.");
+                release = ReleaseLaterAsync();
+            };
+            async Task ReleaseLaterAsync()
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(450), token);
+                injectionsBeforeRelease = Volatile.Read(ref services.Injections);
+                await target.CommandAsync("release-modifiers");
+            }
+
+            SelectionResult result;
+            try
+            {
+                result = await new SelectionReader(services).ReadAsync(true, target.Context, token);
+                if (release is not null) await release;
+            }
+            finally
+            {
+                try { if (release is not null) await release; }
+                finally { await target.CommandAsync("release-modifiers"); }
+            }
+            Assert.NotNull(release);
+            Assert.Equal(0, injectionsBeforeRelease);
+            Assert.True(result.IsSuccess, $"Selection refused after modifier release: {result.Failure} at {result.Detail}.");
+            Assert.Equal("first selected text", result.Capture?.Text);
+            Assert.Equal(SelectionMethod.Clipboard, result.Capture?.Method);
+            Assert.Equal(1, services.Injections);
+            Assert.False(services.ModifiersHeld);
+            AssertSnapshot(original, await target.CommandAsync("dump"));
+            Assert.True(Assert.Single(services.Restorations).Restored);
+        });
     }
 
     [Fact]
@@ -283,30 +281,31 @@ public sealed class SelectionRaceTests
         }
     }
 
-    [Theory]
-    [InlineData("large")]
-    [InlineData("unreadable")]
-    public async Task K_UnsafeNativeFormatAbortsBeforeInjectionAndLeavesClipboardUntouched(string mode)
+    [Fact]
+    public async Task K_UnsafeNativeFormatAbortsBeforeInjectionAndLeavesClipboardUntouched()
     {
         await using var desktop = await DesktopProbe.RequireAsync();
-        await using var target = await HelperTarget.StartAsync();
-        await target.CommandAsync(mode);
-        var sequence = NativeMethods.GetClipboardSequenceNumber();
-        await target.FocusAsync();
-        var services = new InstrumentedServices();
-        var result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken);
-        Assert.Equal(mode == "large" ? SelectionFailure.ClipboardTooLarge : SelectionFailure.ClipboardUnsafe, result.Failure);
-        Assert.Equal("Couldn't capture selection", result.Message);
-        Assert.Equal(0, services.Injections);
-        Assert.Equal(sequence, NativeMethods.GetClipboardSequenceNumber());
-        if (mode == "large")
+        await Assert.AllAsync(new[] { "large", "unreadable" }, async mode =>
         {
-            Assert.Equal("Your clipboard is too large to restore safely", result.Hint);
-            var dump = await target.CommandAsync("dump");
-            var bytes = Convert.FromBase64String(Assert.Single(dump.Formats!).Value);
-            Assert.Equal(100 * 1024 * 1024, bytes.Length);
-            Assert.True(bytes.All(value => value == 0));
-        }
+            await using var target = await HelperTarget.StartAsync();
+            await target.CommandAsync(mode);
+            var sequence = NativeMethods.GetClipboardSequenceNumber();
+            await target.FocusAsync();
+            var services = new InstrumentedServices();
+            var result = await new SelectionReader(services).ReadAsync(true, target.Context, TestContext.Current.CancellationToken);
+            Assert.Equal(mode == "large" ? SelectionFailure.ClipboardTooLarge : SelectionFailure.ClipboardUnsafe, result.Failure);
+            Assert.Equal("Couldn't capture selection", result.Message);
+            Assert.Equal(0, services.Injections);
+            Assert.Equal(sequence, NativeMethods.GetClipboardSequenceNumber());
+            if (mode == "large")
+            {
+                Assert.Equal("Your clipboard is too large to restore safely", result.Hint);
+                var dump = await target.CommandAsync("dump");
+                var bytes = Convert.FromBase64String(Assert.Single(dump.Formats!).Value);
+                Assert.Equal(100 * 1024 * 1024, bytes.Length);
+                Assert.True(bytes.All(value => value == 0));
+            }
+        });
     }
 
     [Fact]

@@ -20,118 +20,79 @@ public sealed class IndexSignatureTests
         Assert.Throws<IndexVerificationException>(action).Reason;
 
     [Fact]
-    public void RoundTripVerifies()
+    public void SignaturesRoundTripAcrossKeyRotationAndRejectTampering()
     {
-        var k1 = NewKey();
-        var signature = IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed);
-        IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry));
-    }
-
-    [Fact]
-    public void SignatureFileHasTheContractFields()
-    {
-        var k1 = NewKey();
-        using var json = System.Text.Json.JsonDocument.Parse(IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed));
+        var first = NewKey();
+        var second = NewKey();
+        var signature = IndexSignature.Sign(Index, Channel, first.Id, first.Seed);
+        var firstOnly = TrustedKeys.Parse(first.Entry);
+        IndexSignature.Verify(Index, signature, Channel, firstOnly);
+        using var json = System.Text.Json.JsonDocument.Parse(signature);
         Assert.Equal(1, json.RootElement.GetProperty("format").GetInt32());
-        Assert.Equal(k1.Id, json.RootElement.GetProperty("keyId").GetString());
+        Assert.Equal(first.Id, json.RootElement.GetProperty("keyId").GetString());
         Assert.Equal(Channel, json.RootElement.GetProperty("channel").GetString());
         Assert.Equal(64, Convert.FromBase64String(json.RootElement.GetProperty("signature").GetString()!).Length);
-    }
 
-    [Fact]
-    public void TamperedByteIsRefused()
-    {
-        var k1 = NewKey();
-        var signature = IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed);
+        var both = TrustedKeys.Parse($"{first.Entry},{second.Entry}");
+        var secondSignature = IndexSignature.Sign(Index, Channel, second.Id, second.Seed);
+        IndexSignature.Verify(Index, signature, Channel, both);
+        IndexSignature.Verify(Index, secondSignature, Channel, both);
+        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(second.Entry))));
+
         var tampered = (byte[])Index.Clone();
         tampered[5] ^= 1;
-        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(tampered, signature, Channel, TrustedKeys.Parse(k1.Entry))));
+        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(tampered, signature, Channel, firstOnly)));
+        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, secondSignature, Channel, firstOnly)));
+        var impersonated = IndexSignature.Sign(Index, Channel, first.Id, second.Seed);
+        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(Index, impersonated, Channel, firstOnly)));
+        var differentChannel = IndexSignature.Sign(Index, "win-arm64", first.Id, first.Seed);
+        Assert.Equal(IndexRejection.ChannelMismatch, Rejection(() => IndexSignature.Verify(Index, differentChannel, Channel, firstOnly)));
+        var relabelled = differentChannel.Replace("win-arm64", Channel, StringComparison.Ordinal);
+        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(Index, relabelled, Channel, firstOnly)));
     }
 
     [Fact]
-    public void UnknownKeyIsRefused()
+    public void BadSignatureFilesAreRefused()
     {
-        var k1 = NewKey();
-        var stranger = NewKey();
-        var signature = IndexSignature.Sign(Index, Channel, stranger.Id, stranger.Seed);
-        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry))));
+        (string? Signature, IndexRejection Expected)[] cases =
+        [
+            (null, IndexRejection.MissingSignature),
+            ("", IndexRejection.MissingSignature),
+            ("not json", IndexRejection.MalformedSignature),
+            ("{\"format\":1,\"keyId\":\"a\",\"channel\":\"win-x64\",\"signature\":\"!!\"}", IndexRejection.MalformedSignature),
+            ("{\"format\":2,\"keyId\":\"a\",\"channel\":\"win-x64\",\"signature\":\"AAAA\"}", IndexRejection.UnsupportedFormat)
+        ];
+        var key = NewKey();
+        var trusted = TrustedKeys.Parse(key.Entry);
+        Assert.All(cases, item =>
+            Assert.Equal(item.Expected, Rejection(() => IndexSignature.Verify(Index, item.Signature, Channel, trusted))));
     }
 
     [Fact]
-    public void KeyIdClaimingATrustedKeyWithAnotherSignerIsInvalid()
-    {
-        var k1 = NewKey();
-        var stranger = NewKey();
-        var signature = IndexSignature.Sign(Index, Channel, k1.Id, stranger.Seed);
-        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry))));
-    }
-
-    [Fact]
-    public void RotationAcceptsEitherKeyAndRefusesADroppedOne()
-    {
-        var k1 = NewKey();
-        var k2 = NewKey();
-        var both = TrustedKeys.Parse($"{k1.Entry},{k2.Entry}");
-        IndexSignature.Verify(Index, IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed), Channel, both);
-        IndexSignature.Verify(Index, IndexSignature.Sign(Index, Channel, k2.Id, k2.Seed), Channel, both);
-
-        var onlyK2 = TrustedKeys.Parse(k2.Entry);
-        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed), Channel, onlyK2)));
-    }
-
-    [Fact]
-    public void ChannelMismatchIsRefused()
-    {
-        var k1 = NewKey();
-        var signature = IndexSignature.Sign(Index, "win-arm64", k1.Id, k1.Seed);
-        Assert.Equal(IndexRejection.ChannelMismatch, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry))));
-    }
-
-    [Fact]
-    public void RelabelledChannelFailsTheSignature()
-    {
-        var k1 = NewKey();
-        var signature = IndexSignature.Sign(Index, "win-arm64", k1.Id, k1.Seed).Replace("win-arm64", Channel, StringComparison.Ordinal);
-        Assert.Equal(IndexRejection.InvalidSignature, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry))));
-    }
-
-    [Theory]
-    [InlineData(null, IndexRejection.MissingSignature)]
-    [InlineData("", IndexRejection.MissingSignature)]
-    [InlineData("not json", IndexRejection.MalformedSignature)]
-    [InlineData("{\"format\":1,\"keyId\":\"a\",\"channel\":\"win-x64\",\"signature\":\"!!\"}", IndexRejection.MalformedSignature)]
-    [InlineData("{\"format\":2,\"keyId\":\"a\",\"channel\":\"win-x64\",\"signature\":\"AAAA\"}", IndexRejection.UnsupportedFormat)]
-    public void BadSignatureFilesAreRefused(string? signature, IndexRejection expected)
-    {
-        var k1 = NewKey();
-        Assert.Equal(expected, Rejection(() => IndexSignature.Verify(Index, signature, Channel, TrustedKeys.Parse(k1.Entry))));
-    }
-
-    [Fact]
-    public void EmptyKeySetMeansNothingIsTrusted()
+    public void EmptyAndDuplicateKeySetsAreHandled()
     {
         Assert.True(TrustedKeys.Parse("").IsEmpty);
         Assert.True(TrustedKeys.Parse("  ").IsEmpty);
         Assert.True(TrustedKeys.Parse(null).IsEmpty);
-        var k1 = NewKey();
-        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, IndexSignature.Sign(Index, Channel, k1.Id, k1.Seed), Channel, TrustedKeys.Empty)));
+        var first = NewKey();
+        var second = NewKey();
+        Assert.Equal(IndexRejection.UnknownKey, Rejection(() => IndexSignature.Verify(Index, IndexSignature.Sign(Index, Channel, first.Id, first.Seed), Channel, TrustedKeys.Empty)));
+        Assert.Throws<FormatException>(() => TrustedKeys.Parse($"{first.Entry},{first.Id}:{Convert.ToBase64String(second.PublicKey)}"));
     }
 
     [Fact]
-    public void DuplicateKeyIdThrows()
+    public void MalformedKeyListsThrow()
     {
-        var a = NewKey();
-        var b = NewKey();
-        Assert.Throws<FormatException>(() => TrustedKeys.Parse($"{a.Entry},{a.Id}:{Convert.ToBase64String(b.PublicKey)}"));
+        string[] lists =
+        [
+            "nocolon",
+            "id:***",
+            "id:AAAA",
+            "a:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;b:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "a:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nb:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        ];
+        Assert.All(lists, list => Assert.Throws<FormatException>(() => TrustedKeys.Parse(list)));
     }
-
-    [Theory]
-    [InlineData("nocolon")]
-    [InlineData("id:***")]
-    [InlineData("id:AAAA")]
-    [InlineData("a:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;b:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
-    [InlineData("a:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nb:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
-    public void MalformedKeyListThrows(string list) => Assert.Throws<FormatException>(() => TrustedKeys.Parse(list));
 
     [Fact]
     public void CommittedKeyListParses()

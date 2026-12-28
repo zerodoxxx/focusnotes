@@ -7,30 +7,20 @@ namespace CaptureApp.Platform.Tests.Power;
 
 public sealed class PowerMonitorTests
 {
-    [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
-    public void ImageEmbeddingGateRequiresAcAndBatterySaverOff(bool onAc, bool batterySaver, bool expectedAllowed)
-    {
-        var source = new FakePowerSource(onAc, batterySaver);
-        using var monitor = new PowerMonitor(source);
-
-        Assert.Equal(expectedAllowed, monitor.IsImageEmbeddingAllowed);
-    }
-
     [Fact]
-    public void GateChangesAreReportedWhenPowerStateChanges()
+    public void ImageEmbeddingGateRequiresAcAndBatterySaverOff()
     {
         var source = new FakePowerSource(isOnAc: false);
         using var monitor = new PowerMonitor(source);
         var changes = new List<bool>();
         monitor.ImageEmbeddingAllowedChanged += (_, allowed) => changes.Add(allowed);
-
+        Assert.False(monitor.IsImageEmbeddingAllowed);
         source.SetPower(isOnAc: true, isBatterySaverOn: false);
+        Assert.True(monitor.IsImageEmbeddingAllowed);
         source.SetPower(isOnAc: true, isBatterySaverOn: true);
-
+        Assert.False(monitor.IsImageEmbeddingAllowed);
+        source.SetPower(isOnAc: false, isBatterySaverOn: true);
+        Assert.False(monitor.IsImageEmbeddingAllowed);
         Assert.Equal(new[] { true, false }, changes);
     }
 

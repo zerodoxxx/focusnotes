@@ -82,15 +82,7 @@ public sealed class UpdateServiceTests
     }
 
     [Fact]
-    public async Task CheckDownloadsAndOffersRestart()
-    {
-        var (service, _, _, _) = Create();
-        Assert.True(await service.CheckAsync(manual: false, CancellationToken.None));
-        Assert.Equal("Restart to Update (v1.1.0)", service.Snapshot.RestartLabel);
-    }
-
-    [Fact]
-    public async Task AutomaticChecksHonourBackoffButManualBypasses()
+    public async Task AutomaticChecksHonourBackoffAndManualRetriesReportFailures()
     {
         var (service, client, _, time) = Create();
         client.Failure = new UpdateHttpException(429, TimeSpan.FromHours(6), "rate limited");
@@ -102,23 +94,18 @@ public sealed class UpdateServiceTests
         Assert.Equal(1, client.Checks);
         Assert.Equal(TimeSpan.FromHours(6), service.NextAutomaticDelay());
 
-        client.Failure = null;
-        await service.CheckAsync(manual: true, CancellationToken.None);
-        Assert.Equal(2, client.Checks);
-        Assert.Equal(UpdateStatus.ReadyToRestart, service.Snapshot.Status);
-
-        time.Advance(TimeSpan.FromHours(25));
-        Assert.Equal(TimeSpan.Zero, service.NextAutomaticDelay());
-    }
-
-    [Fact]
-    public async Task ManualCheckSurfacesARefusedIndex()
-    {
-        var (service, client, _, _) = Create();
         client.Failure = new IndexVerificationException(IndexRejection.InvalidSignature, "The update index signature is invalid.");
         Assert.False(await service.CheckAsync(manual: true, CancellationToken.None));
         Assert.Equal(UpdateStatus.CheckFailed, service.Snapshot.Status);
         Assert.True(service.Snapshot.CanRetry);
+
+        client.Failure = null;
+        await service.CheckAsync(manual: true, CancellationToken.None);
+        Assert.Equal(3, client.Checks);
+        Assert.Equal(UpdateStatus.ReadyToRestart, service.Snapshot.Status);
+
+        time.Advance(TimeSpan.FromHours(25));
+        Assert.Equal(TimeSpan.Zero, service.NextAutomaticDelay());
     }
 
     [Fact]
@@ -167,10 +154,11 @@ public sealed class UpdateServiceTests
     }
 
     [Fact]
-    public async Task SuccessfulApplyClearsPending()
+    public async Task AutomaticCheckOffersRestartAndSuccessfulApplyClearsPending()
     {
         var (service, _, store, _) = Create();
-        await service.CheckAsync(manual: true, CancellationToken.None);
+        Assert.True(await service.CheckAsync(manual: false, CancellationToken.None));
+        Assert.Equal("Restart to Update (v1.1.0)", service.Snapshot.RestartLabel);
         service.ApplyAndRestart();
 
         var (relaunched, _, _, _) = Create(current: "1.1.0", existing: store);

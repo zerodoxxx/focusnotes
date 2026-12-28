@@ -7,41 +7,28 @@ namespace CaptureApp.Core.Tests;
 public sealed class WatcherTests
 {
     [Fact]
-    public async Task EditingANestedNoteWithAParentNotificationStaysTargeted()
+    public async Task TargetedNotificationsDoNotScanUnreportedChanges()
     {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var nested = e.Write("Project/Draft.md", "old");
-        var unrelated = e.Write("Other.md", "old");
-        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
-        watcher.Start();
-        watcher.SetNativeEventsEnabledForChecks(false);
-        CheckVault.AtomicReplace(nested, "replaced");
-        File.WriteAllText(unrelated, "unreported change");
-        watcher.SimulateRootChangesForChecks("Project", "Project/Draft.md");
-        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.False(change.NeedsFullSync);
-        Assert.Equal(["Project/Draft.md"], change.NotesChanged);
-    }
-
-    [Fact]
-    public async Task ReportedFileEventDoesNotScanUnreportedChanges()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var first = e.Write("First.md", "old");
-        var second = e.Write("Second.md", "old");
-        var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
-        watcher.Start();
-        watcher.SetNativeEventsEnabledForChecks(false);
-        File.WriteAllText(first, "first new content");
-        File.WriteAllText(second, "second new content");
-        watcher.SimulateRootChangesForChecks("First.md");
-        var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Assert.False(change.NeedsFullSync);
-        Assert.Equal(["First.md"], change.NotesChanged);
+        await Assert.AllAsync(new[] { false, true }, async nested =>
+        {
+            using var e = new CheckVault();
+            e.Vault.Prepare();
+            var note = nested ? "Project/Draft.md" : "First.md";
+            var reported = e.Write(note, "old");
+            var unrelated = e.Write("Other.md", "old");
+            var notified = new TaskCompletionSource<VaultChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var watcher = new VaultWatcher(e.Vault, change => notified.TrySetResult(change), 60);
+            watcher.Start();
+            watcher.SetNativeEventsEnabledForChecks(false);
+            if (nested) { CheckVault.AtomicReplace(reported, "replaced"); }
+            else { File.WriteAllText(reported, "first new content"); }
+            File.WriteAllText(unrelated, "unreported change");
+            if (nested) { watcher.SimulateRootChangesForChecks("Project", note); }
+            else { watcher.SimulateRootChangesForChecks(note); }
+            var change = await notified.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            Assert.False(change.NeedsFullSync);
+            Assert.Equal([note], change.NotesChanged);
+        });
     }
 
     [Fact]
@@ -285,7 +272,7 @@ public sealed class WatcherTests
     }
 
     [Fact]
-    public void WatcherFailedRootStartRequestsSyncAndAllowsExplicitRetry()
+    public void WatcherRecoversFromFailedStartAndRepeatedNativeErrors()
     {
         using var e = new CheckVault();
         e.Vault.Prepare();
@@ -307,6 +294,23 @@ public sealed class WatcherTests
         Assert.DoesNotContain("vault-stream-unavailable", watcher.ReportedWatchIssuesForChecks);
         e.Write("Retry.md", "retry");
         recorder.Wait(c => c.NotesChanged.Contains("Retry.md"));
+        recorder.Drain();
+        watcher.SetNativeEventsEnabledForChecks(false);
+        var offset = recorder.Count;
+        watcher.SimulateErrorForChecks();
+        watcher.SimulateErrorForChecks();
+        watcher.SimulateErrorForChecks();
+        Assert.True(watcher.IsRunning);
+        Assert.True(watcher.HasPollingTimerForChecks);
+        e.Write("Fallback.md", "written without a native watcher");
+        recorder.Wait(c => c.NotesChanged.Contains("Fallback.md"), offset);
+        recorder.Wait(c => c.NeedsFullSync, offset);
+        Eventually(() => !watcher.HasPollingTimerForChecks);
+        Assert.DoesNotContain("watch-unavailable:" + e.Vault.Root, watcher.ReportedWatchIssuesForChecks);
+        offset = recorder.Count;
+        e.Write("Recovered.md", "written with native coverage restored");
+        recorder.Wait(c => c.NotesChanged.Contains("Recovered.md"), offset);
+        Assert.Equal(1, watcher.StreamGenerationForChecks);
     }
 
     [Fact]
@@ -610,6 +614,7 @@ public sealed class WatcherTests
         var unchanged = recorder.Wait(c => c.NeedsFullSync, offset);
         Assert.Empty(unchanged.NotesChanged);
         Assert.Empty(unchanged.AssetsChanged);
+
     }
 
     [Fact]
@@ -641,34 +646,6 @@ public sealed class WatcherTests
         offset = recorder.Count;
         File.WriteAllText(note, "edit after repeated errors");
         recorder.Wait(c => c.NotesChanged.Contains(e.Vault.NoteId(note)), offset);
-    }
-
-    [Fact]
-    public void WatcherRootRepeatedErrorsPollUntilNativeCoverageRecovers()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var recorder = new Recorder();
-        using var watcher = new VaultWatcher(e.Vault, recorder.Append, 0.05);
-        watcher.ConfigureWatchFallbackForChecks(64, 0.1);
-        watcher.Start();
-        recorder.Drain();
-        watcher.SetNativeEventsEnabledForChecks(false);
-        watcher.SimulateErrorForChecks();
-        watcher.SimulateErrorForChecks();
-        watcher.SimulateErrorForChecks();
-        Assert.True(watcher.IsRunning);
-        Assert.True(watcher.HasPollingTimerForChecks);
-        var offset = recorder.Count;
-        e.Write("Fallback.md", "written without a native watcher");
-        recorder.Wait(c => c.NotesChanged.Contains("Fallback.md"), offset);
-        recorder.Wait(c => c.NeedsFullSync);
-        Eventually(() => !watcher.HasPollingTimerForChecks);
-        Assert.DoesNotContain("watch-unavailable:" + e.Vault.Root, watcher.ReportedWatchIssuesForChecks);
-        offset = recorder.Count;
-        e.Write("Recovered.md", "written with native coverage restored");
-        recorder.Wait(c => c.NotesChanged.Contains("Recovered.md"), offset);
-        Assert.Equal(1, watcher.StreamGenerationForChecks);
     }
 
     [Fact]
@@ -734,16 +711,17 @@ public sealed class WatcherTests
         Assert.True(change.NeedsFullSync);
     }
 
-    [Theory]
-    [InlineData((int)FileAttributes.Offline)]
-    [InlineData(0x400000)]
-    [InlineData(0x40000)]
-    [InlineData(0x400400)]
-    public void WatcherRecognizesEveryOnlineOnlyPlaceholderFlag(int attributes)
+    [Fact]
+    public void WatcherRecognizesEveryOnlineOnlyPlaceholderFlag()
     {
-        Assert.True(WatchSnapshot.IsOnlineOnly((FileAttributes)attributes));
-        var parent = new WatchSnapshot(FileAttributes.Directory | (FileAttributes)attributes, 0, 0, 0, null);
-        Assert.False(parent.CanTraverse);
+        FileAttributes[] attributes = [FileAttributes.Offline, (FileAttributes)0x400000,
+            (FileAttributes)0x40000, (FileAttributes)0x400400];
+        Assert.All(attributes, value =>
+        {
+            Assert.True(WatchSnapshot.IsOnlineOnly(value));
+            var parent = new WatchSnapshot(FileAttributes.Directory | value, 0, 0, 0, null);
+            Assert.False(parent.CanTraverse);
+        });
         Assert.False(WatchSnapshot.IsOnlineOnly(FileAttributes.Normal));
         Assert.False(WatchSnapshot.IsOnlineOnly(FileAttributes.ReparsePoint));
     }

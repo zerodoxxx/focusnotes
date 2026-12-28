@@ -41,31 +41,31 @@ public sealed class SessionRenameTests
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(target)!, TempNames.PendingPrefix + "*"));
     }
 
-    [Theory]
-    [InlineData("# Old\nbody\n", "# New\nbody\n")]
-    [InlineData("\uFEFF# Old\r\nbody\r\n", "\uFEFF# New\r\nbody\r\n")]
-    [InlineData("# Old", "# New")]
-    [InlineData("# Old\r", "# New\r")]
-    [InlineData("\uFEFF# Old\r", "\uFEFF# New\r")]
-    [InlineData("\n# Body heading\n", "# New\n\n\n# Body heading\n")]
-    [InlineData("```\n# Example\n```\n", "# New\n\n```\n# Example\n```\n")]
-    public void RewritingPreservesBomLineEndingsAndEveryBodyByte(string source, string expected)
-    {
-        Assert.Equal(NoteFile.Utf8.GetBytes(expected), NoteFile.RewriteHeading(NoteFile.Utf8.GetBytes(source), "New"));
-    }
-
     [Fact]
-    public void HeadingRewritePreservesInvalidUtf8AndFindsCrLfBeyondTheFirstLine()
+    public void RewritingPreservesBomLineEndingsAndEveryBodyByte()
     {
+        var cases = new (string source, string expected)[]
+        {
+            ("# Old\nbody\n", "# New\nbody\n"),
+            ("\uFEFF# Old\r\nbody\r\n", "\uFEFF# New\r\nbody\r\n"),
+            ("# Old", "# New"),
+            ("", "# New\n\n"),
+            ("#body\n", "# New\n\n#body\n"),
+            ("first\nlater\r\n", "# New\r\n\r\nfirst\nlater\r\n"),
+            ("# Old\r", "# New\r"),
+            ("\uFEFF# Old\r", "\uFEFF# New\r"),
+            ("\n# Body heading\n", "# New\n\n\n# Body heading\n"),
+            ("```\n# Example\n```\n", "# New\n\n```\n# Example\n```\n"),
+        };
+        Assert.All(cases, caseData =>
+        {
+            var (source, expected) = caseData;
+            Assert.Equal(NoteFile.Utf8.GetBytes(expected), NoteFile.RewriteHeading(NoteFile.Utf8.GetBytes(source), "New"));
+        });
         Assert.Equal(new byte[] { 35, 32, 78, 101, 119, 10, 254 },
             NoteFile.RewriteHeading([35, 32, 255, 10, 254], "New"));
         Assert.Equal(new byte[] { 35, 32, 78, 101, 119, 10, 10, 255, 10, 254 },
             NoteFile.RewriteHeading([255, 10, 254], "New"));
-        Assert.Equal(NoteFile.Utf8.GetBytes("# New\r\n\r\nfirst\nlater\r\n"),
-            NoteFile.RewriteHeading(NoteFile.Utf8.GetBytes("first\nlater\r\n"), "New"));
-        Assert.Equal(NoteFile.Utf8.GetBytes("# New\n\n"), NoteFile.RewriteHeading([], "New"));
-        Assert.Equal(NoteFile.Utf8.GetBytes("# New\n\n#body\n"),
-            NoteFile.RewriteHeading(NoteFile.Utf8.GetBytes("#body\n"), "New"));
     }
 
     [Fact]
@@ -82,47 +82,60 @@ public sealed class SessionRenameTests
         Assert.Equal(renamed, e.Sessions.Current());
     }
 
-    [Theory]
-    [InlineData("Daily sync.md", false)]
-    [InlineData("dAiLy SyNc.md", false)]
-    [InlineData("Daily sync.md", true)]
-    public void ExistingFileOrDirectoryNeverGetsOverwritten(string filename, bool directory)
+    [Fact]
+    public void ExistingFileOrDirectoryNeverGetsOverwritten()
     {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var old = e.Write(Candidate().NotePath, "# Standup\noriginal\n");
-        var occupied = Path.Combine(Path.GetDirectoryName(old)!, filename);
-        if (directory) { Directory.CreateDirectory(occupied); }
-        else { File.WriteAllText(occupied, "keep this"); }
-        var before = e.Sessions.Start("Other session");
-        var failure = Assert.Throws<SessionStoreException>(() => e.Service.RenameSession(Candidate(), "Daily sync"));
-        Assert.Equal(SessionStoreError.NameAlreadyExists, failure.Kind);
-        Assert.Equal("# Standup\noriginal\n", CheckVault.Read(old));
-        if (!directory) { Assert.Equal("keep this", File.ReadAllText(occupied)); }
-        Assert.Equal(before, e.Sessions.Current());
+        var cases = new (string filename, bool directory)[]
+        {
+            ("Daily sync.md", false),
+            ("dAiLy SyNc.md", false),
+            ("Daily sync.md", true),
+        };
+        Assert.All(cases, caseData =>
+        {
+            var (filename, directory) = caseData;
+            using var e = new CheckVault();
+            e.Vault.Prepare();
+            var old = e.Write(Candidate().NotePath, "# Standup\noriginal\n");
+            var occupied = Path.Combine(Path.GetDirectoryName(old)!, filename);
+            if (directory) { Directory.CreateDirectory(occupied); }
+            else { File.WriteAllText(occupied, "keep this"); }
+            var before = e.Sessions.Start("Other session");
+            var failure = Assert.Throws<SessionStoreException>(() => e.Service.RenameSession(Candidate(), "Daily sync"));
+            Assert.Equal(SessionStoreError.NameAlreadyExists, failure.Kind);
+            Assert.Equal("# Standup\noriginal\n", CheckVault.Read(old));
+            if (!directory) { Assert.Equal("keep this", File.ReadAllText(occupied)); }
+            Assert.Equal(before, e.Sessions.Current());
+        });
     }
 
-    [Theory]
-    [InlineData("folder/name")]
-    [InlineData("folder\\name")]
-    [InlineData("../name")]
-    [InlineData("\0name")]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData(".")]
-    [InlineData("..")]
-    [InlineData("~$draft")]
-    [InlineData("CON")]
-    [InlineData("nul.txt")]
-    [InlineData("trailing.")]
-    public void InvalidNamesNeverMoveOrRewriteTheSession(string name)
+    [Fact]
+    public void InvalidNamesNeverMoveOrRewriteTheSession()
     {
+        var cases = new string[]
+        {
+            "folder/name",
+            "folder\\name",
+            "../name",
+            "\0name",
+            "",
+            "   ",
+            ".",
+            "..",
+            "~$draft",
+            "CON",
+            "nul.txt",
+            "trailing.",
+        };
         using var e = new CheckVault(windowsRules: true);
         e.Vault.Prepare();
         var old = e.Write(Candidate().NotePath, "# Standup\noriginal\n");
-        Assert.Throws<NotePathNameException>(() => e.Service.RenameSession(Candidate(), name));
-        Assert.Equal("# Standup\noriginal\n", CheckVault.Read(old));
-        Assert.Null(e.Sessions.Current());
+        Assert.All(cases, name =>
+        {
+            Assert.Throws<NotePathNameException>(() => e.Service.RenameSession(Candidate(), name));
+            Assert.Equal("# Standup\noriginal\n", CheckVault.Read(old));
+            Assert.Null(e.Sessions.Current());
+        });
     }
 
     [Fact]
@@ -234,78 +247,68 @@ public sealed class SessionRenameTests
     }
 
     [Fact]
-    public void PendingIntentInstallsRecoveredSibling()
+    public void RecoveryInstallsOnlyTheExpectedSiblingAndNeverOverwritesAUserFile()
     {
-        var (e, plan, staged, target) = Staged(true);
-        using var _ = e;
-        Assert.Equal(target, e.Sessions.CompleteRename(plan));
-        Assert.Equal("# Daily sync\nbody\n", CheckVault.Read(e.Vault.UrlForRelativePath(target.NotePath)));
-        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.PendingPrefix + "*"));
-        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.RecoveredPrefix + "*"));
-        e.Sessions.CleanupRename(plan);
+        Assert.All(new[] { "bare", "removed folder", "wrong identity", "occupied", "recover" }, scenario =>
+        {
+            var (e, plan, staged, target) = Staged(scenario != "bare");
+            using var _ = e;
+            var recovered = Path.Combine(Path.GetDirectoryName(staged)!, NoteFile.RecoveredName(Path.GetFileName(staged), Path.GetFileName(target.NotePath)));
+            switch (scenario)
+            {
+                case "bare":
+                    Assert.Throws<FileNotFoundException>(() => e.Sessions.CompleteRename(plan));
+                    Assert.False(File.Exists(e.Vault.UrlForRelativePath(target.NotePath)));
+                    Assert.True(File.Exists(staged));
+                    break;
+                case "removed folder":
+                    Directory.Delete(Path.GetDirectoryName(staged)!, true);
+                    Assert.Throws<FileNotFoundException>(() => e.Sessions.CompleteRename(plan));
+                    break;
+                case "wrong identity":
+                    var wrong = plan.Installation! with { Identity = new(plan.Installation.Identity.Device, plan.Installation.Identity.Inode + 1) };
+                    NoteFile.InstallSessionTemporary(e.Vault.Root, wrong, target.NotePath);
+                    Assert.False(File.Exists(e.Vault.UrlForRelativePath(target.NotePath)));
+                    Assert.True(File.Exists(recovered));
+                    break;
+                case "occupied":
+                    var path = e.Write(target.NotePath, "# user\n");
+                    NoteFile.InstallSessionTemporary(e.Vault.Root, plan.Installation!, target.NotePath);
+                    Assert.Equal("# user\n", CheckVault.Read(path));
+                    Assert.True(File.Exists(recovered));
+                    break;
+                case "recover":
+                    Assert.Equal(target, e.Sessions.CompleteRename(plan));
+                    Assert.Equal("# Daily sync\nbody\n", CheckVault.Read(e.Vault.UrlForRelativePath(target.NotePath)));
+                    Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.PendingPrefix + "*"));
+                    Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.RecoveredPrefix + "*"));
+                    e.Sessions.CleanupRename(plan);
+                    break;
+            }
+        });
     }
 
     [Fact]
-    public void PendingIntentNeverInstallsABarePendingFile()
+    public void CleanupKeepsTheStagedCopyOnlyWhenNeitherSessionNameExists()
     {
-        var (e, plan, staged, target) = Staged(false);
-        using var _ = e;
-        Assert.Throws<FileNotFoundException>(() => e.Sessions.CompleteRename(plan));
-        Assert.False(File.Exists(e.Vault.UrlForRelativePath(target.NotePath)));
-        Assert.True(File.Exists(staged));
-    }
-
-    [Fact]
-    public void RecoveredFileWithOtherIdentityIsNotInstalled()
-    {
-        var (e, plan, staged, target) = Staged(true);
-        using var _ = e;
-        var wrong = plan.Installation! with { Identity = new(plan.Installation.Identity.Device, plan.Installation.Identity.Inode + 1) };
-        NoteFile.InstallSessionTemporary(e.Vault.Root, wrong, target.NotePath);
-        Assert.False(File.Exists(e.Vault.UrlForRelativePath(target.NotePath)));
-        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(staged)!, NoteFile.RecoveredName(Path.GetFileName(staged), Path.GetFileName(target.NotePath)))));
-    }
-
-    [Fact]
-    public void ExistingTargetIsNeverOverwrittenByRecovery()
-    {
-        var (e, plan, staged, target) = Staged(true);
-        using var _ = e;
-        var path = e.Write(target.NotePath, "# user\n");
-        NoteFile.InstallSessionTemporary(e.Vault.Root, plan.Installation!, target.NotePath);
-        Assert.Equal("# user\n", CheckVault.Read(path));
-        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(staged)!, NoteFile.RecoveredName(Path.GetFileName(staged), Path.GetFileName(target.NotePath)))));
-    }
-
-    [Fact]
-    public void PendingIntentWhoseSessionFolderIsGoneIsAbandonedNotFatal()
-    {
-        var (e, plan, staged, _) = Staged(true);
-        using var _ = e;
-        Directory.Delete(Path.GetDirectoryName(staged)!, true);
-        Assert.Throws<FileNotFoundException>(() => e.Sessions.CompleteRename(plan));
-    }
-
-    [Fact]
-    public void CleanupKeepsTheStagedCopyRestorableWhenBothSessionNamesAreGone()
-    {
-        var (e, plan, staged, target) = Staged(false);
-        using var _ = e;
-        e.Sessions.CleanupRename(plan);
-        Assert.False(File.Exists(staged));
-        NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.Zero);
-        Assert.Equal("# Daily sync\nbody\n", CheckVault.Read(e.Vault.UrlForRelativePath(target.NotePath)));
-    }
-
-    [Fact]
-    public void CleanupDeletesTheStagedCopyOnceASessionNameExists()
-    {
-        var (e, plan, staged, target) = Staged(false);
-        using var _ = e;
-        e.Write(target.NotePath, "# Daily sync\nbody\n");
-        e.Sessions.CleanupRename(plan);
-        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.PendingPrefix + "*"));
-        Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.RecoveredPrefix + "*"));
+        Assert.All(new[] { false, true }, targetExists =>
+        {
+            var (e, plan, staged, target) = Staged(false);
+            using var _ = e;
+            if (targetExists) e.Write(target.NotePath, "# Daily sync\nbody\n");
+            e.Sessions.CleanupRename(plan);
+            if (targetExists)
+            {
+                Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.PendingPrefix + "*"));
+                Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(staged)!, TempNames.RecoveredPrefix + "*"));
+            }
+            else
+            {
+                Assert.False(File.Exists(staged));
+                NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.Zero);
+                Assert.Equal("# Daily sync\nbody\n", CheckVault.Read(e.Vault.UrlForRelativePath(target.NotePath)));
+            }
+        });
     }
 
     // Old note removed and a staged rewrite at ".pending-" (or already renamed to ".recovered-").

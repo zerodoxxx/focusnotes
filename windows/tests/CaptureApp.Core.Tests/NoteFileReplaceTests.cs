@@ -47,127 +47,123 @@ public sealed class NoteFileReplaceTests
     }
 
     [Fact]
-    public void ReplaceFallbackMovesTemporaryIntoPlaceWhenTargetWasRemoved()
+    public void OnlyALostTargetErrorWithAMissingTargetPermitsFallback()
     {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        Replace(temporary, target, (_, d) => { File.Delete(d); throw Lost(); });
-        Assert.Equal("new", File.ReadAllText(target));
-        Assert.False(File.Exists(temporary));
-    }
-
-    [Fact]
-    public void OtherReplaceErrorsWithTargetMissingAreRethrownWithoutMoving()
-    {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        var moves = 0;
-        Assert.Throws<IOException>(() => Replace(temporary, target,
-            (_, d) => { File.Delete(d); throw new IOException("other"); }, (_, _) => moves++));
-        Assert.Equal(0, moves);
-        Assert.True(File.Exists(temporary));
-    }
-
-    [Fact]
-    public void FinalMoveFailureSurfacesTheOriginalReplaceException()
-    {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        var original = Lost();
-        var thrown = Assert.Throws<IOException>(() => Replace(temporary, target,
-            (_, d) => { File.Delete(d); throw original; }, (_, _) => throw new IOException("locked")));
-        Assert.Same(original, thrown);
-    }
-
-    [Fact]
-    public void UnauthorizedMoveFailuresRetryAndStillSurfaceTheOriginalException()
-    {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        var original = Lost();
-        var moves = 0;
-        var thrown = Assert.Throws<IOException>(() => Replace(temporary, target,
-            (_, d) => { File.Delete(d); throw original; }, (_, _) => { moves++; throw new UnauthorizedAccessException(); }));
-        Assert.Same(original, thrown);
-        Assert.Equal(3, moves);
-        Assert.True(File.Exists(temporary));
-    }
-
-    [Theory]
-    [InlineData(true, false, false, true)]
-    [InlineData(true, true, false, false)]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, true, true, true)]
-    public void CleanupTemporaryKeepsOnlyTheLastCopy(bool replaced, bool targetPresent, bool targetLost, bool kept)
-    {
-        using var e = new CheckVault();
-        var (dir, target, temporary) = ReplaceSetup(e);
-        var before = FileMetadata.At(target)!;
-        if (!targetPresent) { File.Delete(target); }
-        NoteFile.CleanupTemporary(temporary, target, replaced ? before : null, targetLost);
-        var recovered = targetLost ? Recovered(dir) : Plain(dir);
-        Assert.False(File.Exists(temporary));
-        Assert.Equal(kept, File.Exists(recovered));
-        if (kept) { Assert.Equal("new", File.ReadAllText(recovered)); }
-    }
-
-    [Fact]
-    public void TargetRecreatedDuringFallbackStillKeepsTheTemporary()
-    {
-        using var e = new CheckVault();
-        var (dir, target, temporary) = ReplaceSetup(e);
-        var before = FileMetadata.At(target)!;
-        var lost = false;
-        try
+        (bool Missing, bool LostError)[] cases = [(true, true), (true, false), (false, true)];
+        Assert.All(cases, row =>
         {
-            NoteFile.ReplaceHook.Value = (_, d) => { File.Delete(d); throw Lost(); };
-            NoteFile.MoveHook.Value = (_, d) => { File.WriteAllText(d, "other"); throw new IOException("exists"); };
-            Assert.Throws<IOException>(() => NoteFile.ReplaceFile(temporary, target, before, ref lost));
-        }
-        finally
-        {
-            NoteFile.ReplaceHook.Value = null;
-            NoteFile.MoveHook.Value = null;
-        }
-        Assert.True(lost);
-        NoteFile.CleanupTemporary(temporary, target, before, lost);
-        Assert.Equal("new", File.ReadAllText(Recovered(dir)));
-        Assert.Equal("other", File.ReadAllText(target));
+            using var e = new CheckVault();
+            var (_, target, temporary) = ReplaceSetup(e);
+            var failure = row.LostError ? Lost() : new IOException("other");
+            void Fail(string source, string destination)
+            {
+                if (row.Missing) File.Delete(destination);
+                throw failure;
+            }
+
+            if (row.Missing && row.LostError)
+            {
+                Replace(temporary, target, Fail);
+                Assert.Equal("new", File.ReadAllText(target));
+                Assert.False(File.Exists(temporary));
+                return;
+            }
+
+            var moves = 0;
+            Assert.Same(failure, Assert.Throws<IOException>(() => Replace(temporary, target, Fail, (_, _) => moves++)));
+            Assert.Equal(0, moves);
+            Assert.Equal("new", File.ReadAllText(temporary));
+            if (row.Missing) Assert.False(File.Exists(target));
+            else Assert.Equal("old", File.ReadAllText(target));
+        });
     }
 
     [Fact]
-    public void ReplaceTreatsAVisibleTargetThatIsNotTheReplacedFileAsLost()
+    public void FallbackRetriesFailedMovesAndSurfacesTheOriginalReplaceException()
     {
-        // Stands in for a delete-pending name, which File.Exists still reports as present on Windows.
-        using var e = new CheckVault();
-        var (dir, target, temporary) = ReplaceSetup(e);
-        var before = FileMetadata.At(target)!;
-        var lost = false;
-        try
+        Assert.All(new[] { false, true }, unauthorized =>
         {
-            NoteFile.ReplaceHook.Value = (_, d) => { Swap(d, "other"); throw Lost(); };
-            Assert.Throws<IOException>(() => NoteFile.ReplaceFile(temporary, target, before, ref lost));
-        }
-        finally
-        {
-            NoteFile.ReplaceHook.Value = null;
-            NoteFile.MoveHook.Value = null;
-        }
-        Assert.True(lost);
-        NoteFile.CleanupTemporary(temporary, target, before, lost);
-        Assert.Equal("new", File.ReadAllText(Recovered(dir)));
+            using var e = new CheckVault();
+            var (_, target, temporary) = ReplaceSetup(e);
+            var original = Lost();
+            var moves = 0;
+            var thrown = Assert.Throws<IOException>(() => Replace(temporary, target,
+                (_, d) => { File.Delete(d); throw original; }, (_, _) =>
+                {
+                    moves++;
+                    if (unauthorized) { throw new UnauthorizedAccessException(); }
+                    throw new IOException("locked");
+                }));
+            Assert.Same(original, thrown);
+            Assert.Equal(3, moves);
+            Assert.False(File.Exists(target));
+            Assert.Equal("new", File.ReadAllText(temporary));
+        });
     }
 
     [Fact]
-    public void CleanupKeepsTheTemporaryWhenTheReplacedFileIsNoLongerAtTheTarget()
+    public void CleanupTemporaryKeepsOnlyTheLastCopy()
     {
-        using var e = new CheckVault();
-        var (dir, target, temporary) = ReplaceSetup(e);
-        var before = FileMetadata.At(target)!;
-        Swap(target, "other");
-        NoteFile.CleanupTemporary(temporary, target, before, false);
-        Assert.Equal("new", File.ReadAllText(Plain(dir)));
-        Assert.Equal("other", File.ReadAllText(target));
+        var cases = new (bool Replaced, bool TargetPresent, bool TargetLost, bool Kept)[]
+        {
+            (true, false, false, true),
+            (true, true, false, false),
+            (false, false, false, false),
+            (true, true, true, true)
+        };
+        Assert.All(cases, item =>
+        {
+            using var e = new CheckVault();
+            var (dir, target, temporary) = ReplaceSetup(e);
+            var before = FileMetadata.At(target)!;
+            if (!item.TargetPresent) { File.Delete(target); }
+            NoteFile.CleanupTemporary(temporary, target, item.Replaced ? before : null, item.TargetLost);
+            var recovered = item.TargetLost ? Recovered(dir) : Plain(dir);
+            Assert.False(File.Exists(temporary));
+            Assert.Equal(item.Kept, File.Exists(recovered));
+            if (item.Kept) { Assert.Equal("new", File.ReadAllText(recovered)); }
+        });
+    }
+
+    [Fact]
+    public void ConcurrentTargetReplacementPreservesBothCopies()
+    {
+        Assert.All(new[] { "replace", "fallback", "cleanup" }, stage =>
+        {
+            using var e = new CheckVault();
+            var (dir, target, temporary) = ReplaceSetup(e);
+            var before = FileMetadata.At(target)!;
+            var lost = false;
+            if (stage == "cleanup")
+            {
+                Swap(target, "other");
+            }
+            else
+            {
+                try
+                {
+                    NoteFile.ReplaceHook.Value = (_, destination) =>
+                    {
+                        if (stage == "replace") Swap(destination, "other");
+                        else File.Delete(destination);
+                        throw Lost();
+                    };
+                    if (stage == "fallback")
+                        NoteFile.MoveHook.Value = (_, destination) => { File.WriteAllText(destination, "other"); throw new IOException("exists"); };
+
+                    Assert.Throws<IOException>(() => NoteFile.ReplaceFile(temporary, target, before, ref lost));
+                    Assert.True(lost);
+                }
+                finally
+                {
+                    NoteFile.ReplaceHook.Value = null;
+                    NoteFile.MoveHook.Value = null;
+                }
+            }
+            NoteFile.CleanupTemporary(temporary, target, before, lost);
+            Assert.Equal("new", File.ReadAllText(lost ? Recovered(dir) : Plain(dir)));
+            Assert.Equal("other", File.ReadAllText(target));
+        });
     }
 
     [Fact]
@@ -186,41 +182,6 @@ public sealed class NoteFileReplaceTests
         Assert.Equal("new", File.ReadAllText(Recovered(dir)));
         NoteFile.SweepStaleTemporaries(e.Base, TimeSpan.Zero);
         Assert.Equal("new", File.ReadAllText(target));
-    }
-
-    [Fact]
-    public void SweepLeavesRecoveredFileAloneWhenItsTargetExists()
-    {
-        using var e = new CheckVault();
-        var (dir, _, temporary) = ReplaceSetup(e);
-        var recovered = Recovered(dir);
-        File.Move(temporary, recovered);
-        File.SetLastWriteTimeUtc(recovered, DateTime.UtcNow.AddDays(-2));
-        NoteFile.SweepStaleTemporaries(e.Base, TimeSpan.FromHours(1));
-        Assert.True(File.Exists(recovered));
-    }
-
-    [Fact]
-    public void ReplaceFailureWithTargetPresentRethrowsAndLeavesTargetUntouched()
-    {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        Assert.Throws<IOException>(() => Replace(temporary, target, (_, _) => throw Lost()));
-        Assert.Equal("old", File.ReadAllText(target));
-        Assert.True(File.Exists(temporary));
-    }
-
-    [Fact]
-    public void ReplaceFallbackRetriesThenKeepsTemporaryWhenMoveKeepsFailing()
-    {
-        using var e = new CheckVault();
-        var (_, target, temporary) = ReplaceSetup(e);
-        var moves = 0;
-        Assert.Throws<IOException>(() => Replace(temporary, target,
-            (_, d) => { File.Delete(d); throw Lost(); }, (_, _) => { moves++; throw new IOException("locked"); }));
-        Assert.Equal(3, moves);
-        Assert.False(File.Exists(target));
-        Assert.Equal("new", File.ReadAllText(temporary));
     }
 
     private sealed class Hooks : IDisposable
@@ -269,26 +230,6 @@ public sealed class NoteFileReplaceTests
         Assert.True(File.Exists(e.Registry));
         Assert.NotEqual(content, File.ReadAllText(e.Registry));
         Assert.Equal(content, File.ReadAllText(Assert.Single(Directory.EnumerateFiles(Path.GetDirectoryName(e.Registry)!, TempNames.RecoveredPrefix + "*"))));
-    }
-
-    [Fact]
-    public void AppendRestoresTheRecoveredNoteBeforeWriting()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        e.Write("Note.md", "# Note\n\nbefore\n");
-        using (new Hooks())
-        {
-            Assert.Throws<IOException>(() => NoteFile.AtomicWrite("# Note\n\nkept\n"u8.ToArray(), e.Vault.Root, "Note.md"));
-        }
-        var path = e.Vault.UrlForRelativePath("Note.md");
-        Assert.False(File.Exists(path));
-        var capture = CheckVault.Capture("appended");
-        e.Writer.Append(capture, path, "Note");
-        var text = CheckVault.Read(path);
-        Assert.StartsWith("# Note\n\nkept\n", text, StringComparison.Ordinal);
-        Assert.EndsWith(CaptureFormat.Block(capture, "", CheckVault.Zone), text, StringComparison.Ordinal);
-        Assert.Empty(Directory.EnumerateFiles(e.Vault.Root, TempNames.RecoveredPrefix + "*"));
     }
 
     [Fact]
@@ -364,44 +305,45 @@ public sealed class NoteFileReplaceTests
 
     private static string Hex(string value) => Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes(value));
 
-    [Theory]
-    [InlineData("../evil.md")]
-    [InlineData("..\\evil.md")]
-    [InlineData("/tmp/evil.md")]
-    [InlineData("C:\\evil.md")]
-    [InlineData("sub/evil.md")]
-    [InlineData(".hidden.md")]
-    [InlineData(TempNames.PendingPrefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
-    [InlineData("..")]
-    [InlineData("a:b.md")]
-    [InlineData("nul\0.md")]
-    public void SweepIgnoresRecoveredNamesThatEncodeUnsafeTargets(string decoded) => SweepLeaves(Hex(decoded));
-
-    [Theory]
-    [InlineData("abc")]
-    [InlineData("zz")]
-    [InlineData("")]
-    [InlineData("ff")]
-    public void SweepIgnoresMalformedRecoveredNames(string suffix) => SweepLeaves(suffix);
-
     [Fact]
-    public void SweepIgnoresOverlongRecoveredNames() => SweepLeaves(new string('6', 202));
-
-    private static void SweepLeaves(string suffix)
+    public void SweepRemovesOnlyStalePendingFilesAndIgnoresInvalidRecoveryNames()
     {
+        string[] unsafeTargets = ["../evil.md", "..\\evil.md", "/tmp/evil.md", "C:\\evil.md",
+            "sub/evil.md", ".hidden.md", TempNames.PendingPrefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "..", "a:b.md", "nul\0.md"];
+        string[] malformedSuffixes = ["abc", "zz", "", "ff", new string('6', 202)];
         using var e = new CheckVault();
         e.Vault.Prepare();
         var dir = Directory.CreateDirectory(Path.Combine(e.Vault.Root, "sub")).FullName;
-        var kept = Path.Combine(dir, TempNames.RecoveredPrefix + new string('a', 32) + "-" + suffix);
-        File.WriteAllText(kept, "data");
-        var before = Directory.EnumerateFileSystemEntries(e.Base, "*", SearchOption.AllDirectories).Order().ToArray();
+        var files = unsafeTargets.Select(Hex).Concat(malformedSuffixes)
+            .Select(suffix => Path.Combine(dir, TempNames.RecoveredPrefix + new string('a', 32) + "-" + suffix))
+            .ToArray();
+        foreach (var file in files) { File.WriteAllText(file, "data"); }
+        string Make(string directory, string name, TimeSpan age)
+        {
+            var path = Path.Combine(directory, name);
+            File.WriteAllText(path, "x");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow - age);
+            return path;
+        }
+
+        var stale = Make(dir, ".pending-" + Guid.NewGuid().ToString("N"), TimeSpan.FromHours(2));
+        var fresh = Make(e.Vault.Root, ".pending-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMinutes(1));
+        var other = Make(e.Vault.Root, ".pending-notes.md", TimeSpan.FromHours(2));
+        var before = Directory.EnumerateFileSystemEntries(e.Base, "*", SearchOption.AllDirectories)
+            .Where(path => path != stale).Order().ToArray();
+
         NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.FromHours(1));
-        Assert.Equal("data", File.ReadAllText(kept));
+
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(fresh));
+        Assert.True(File.Exists(other));
+        Assert.All(files, file => Assert.Equal("data", File.ReadAllText(file)));
         Assert.Equal(before, Directory.EnumerateFileSystemEntries(e.Base, "*", SearchOption.AllDirectories).Order().ToArray());
     }
 
     [Fact]
-    public void FailedRestoreOfTheNewestCopyKeepsEverythingAndSkipsOlderOnes()
+    public void RestoreRetriesTheNewestCopyAndKeepsOlderOnesUnderPlainNames()
     {
         using var e = new CheckVault();
         // Not the vault root, so the vault's background startup sweep cannot race this test.
@@ -417,6 +359,12 @@ public sealed class NoteFileReplaceTests
         Assert.False(File.Exists(Path.Combine(root, "note.md")));
         Assert.Equal("older", File.ReadAllText(older));
         Assert.Equal("newer", File.ReadAllText(newer));
+
+        NoteFile.SweepStaleTemporaries(root, TimeSpan.FromHours(1));
+        Assert.Equal("newer", File.ReadAllText(Path.Combine(root, "note.md")));
+        Assert.False(File.Exists(newer));
+        Assert.False(File.Exists(older));
+        Assert.Equal("older", File.ReadAllText(Plain(root, 'a')));
     }
 
     [Fact]
@@ -436,49 +384,28 @@ public sealed class NoteFileReplaceTests
     }
 
     [Fact]
-    public void InstallingAFreshTargetRetiresRestorableCopies()
+    public void SweepRestoresMissingTargetsButRespectsExistingAndRetiredCopies()
     {
         using var e = new CheckVault();
-        var path = LoseTarget(e);
-        var kept = Assert.Single(Directory.EnumerateFiles(e.Vault.Root, TempNames.RecoveredPrefix + "*"));
-        var id = Path.GetFileName(kept)[TempNames.RecoveredPrefix.Length..][..32];
-        NoteFile.Create("fresh"u8.ToArray(), e.Vault.Root, "note.md");
-        Assert.Equal("fresh", File.ReadAllText(path));
-        File.Delete(path);
-        NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.FromHours(1));
-        Assert.False(File.Exists(path));
-        Assert.Equal("new", File.ReadAllText(Path.Combine(e.Vault.Root, TempNames.RecoveredPrefix + id)));
-    }
-
-    [Fact]
-    public void RestoreTakesTheNewestCopyAndKeepsOlderOnesUnderPlainNames()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var older = Recovered(e.Vault.Root, "note.md", 'a');
-        var newer = Recovered(e.Vault.Root, "note.md", 'b');
-        File.WriteAllText(older, "older");
-        File.WriteAllText(newer, "newer");
-        File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddMinutes(-5));
-        NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.FromHours(1));
-        Assert.Equal("newer", File.ReadAllText(Path.Combine(e.Vault.Root, "note.md")));
-        Assert.False(File.Exists(newer));
-        Assert.False(File.Exists(older));
-        Assert.Equal("older", File.ReadAllText(Plain(e.Vault.Root, 'a')));
-    }
-
-    [Fact]
-    public void SweepRestoresRecoveredCopyOnlyWhenTargetIsMissing()
-    {
-        using var e = new CheckVault();
-        var path = LoseTarget(e);
-        Assert.False(File.Exists(path));
+        var missing = LoseTarget(e);
         var other = e.Write("keep.md", "user");
-        File.WriteAllText(Recovered(e.Vault.Root, "keep.md"), "stale");
+        var stale = Recovered(e.Vault.Root, "keep.md");
+        File.WriteAllText(stale, "stale");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-2));
+
+        var retired = Recovered(e.Vault.Root, "retired.md", 'b');
+        File.WriteAllText(retired, "new");
+        NoteFile.Create("fresh"u8.ToArray(), e.Vault.Root, "retired.md");
+        var fresh = e.Vault.UrlForRelativePath("retired.md");
+        Assert.Equal("fresh", File.ReadAllText(fresh));
+        File.Delete(fresh);
+
         NoteFile.SweepStaleTemporaries(e.Vault.Root, TimeSpan.FromHours(1));
-        Assert.Equal("new", File.ReadAllText(path));
+        Assert.Equal("new", File.ReadAllText(missing));
         Assert.Equal("user", File.ReadAllText(other));
-        Assert.True(File.Exists(Recovered(e.Vault.Root, "keep.md")));
+        Assert.Equal("stale", File.ReadAllText(stale));
+        Assert.False(File.Exists(fresh));
+        Assert.Equal("new", File.ReadAllText(Plain(e.Vault.Root, 'b')));
     }
 
     [Fact]

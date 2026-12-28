@@ -15,33 +15,7 @@ namespace CaptureApp.App.Tests;
 public sealed class SearchPanelTests(WpfApplication wpf)
 {
     [Fact]
-    public void ReviewHintTracksEligibleRowsIndependentlyOfThought()
-    {
-        wpf.OnSta(() =>
-        {
-            using var view = new SearchPanelView(hasThought: true);
-            view.Resources.MergedDictionaries.Add(new ResourceDictionary
-            {
-                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
-            });
-            view.Update([new("Recent", [
-                new SearchRow("capture", "Text") { Review = () => { } },
-                new SearchRow("note", "Typed", Kind: SearchRowKind.Note) { Review = () => { } },
-                new SearchRow("other", "Elsewhere")
-            ])], 0);
-            bool Has(string label) => Descendants(view).OfType<TextBlock>().Any(text => text.Text == label);
-            Assert.True(Has("Thought") && Has("Ctrl+R") && Has("Review"));
-            view.Select(1);
-            Assert.True(Has("Review"));
-            Assert.False(Has("Thought"));
-            view.Select(2);
-            Assert.False(Has("Review"));
-            Assert.True(Has("Thought"));
-        });
-    }
-
-    [Fact]
-    public void SelectionUpdatesThoughtFooterAndKeepsRowsAndThumbnails()
+    public void SelectionUpdatesReviewAndThoughtHintsWithoutReloadingRowsOrThumbnails()
     {
         wpf.OnSta(() =>
         {
@@ -54,13 +28,14 @@ public sealed class SearchPanelTests(WpfApplication wpf)
             var loads = 0;
             var rows = new SearchRow[]
             {
-                new("image", "Image", Kind: SearchRowKind.Image, ThumbnailLoader: _ =>
+                new SearchRow("image", "Image", Kind: SearchRowKind.Image, ThumbnailLoader: _ =>
                 {
                     loads++;
                     return Task.FromResult<ImageSource?>(thumbnail);
                 }),
-                new("note", "Note", Kind: SearchRowKind.Note),
-                new("text", "Text", Kind: SearchRowKind.Text)
+                new SearchRow("note", "Note", Kind: SearchRowKind.Note) { Review = () => { } },
+                new SearchRow("text", "Text", Kind: SearchRowKind.Text) { Review = () => { } },
+                new("other", "Elsewhere", Kind: SearchRowKind.Text)
             };
             view.Update([new("Recent", rows)], 0);
             view.Measure(view.SurfaceSize);
@@ -69,14 +44,21 @@ public sealed class SearchPanelTests(WpfApplication wpf)
             var buttons = Descendants(view).OfType<Button>().ToArray();
             var expandedHeight = view.SurfaceSize.Height;
             Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
+            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
             Assert.Same(thumbnail, Assert.Single(Descendants(buttons[0]).OfType<Image>()).Source);
 
             view.Select(1);
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
             Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
             Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);
             view.Select(2);
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Ctrl+R");
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
             Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
             Assert.Equal(expandedHeight, view.SurfaceSize.Height);
+            view.Select(3);
+            Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Review");
+            Assert.Contains(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
             view.Select(null);
             Assert.DoesNotContain(Descendants(view).OfType<TextBlock>(), text => text.Text == "Thought");
             Assert.Equal(expandedHeight - Tokens.FooterHeight, view.SurfaceSize.Height);

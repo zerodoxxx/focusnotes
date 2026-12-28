@@ -65,69 +65,38 @@ public sealed class RegionOverlayInputTests
     }
 
     [Fact]
-    public void CancellationStopsRenderingAndDiscardsPendingMoves()
+    public void CancellingOrLosingTheOverlayEndsTheDragAndStopsRendering()
     {
-        RunOnSta(() =>
+        string[] causes = ["cancel", "dispatcher shutdown", "window close", "lost mouse capture"];
+        Assert.All(causes, cause => RunOnSta(() =>
         {
             using var fixture = new OverlayFixture();
             Assert.False(fixture.RenderingSubscribed);
             fixture.Begin(new DipPoint(10, 10));
             fixture.Move(new DipPoint(100, 80));
             Assert.True(fixture.RenderingSubscribed);
-            fixture.Cancel();
-            Assert.Null(fixture.Completion.Task.GetAwaiter().GetResult());
-            Assert.False(fixture.RenderingSubscribed);
-            Assert.False(fixture.IsSelecting);
-            fixture.Render(TimeSpan.FromMilliseconds(16));
-            Assert.Equal(0, fixture.Border.Width);
-        });
-    }
-
-    [Fact]
-    public void DispatcherShutdownCancelsAnActiveDragAndRemovesItsRenderingSubscription()
-    {
-        RunOnSta(() =>
-        {
-            using var fixture = new OverlayFixture();
-            fixture.Begin(new DipPoint(10, 10));
-            fixture.Move(new DipPoint(100, 80));
-            Dispatcher.CurrentDispatcher.InvokeShutdown();
-            Assert.True(fixture.Completion.Task.IsCompletedSuccessfully);
-            Assert.Null(fixture.Completion.Task.Result);
-            Assert.False(fixture.RenderingSubscribed);
-            Assert.False(fixture.IsSelecting);
-        });
-    }
-
-    [Fact]
-    public void ClosingAnOverlayCancelsAnActiveDrag()
-    {
-        RunOnSta(() =>
-        {
-            using var fixture = new OverlayFixture();
-            fixture.Begin(new DipPoint(10, 10));
-            fixture.Window.Close();
-            Assert.True(fixture.Completion.Task.IsCompletedSuccessfully);
-            Assert.Null(fixture.Completion.Task.Result);
-            Assert.False(fixture.RenderingSubscribed);
-        });
-    }
-
-    [Fact]
-    public void LosingMouseCaptureCancelsTheDragAndStopsRendering()
-    {
-        RunOnSta(() =>
-        {
-            using var fixture = new OverlayFixture();
-            fixture.Begin(new DipPoint(10, 10));
-            fixture.Window.RaiseEvent(new System.Windows.Input.MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+            switch (cause)
             {
-                RoutedEvent = Mouse.LostMouseCaptureEvent
-            });
+                case "cancel": fixture.Cancel(); break;
+                case "dispatcher shutdown": Dispatcher.CurrentDispatcher.InvokeShutdown(); break;
+                case "window close": fixture.Window.Close(); break;
+                case "lost mouse capture":
+                    fixture.Window.RaiseEvent(new System.Windows.Input.MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
+                    {
+                        RoutedEvent = Mouse.LostMouseCaptureEvent
+                    });
+                    break;
+            }
             Assert.True(fixture.Completion.Task.IsCompletedSuccessfully);
             Assert.Null(fixture.Completion.Task.Result);
             Assert.False(fixture.RenderingSubscribed);
-        });
+            Assert.False(fixture.IsSelecting);
+            if (cause == "cancel")
+            {
+                fixture.Render(TimeSpan.FromMilliseconds(16));
+                Assert.Equal(0, fixture.Border.Width);
+            }
+        }));
     }
 
     private sealed class OverlayFixture : IDisposable

@@ -7,31 +7,6 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class ThoughtTests
 {
     [Fact]
-    public async Task PipelineSavesThoughtWhenSearchIndexUnavailable()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var saved = pipeline.Commit(pipeline.PrepareText("capture", new()));
-        pipeline.Index.Dispose();
-        await pipeline.SetThoughtAsync("persisted", saved.CaptureId, saved.Destination.Url);
-        Assert.Equal("persisted", await pipeline.SavedThoughtAsync(saved.CaptureId, saved.Destination.Url));
-    }
-
-    [Fact]
-    public async Task ConfirmedDiskAbsenceClearsSavedCacheButPreservesDrafts()
-    {
-        var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);
-        var id = Guid.NewGuid();
-        Func<Task<string>> destination = () => Task.FromResult("a.md");
-        composer.Begin(id, "saved", destination);
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(id, "saved"));
-        Assert.Equal("saved", composer.Begin(id, null, destination));
-        Assert.Equal("", composer.Begin(id, null, destination, savedStateLoaded: true));
-        composer.Close(id, "draft");
-        Assert.Equal("draft", composer.Begin(id, null, destination, savedStateLoaded: true));
-    }
-
-    [Fact]
     public async Task ThoughtSaveRecoversRenameBeforeResolvingDestination()
     {
         using var temp = new TempDirectory();
@@ -82,7 +57,7 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public async Task ThoughtActionCommitsOnceAndCarriesTheOriginalCapture()
+    public async Task ThoughtActionCommitsOnceAndStaleActionLeavesNewerCapturePending()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -108,23 +83,14 @@ public sealed class ThoughtTests
         Assert.Null(target!.Commit);
         Assert.Null(coordinator.CommitPending());
         Assert.Equal(1, File.ReadAllText(saved.Destination.Url).Split(capture.Id.ToString("D")).Length - 1);
-    }
 
-    [Fact]
-    public async Task StaleActionLeavesNewerPendingCaptureAlone()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost(presentsUi: true);
-        var coordinator = new CaptureCoordinator(pipeline, host);
         var old = PendingCaptures.Selection("old", new());
         var newer = PendingCaptures.Selection("new", new());
-        ThoughtTarget? target = null;
-        coordinator.ThoughtRequested += value => target = value;
+        target = null;
         await coordinator.StageAsync(old);
-        var action = host.Toasts.Last().Action!;
+        var staleAction = host.Toasts.Last().Action!;
         await coordinator.StageAsync(newer);
-        action.Invoke();
+        staleAction.Invoke();
         Assert.Equal(old.Id, target!.CaptureId);
         Assert.Null(target.Commit);
         Assert.Equal(newer.Id, coordinator.Pending?.Id);
@@ -133,40 +99,34 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public async Task ImageActionBeforeCommitStillCarriesTheImage()
+    public async Task ImageActionCarriesThePngBeforeAndAfterCommit()
     {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost(presentsUi: true);
-        var coordinator = new CaptureCoordinator(pipeline, host);
-        var capture = PendingCaptures.Image([137, 80, 78, 71], null, new("Image app"));
-        ThoughtTarget? target = null;
-        coordinator.ThoughtRequested += value => target = value;
-        await coordinator.StageAsync(capture);
-        host.Toasts.Last().Action!.Invoke();
-        Assert.Equal(capture.Png, target!.ExcerptImagePng);
-        await target.Commit!;
-    }
-
-    [Fact]
-    public async Task ImageActionCarriesThePngAfterCommitAndNoTextExcerpt()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        var host = new HeadlessCaptureHost(presentsUi: true);
-        var coordinator = new CaptureCoordinator(pipeline, host);
-        var capture = PendingCaptures.Image([137, 80, 78, 71], null, new("Image app"));
-        ThoughtTarget? target = null;
-        coordinator.ThoughtRequested += value => target = value;
-        await coordinator.StageAsync(capture);
-        var action = host.Toasts.Last().Action!;
-        await coordinator.CommitPending()!;
-        action.Invoke();
-        Assert.Equal("Image app", target!.SourceTitle);
-        Assert.Equal("Image app", target.SourceDetail);
-        Assert.Null(target.ExcerptText);
-        Assert.Null(target.Commit);
-        Assert.Equal(capture.Png, target.ExcerptImagePng);
+        await Assert.AllAsync(new[] { false, true }, async openBeforeCommit =>
+        {
+            using var temp = new TempDirectory();
+            using var pipeline = TestPipeline.Open(temp);
+            var host = new HeadlessCaptureHost(presentsUi: true);
+            var coordinator = new CaptureCoordinator(pipeline, host);
+            var capture = PendingCaptures.Image([137, 80, 78, 71], null, new("Image app"));
+            ThoughtTarget? target = null;
+            coordinator.ThoughtRequested += value => target = value;
+            await coordinator.StageAsync(capture);
+            var action = host.Toasts.Last().Action!;
+            if (openBeforeCommit)
+            {
+                action.Invoke();
+                Assert.Equal(capture.Png, target!.ExcerptImagePng);
+                await target.Commit!;
+            }
+            else
+                await coordinator.CommitPending()!;
+            action.Invoke();
+            Assert.Equal("Image app", target!.SourceTitle);
+            Assert.Equal("Image app", target.SourceDetail);
+            Assert.Null(target.ExcerptText);
+            Assert.Null(target.Commit);
+            Assert.Equal(capture.Png, target.ExcerptImagePng);
+        });
     }
 
     [Fact]
@@ -254,7 +214,7 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public void ComposerRestoresDraftBeforeDifferentSavedTextAndDropsUnchangedDraft()
+    public async Task ComposerRestoresDraftBeforeDifferentOrMissingSavedTextAndDropsUnchangedDraft()
     {
         var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);
         var id = Guid.NewGuid();
@@ -268,21 +228,36 @@ public sealed class ThoughtTests
         Assert.Equal("", composer.Begin(empty, null, () => Task.FromResult("b.md")));
         composer.Close(empty, "");
         Assert.Empty(composer.Drafts);
+
+        var confirmed = Guid.NewGuid();
+        Func<Task<string>> destination = () => Task.FromResult("c.md");
+        composer.Begin(confirmed, "saved", destination);
+        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(confirmed, "saved"));
+        Assert.Equal("saved", composer.Begin(confirmed, null, destination));
+        Assert.Equal("", composer.Begin(confirmed, null, destination, savedStateLoaded: true));
+        composer.Close(confirmed, "draft");
+        Assert.Equal("draft", composer.Begin(confirmed, null, destination, savedStateLoaded: true));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ComposerPreservesFailedTextAndExplainsFailure(bool missing)
+    [Fact]
+    public async Task ComposerPreservesFailedTextAndExplainsFailure()
     {
-        var composer = new ThoughtComposer((_, _, _) => Task.FromException(missing
-            ? new ThoughtWriteException(ThoughtWriteError.CaptureNotFound) : new IOException("unavailable")));
-        var id = Guid.NewGuid();
-        composer.Begin(id, null, () => Task.FromResult("a.md"));
-        var outcome = Assert.IsType<ThoughtSaveOutcome.Failed>(await composer.SaveAsync(id, "keep me"));
-        Assert.Equal(missing ? ThoughtComposer.CaptureNotFoundMessage : ThoughtComposer.SaveFailedMessage, outcome.Message);
-        Assert.Equal("keep me", composer.Drafts[id]);
-        Assert.Equal("keep me", composer.Begin(id, null, () => Task.FromResult("a.md")));
+        var cases = new bool[]
+        {
+            false,
+            true,
+        };
+        await Assert.AllAsync(cases, async missing =>
+        {
+            var composer = new ThoughtComposer((_, _, _) => Task.FromException(missing
+                ? new ThoughtWriteException(ThoughtWriteError.CaptureNotFound) : new IOException("unavailable")));
+            var id = Guid.NewGuid();
+            composer.Begin(id, null, () => Task.FromResult("a.md"));
+            var outcome = Assert.IsType<ThoughtSaveOutcome.Failed>(await composer.SaveAsync(id, "keep me"));
+            Assert.Equal(missing ? ThoughtComposer.CaptureNotFoundMessage : ThoughtComposer.SaveFailedMessage, outcome.Message);
+            Assert.Equal("keep me", composer.Drafts[id]);
+            Assert.Equal("keep me", composer.Begin(id, null, () => Task.FromResult("a.md")));
+        });
     }
 
     [Fact]
@@ -307,7 +282,7 @@ public sealed class ThoughtTests
     }
 
     [Fact]
-    public async Task PipelineWritesReadsReindexesAndRemovesThought()
+    public async Task PipelineWritesReadsReindexesAndRemovesThoughtEvenWhenIndexFails()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -325,6 +300,9 @@ public sealed class ThoughtTests
         var missing = Path.Combine(pipeline.Vault.Root, "missing.md");
         Assert.Null(await pipeline.SavedThoughtAsync(saved.CaptureId, missing));
         await Assert.ThrowsAsync<FileNotFoundException>(() => pipeline.SavedThoughtAsync(Guid.NewGuid(), missing));
+        pipeline.Index.Dispose();
+        await pipeline.SetThoughtAsync("persisted", saved.CaptureId, saved.Destination.Url);
+        Assert.Equal("persisted", await pipeline.SavedThoughtAsync(saved.CaptureId, saved.Destination.Url));
     }
 
     [Fact]
@@ -385,90 +363,72 @@ public sealed class ThoughtTests
         Assert.Equal("new", composer.Begin(e, null, () => Task.FromResult("a.md")));
     }
 
-    [Theory]
-    [InlineData("original")]
-    [InlineData("")]
-    public async Task ClosingAtPreviouslySavedTextDuringSuccessfulSavePreservesDraft(string original)
+    [Fact]
+    public async Task ClosingDuringOrAfterSavePreservesTheRightText()
     {
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        string? persisted = original;
-        var composer = new ThoughtComposer(async (text, _, _) =>
+        var cases = new string[]
         {
-            started.SetResult();
-            await finish.Task;
-            persisted = text;
+            "original",
+            "",
+        };
+        await Assert.AllAsync(cases, async original =>
+        {
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            string? persisted = original;
+            var composer = new ThoughtComposer(async (text, _, _) =>
+            {
+                started.TrySetResult();
+                await finish.Task;
+                persisted = text;
+            });
+            var id = Guid.NewGuid();
+            composer.Begin(id, original, () => Task.FromResult("a.md"));
+            var saving = composer.SaveAsync(id, "new");
+            await started.Task;
+            composer.Close(id, original);
+            finish.SetResult();
+            Assert.IsType<ThoughtSaveOutcome.Saved>(await saving);
+            Assert.Equal("new", persisted);
+            Assert.Equal(original, composer.Begin(id, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
+
+            var other = Guid.NewGuid();
+            composer.Begin(other, "original", () => Task.FromResult("a.md"));
+            Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(other, "saved"));
+            composer.Close(other, "saved");
+            Assert.Equal("external", composer.Begin(other, "external", () => Task.FromResult("a.md"), savedStateLoaded: true));
         });
-        var id = Guid.NewGuid();
-        composer.Begin(id, original, () => Task.FromResult("a.md"));
-        var saving = composer.SaveAsync(id, "new");
-        await started.Task;
-        composer.Close(id, original);
-        finish.SetResult();
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await saving);
-        Assert.Equal("new", persisted);
-        Assert.Equal(original, composer.Begin(id, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
     }
 
     [Fact]
-    public async Task ClosingSavedTextDoesNotMaskLaterExternalEdit()
+    public async Task QueuedSavesRemainOrderedAndKeepANewerDraft()
     {
-        var composer = new ThoughtComposer((_, _, _) => Task.CompletedTask);
-        var id = Guid.NewGuid();
-        composer.Begin(id, "original", () => Task.FromResult("a.md"));
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await composer.SaveAsync(id, "saved"));
-        composer.Close(id, "saved");
-        Assert.Equal("external", composer.Begin(id, "external", () => Task.FromResult("a.md"), savedStateLoaded: true));
-    }
-
-    [Fact]
-    public async Task LaterDraftMatchingEarlierQueuedSaveIsPreserved()
-    {
-        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        string? persisted = null;
-        var composer = new ThoughtComposer(async (text, _, _) =>
+        await Assert.AllAsync(new[] { false, true }, async preserveEarlierDraft =>
         {
-            if (text == "older") await finishFirst.Task;
-            persisted = text;
-        });
-        var capture = Guid.NewGuid();
-        composer.Begin(capture, null, () => Task.FromResult("a.md"));
-        var firstSave = composer.SaveAsync(capture, "older");
-        composer.Close(capture, "older");
-        composer.Begin(capture, null, () => Task.FromResult("a.md"));
-        var secondSave = composer.SaveAsync(capture, "newer");
-        composer.Close(capture, "older");
+            var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            string? persisted = null;
+            var composer = new ThoughtComposer(async (text, _, _) =>
+            {
+                if (text == "older") await finishFirst.Task;
+                persisted = text;
+            });
+            var capture = Guid.NewGuid();
+            composer.Begin(capture, null, () => Task.FromResult("a.md"));
+            var firstSave = composer.SaveAsync(capture, "older");
+            composer.Close(capture, preserveEarlierDraft ? "older" : "newer");
+            composer.Begin(capture, null, () => Task.FromResult("a.md"));
+            var secondSave = composer.SaveAsync(capture, "newer");
+            var secondSaveCompletedEarly = secondSave.IsCompleted;
+            if (preserveEarlierDraft) composer.Close(capture, "older");
 
-        finishFirst.SetResult();
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await secondSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        Assert.Equal("newer", persisted);
-        Assert.Equal("older", composer.Begin(capture, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
+            finishFirst.SetResult();
+            Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.IsType<ThoughtSaveOutcome.Saved>(await secondSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.False(secondSaveCompletedEarly);
+            Assert.Equal("newer", persisted);
+            if (preserveEarlierDraft)
+                Assert.Equal("older", composer.Begin(capture, persisted, () => Task.FromResult("a.md"), savedStateLoaded: true));
+        });
     }
 
-    [Fact]
-    public async Task SavesForSameCaptureAreSerializedInSubmissionOrder()
-    {
-        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        string? persisted = null;
-        var composer = new ThoughtComposer(async (text, _, _) =>
-        {
-            if (text == "older") await finishFirst.Task;
-            persisted = text;
-        });
-
-        var capture = Guid.NewGuid();
-        composer.Begin(capture, null, () => Task.FromResult("a.md"));
-        var firstSave = composer.SaveAsync(capture, "older");
-        composer.Close(capture, "newer");
-        composer.Begin(capture, null, () => Task.FromResult("a.md"));
-        var secondSave = composer.SaveAsync(capture, "newer");
-        var secondSaveCompletedEarly = secondSave.IsCompleted;
-
-        finishFirst.SetResult();
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await firstSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        Assert.IsType<ThoughtSaveOutcome.Saved>(await secondSave.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        Assert.False(secondSaveCompletedEarly);
-        Assert.Equal("newer", persisted);
-    }
 }

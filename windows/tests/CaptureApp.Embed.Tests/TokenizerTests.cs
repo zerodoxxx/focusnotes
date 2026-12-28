@@ -8,7 +8,7 @@ public sealed class TokenizerTests
     private sealed record Case(string Text, long[] Ids);
 
     [Fact]
-    public void ReproducesTheReferenceTokenizerFixtureExactly()
+    public void ReproducesReferenceAndKeepsTemplateTokensWhenTruncated()
     {
         var models = Models.Require();
         using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Repo.Fixtures, "tokenizer.json")));
@@ -23,15 +23,10 @@ public sealed class TokenizerTests
             var ids = tokenizer.Encode(cases[i].Text);
             Assert.True(cases[i].Ids.SequenceEqual(ids), $"case {i + 1} ({cases[i].Text.Length} chars): expected {cases[i].Ids.Length} ids, got {ids.Length}");
         }
-    }
 
-    [Fact]
-    public void TruncationKeepsBothTemplateTokens()
-    {
-        var tokenizer = new Tokenizer(Path.Combine(Models.Require(), "tokenizer.json"));
-        var ids = tokenizer.Encode(string.Join(' ', Enumerable.Repeat("hello", 500)), maxLength: 10);
-        Assert.Equal(10, ids.Length);
-        Assert.Equal((2L, 1L), (ids[0], ids[^1]));
+        var truncated = tokenizer.Encode(string.Join(' ', Enumerable.Repeat("hello", 500)), maxLength: 10);
+        Assert.Equal(10, truncated.Length);
+        Assert.Equal((2L, 1L), (truncated[0], truncated[^1]));
         Assert.Throws<EmbeddingException>(() => tokenizer.Encode("x", maxLength: 1));
     }
 

@@ -49,20 +49,19 @@ public sealed class DurableFileTests : IDisposable
         Assert.Empty(Directory.GetFiles(directory));
     }
 
-    [Theory]
-    [InlineData(0x80070020, false, true)] // ERROR_SHARING_VIOLATION
-    [InlineData(0x80070021, false, true)] // ERROR_LOCK_VIOLATION
-    [InlineData(11, false, true)] // EAGAIN
-    [InlineData(0x80070070, true, false)] // ERROR_DISK_FULL
-    [InlineData(0x80070003, true, false)] // ERROR_PATH_NOT_FOUND
-    public void OnlySharingAndLockViolationsAreTransientIOErrors(uint hresult, bool windows, bool transient)
-    {
-        Assert.Equal(transient, DurableFile.IsTransient(new IOException("", unchecked((int)hresult)), windows));
-    }
-
     [Fact]
-    public void AccessDeniedIsTransientOnlyOnWindows()
+    public void TransientErrorsIncludeSharingAndPlatformSpecificAccessDenial()
     {
+        var cases = new (uint HResult, bool Windows, bool Transient)[]
+        {
+            (0x80070020, false, true), // ERROR_SHARING_VIOLATION
+            (0x80070021, false, true), // ERROR_LOCK_VIOLATION
+            (11, false, true), // EAGAIN
+            (0x80070070, true, false), // ERROR_DISK_FULL
+            (0x80070003, true, false) // ERROR_PATH_NOT_FOUND
+        };
+        Assert.All(cases, item => Assert.Equal(item.Transient,
+            DurableFile.IsTransient(new IOException("", unchecked((int)item.HResult)), item.Windows)));
         Assert.True(DurableFile.IsTransient(new UnauthorizedAccessException(), windows: true));
         Assert.False(DurableFile.IsTransient(new UnauthorizedAccessException(), windows: false));
     }

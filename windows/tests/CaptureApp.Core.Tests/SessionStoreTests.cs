@@ -83,10 +83,6 @@ public sealed class SessionStoreTests
         Assert.False(File.Exists(e.Sessions.StateFileUrl));
         e.Sessions.End();
         Assert.Null(new SessionStore(e.State, e.Vault).Current());
-        CheckVault.WriteAbsolute(e.Sessions.StateFileUrl, "{not json");
-        Assert.Null(new SessionStore(e.State, e.Vault).Current());
-        CheckVault.WriteAbsolute(e.Sessions.StateFileUrl, "{\"name\":\"Legacy\",\"notePath\":\"Sessions/2026-10-12 Legacy.md\",\"startedAt\":\"2026-10-13T09:00:00Z\"}");
-        Assert.Equal("Sessions/2026-10-12 Legacy.md", new SessionStore(e.State, e.Vault).Current()!.NotePath);
     }
 
     [Fact]
@@ -121,11 +117,17 @@ public sealed class SessionStoreTests
     }
 
     [Fact]
-    public void InvalidTypedStateLoadsAsNoSession()
+    public void ReloadRejectsInvalidStateButAcceptsLegacySessions()
     {
         using var e = new CheckVault();
-        CheckVault.WriteAbsolute(e.Sessions.StateFileUrl, "{\"name\":\"S\",\"notePath\":\"Sessions/S.md\",\"startedAt\":\"2026-10-13T09:00:00Z\",\"resumed\":\"false\"}");
-        Assert.Null(new SessionStore(e.State, e.Vault, CheckVault.Clock).Current());
+        string[] invalid = ["{not json", """{"name":"S","notePath":"Sessions/S.md","startedAt":"2026-10-13T09:00:00Z","resumed":"false"}"""];
+        Assert.All(invalid, state =>
+        {
+            CheckVault.WriteAbsolute(e.Sessions.StateFileUrl, state);
+            Assert.Null(new SessionStore(e.State, e.Vault, CheckVault.Clock).Current());
+        });
+        CheckVault.WriteAbsolute(e.Sessions.StateFileUrl, "{\"name\":\"Legacy\",\"notePath\":\"Sessions/2026-10-12 Legacy.md\",\"startedAt\":\"2026-10-13T09:00:00Z\"}");
+        Assert.Equal("Sessions/2026-10-12 Legacy.md", new SessionStore(e.State, e.Vault).Current()!.NotePath);
     }
 
     [UnixFact]

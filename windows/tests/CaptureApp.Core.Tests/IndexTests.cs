@@ -10,15 +10,18 @@ namespace CaptureApp.Core.Tests;
 public sealed class IndexTests
 {
     [Fact]
-    public void StartupSyncDetectsReplacementWithPreservedSizeAndModificationTime()
+    public void StartupSyncIndexesPastInvalidUtf8AndDetectsSameSizeAndTimeReplacement()
     {
         using var e = new CheckVault();
-        var note = e.Write("Report.md", "originalword");
+        var note = e.Write("Z later.md", "originalword");
+        File.WriteAllBytes(Path.Combine(e.Vault.Root, "A bad.md"), [.. "# Bad bytes\n\nbadbyteneedle "u8, 0xFF, 0xFE, .. "\n"u8]);
         File.SetLastWriteTimeUtc(note, CheckVault.Now.UtcDateTime);
         var cache = Path.Combine(e.Base, "index.sqlite");
         using (var index = new SearchIndex(e.Vault, cache, CheckVault.Zone))
         {
-            Assert.Equal(1, index.Sync().Added);
+            Assert.Equal(2, index.Sync().Added);
+            Assert.Single(index.Search("badbyteneedle"));
+            Assert.Single(index.Search("originalword"));
         }
 
         CheckVault.AtomicReplace(note, "replacedword");
@@ -27,7 +30,7 @@ public sealed class IndexTests
         Assert.Equal(1, reopened.Sync().Updated);
         Assert.Empty(reopened.Search("originalword"));
         Assert.Single(reopened.Search("replacedword"));
-        Assert.Equal(1, reopened.Sync().Unchanged);
+        Assert.Equal(2, reopened.Sync().Unchanged);
     }
 
     [Fact]
@@ -353,7 +356,7 @@ public sealed class IndexTests
     {
         using var e = new CheckVault();
         e.Vault.Prepare();
-        var path = "assets/race.png";
+        var path = "assets/sub/x.png";
         var url = e.Vault.UrlForRelativePath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(url)!);
         var original = new byte[] { 1, 2, 3, 4 };
@@ -373,40 +376,17 @@ public sealed class IndexTests
         Assert.False(stored);
         Assert.Empty(index.Search("staleocr"));
         Assert.Empty(index.AssetsMissingText(new HashSet<string>(StringComparer.Ordinal)));
-        Assert.Equal([path], index.AssetsMissingText(new HashSet<string>([path], StringComparer.Ordinal)));
+        var exact = new HashSet<string>([path], StringComparer.Ordinal);
+        var mixedCase = new HashSet<string>(["ASSETS/Sub/X.png"]);
+        Assert.Equal([path], index.AssetsMissingText(exact));
+        Assert.Equal([path], index.AssetsMissingText(mixedCase));
         Assert.Equal([path], index.AssetsMissingText());
-        var replacementStored = index.SetImageText(path, "replacementocr", SearchIndex.ImageFingerprint(replacement));
-        Assert.True(replacementStored);
-        Assert.Single(index.Search("replacementocr"));
-        Assert.Empty(index.AssetsMissingText(new HashSet<string>([path], StringComparer.Ordinal)));
-        Assert.Empty(index.AssetsMissingText());
-    }
-
-    [Fact]
-    public void RecheckSetMatchesAssetPathsCaseInsensitively()
-    {
-        using var e = new CheckVault();
-        e.Vault.Prepare();
-        var path = "assets/sub/x.png";
-        var url = e.Vault.UrlForRelativePath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(url)!);
-        var original = new byte[] { 1, 2, 3, 4 };
-        var replacement = new byte[] { 4, 3, 2, 1 };
-        var modified = new DateTime(2026, 10, 13, 10, 0, 0, DateTimeKind.Utc);
-        File.WriteAllBytes(url, original);
-        File.SetLastWriteTimeUtc(url, modified);
-        e.Writer.Append(new(Guid.NewGuid(), CheckVault.Now, CaptureContent.Image(path), new()), e.Vault.InboxUrl, Vault.InboxTitle);
-        using var index = new SearchIndex(e.Vault, Path.Combine(e.Base, "index.sqlite"), CheckVault.Zone);
-        _ = index.Sync();
-        Assert.True(index.SetImageText(path, "originalocr", SearchIndex.ImageFingerprint(original)));
-        File.WriteAllBytes(url, replacement);
-        File.SetLastWriteTimeUtc(url, modified);
-        var recheck = new HashSet<string>(["ASSETS/Sub/X.png"]);
-        Assert.Equal([path], index.AssetsMissingText(recheck));
         Assert.True(index.SetImageText(path, "replacementocr", SearchIndex.ImageFingerprint(replacement)));
         Assert.Single(index.Search("replacementocr"));
         Assert.Empty(index.Search("originalocr"));
-        Assert.Empty(index.AssetsMissingText(recheck));
+        Assert.Empty(index.AssetsMissingText(exact));
+        Assert.Empty(index.AssetsMissingText(mixedCase));
+        Assert.Empty(index.AssetsMissingText());
     }
 
     [Fact]

@@ -44,7 +44,7 @@ public sealed class HelperProcessTests
     }
 
     [Fact]
-    public async Task PingStartsTheHelperWithoutLoadingModels()
+    public async Task HelperSurvivesErrorsAndCancellationUntilClosed()
     {
         using var temp = new TempDirectory();
         await using var client = new EmbedClient(Helper.Path, temp.Path);
@@ -53,6 +53,31 @@ public sealed class HelperProcessTests
         Assert.False(response.VisionLoaded);
         Assert.Equal(client.ProcessId(), response.ProcessId);
         Assert.Equal(response.ProcessId, (await client.PingAsync()).ProcessId);
+        var status = await client.StatusAsync();
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal((true, true, true), (status.EcoQos, status.BelowNormal, status.BackgroundMode));
+        }
+        else
+        {
+            Assert.Equal((null, null, null), (status.EcoQos, status.BelowNormal, status.BackgroundMode));
+        }
+
+        var error = await Assert.ThrowsAsync<EmbeddingException>(() => client.EmbedQueryAsync("hello"));
+        Assert.Equal(EmbeddingErrorKind.Runtime, error.Kind);
+        Assert.Equal(response.ProcessId, (await client.PingAsync()).ProcessId);
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PingAsync(cancelled.Token));
+        Assert.NotNull(client.ProcessId());
+        Assert.Equal(client.ProcessId(), (await client.PingAsync()).ProcessId);
+
+        await client.CloseAsync();
+        Assert.Null(client.ProcessId());
+        Assert.True(await WaitUntil(() => !Process.GetProcesses().Any(p => p.Id == response.ProcessId), TimeSpan.FromSeconds(5)));
+        var closed = await Assert.ThrowsAsync<EmbeddingException>(() => client.PingAsync());
+        Assert.Equal(EmbeddingErrorKind.Transport, closed.Kind);
     }
 
     [Fact]
@@ -81,59 +106,6 @@ public sealed class HelperProcessTests
 
         var second = (await client.PingAsync()).ProcessId;
         Assert.NotEqual(first, second);
-    }
-
-    [Fact]
-    public async Task ModelErrorsAreReportedAndTheHelperSurvives()
-    {
-        using var temp = new TempDirectory();
-        await using var client = new EmbedClient(Helper.Path, temp.Path);
-        var pid = (await client.PingAsync()).ProcessId;
-        var error = await Assert.ThrowsAsync<EmbeddingException>(() => client.EmbedQueryAsync("hello"));
-        Assert.Equal(EmbeddingErrorKind.Runtime, error.Kind);
-        Assert.Equal(pid, (await client.PingAsync()).ProcessId);
-    }
-
-    [Fact]
-    public async Task CloseStopsTheHelperAndRejectsNewWork()
-    {
-        using var temp = new TempDirectory();
-        var client = new EmbedClient(Helper.Path, temp.Path);
-        var pid = (await client.PingAsync()).ProcessId;
-        await client.CloseAsync();
-        Assert.Null(client.ProcessId());
-        Assert.True(await WaitUntil(() => !Process.GetProcesses().Any(p => p.Id == pid), TimeSpan.FromSeconds(5)));
-        var error = await Assert.ThrowsAsync<EmbeddingException>(() => client.PingAsync());
-        Assert.Equal(EmbeddingErrorKind.Transport, error.Kind);
-    }
-
-    [Fact]
-    public async Task CancellingBeforeTheWireLeavesFramingIntact()
-    {
-        using var temp = new TempDirectory();
-        await using var client = new EmbedClient(Helper.Path, temp.Path);
-        await client.PingAsync();
-        using var cancelled = new CancellationTokenSource();
-        await cancelled.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PingAsync(cancelled.Token));
-        Assert.NotNull(client.ProcessId());
-        Assert.Equal(client.ProcessId(), (await client.PingAsync()).ProcessId);
-    }
-
-    [Fact]
-    public async Task StatusReportsTheBackgroundModeFlagsForThisPlatform()
-    {
-        using var temp = new TempDirectory();
-        await using var client = new EmbedClient(Helper.Path, temp.Path);
-        var status = await client.StatusAsync();
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.Equal((true, true, true), (status.EcoQos, status.BelowNormal, status.BackgroundMode));
-        }
-        else
-        {
-            Assert.Equal((null, null, null), (status.EcoQos, status.BelowNormal, status.BackgroundMode));
-        }
     }
 
     [Fact]

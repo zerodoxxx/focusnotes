@@ -15,15 +15,35 @@ public sealed class SectionedJsonFileTests : IDisposable
     public void Dispose() => Directory.Delete(directory, true);
 
     [Fact]
-    public void WritingOneSectionKeepsTheOthers()
+    public void WritingUpdatingAndRemovingSectionsPreserveUnrelatedData()
     {
-        File.WriteAllText(SettingsPath, "{\"theme\":\"dark\",\"shortcuts\":{\"CaptureArea\":\"Ctrl+Alt+Shift+G\"}}");
+        const string original = "{\"theme\":\"dark\",\"shortcuts\":{\"CaptureArea\":\"Ctrl+Alt+Shift+G\"}}";
+        File.WriteAllText(SettingsPath, original);
+        using (new FileStream(SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.ThrowsAny<IOException>(() => SectionedJsonFile.WriteSection(SettingsPath, "setup", new JsonObject { ["version"] = 1 }));
+        }
+        Assert.Equal(original, File.ReadAllText(SettingsPath));
+        Assert.Equal("dark", (string?)SectionedJsonFile.ReadSection(SettingsPath, "theme"));
+        Assert.Null(SectionedJsonFile.ReadSection(SettingsPath, "setup"));
+
         SectionedJsonFile.WriteSection(SettingsPath, "setup", new JsonObject { ["version"] = 1 });
 
         Assert.Equal("dark", (string?)SectionedJsonFile.ReadSection(SettingsPath, "theme"));
         Assert.Equal("Ctrl+Alt+Shift+G", (string?)SectionedJsonFile.ReadSection(SettingsPath, "shortcuts")!["CaptureArea"]);
         Assert.Equal(1, (int?)SectionedJsonFile.ReadSection(SettingsPath, "setup")!["version"]);
         Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+
+        var before = File.ReadAllText(SettingsPath);
+        Assert.Throws<InvalidOperationException>(() =>
+            SectionedJsonFile.Update(SettingsPath, "setup", _ => throw new InvalidOperationException()));
+        Assert.Equal(before, File.ReadAllText(SettingsPath));
+
+        SectionedJsonFile.Update(SettingsPath, "setup", _ => null);
+        Assert.Null(SectionedJsonFile.ReadSection(SettingsPath, "setup"));
+        Assert.True(SectionedJsonFile.Exists(SettingsPath));
+        Assert.Equal("dark", (string?)SectionedJsonFile.ReadSection(SettingsPath, "theme"));
+        Assert.Equal("Ctrl+Alt+Shift+G", (string?)SectionedJsonFile.ReadSection(SettingsPath, "shortcuts")!["CaptureArea"]);
     }
 
     [Fact]
@@ -54,7 +74,7 @@ public sealed class SectionedJsonFileTests : IDisposable
     }
 
     [Fact]
-    public void CorruptFileIsQuarantinedAndStartsEmpty()
+    public void CorruptFilesAreQuarantinedAndStartEmpty()
     {
         File.WriteAllText(SettingsPath, "{ not json");
 
@@ -64,39 +84,11 @@ public sealed class SectionedJsonFileTests : IDisposable
 
         SectionedJsonFile.WriteSection(SettingsPath, "setup", new JsonObject { ["version"] = 2 });
         Assert.Equal(2, (int?)SectionedJsonFile.ReadSection(SettingsPath, "setup")!["version"]);
-    }
 
-    [Fact]
-    public void NonObjectRootIsTreatedAsCorrupt()
-    {
         File.WriteAllText(SettingsPath, "[1,2]");
-
         SectionedJsonFile.Update(SettingsPath, "x", _ => JsonValue.Create(true));
-
         Assert.True((bool?)SectionedJsonFile.ReadSection(SettingsPath, "x"));
-        Assert.Single(Directory.GetFiles(Path.Combine(directory, "corrupt")));
-    }
-
-    [Fact]
-    public void ReturningNullRemovesTheSection()
-    {
-        SectionedJsonFile.WriteSection(SettingsPath, "x", JsonValue.Create(1));
-        SectionedJsonFile.Update(SettingsPath, "x", _ => null);
-
-        Assert.Null(SectionedJsonFile.ReadSection(SettingsPath, "x"));
-        Assert.True(SectionedJsonFile.Exists(SettingsPath));
-    }
-
-    [Fact]
-    public void FailedChangeLeavesTheFileUntouched()
-    {
-        SectionedJsonFile.WriteSection(SettingsPath, "x", JsonValue.Create(1));
-        var before = File.ReadAllText(SettingsPath);
-
-        Assert.Throws<InvalidOperationException>(() =>
-            SectionedJsonFile.Update(SettingsPath, "x", _ => throw new InvalidOperationException()));
-
-        Assert.Equal(before, File.ReadAllText(SettingsPath));
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(directory, "corrupt")).Length);
     }
 
     [Fact]

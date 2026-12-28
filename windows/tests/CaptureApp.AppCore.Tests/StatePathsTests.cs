@@ -7,61 +7,64 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class StatePathsTests
 {
     [Fact]
-    public void FirstFolderRetainsLegacyStateAndOtherFoldersHaveStableIndependentState()
+    public void LegacyStateKeepsItsFolderAndOtherFoldersRemainIndependent()
     {
-        using var temp = new TempDirectory();
-        var state = Path.Combine(temp.Path, "state");
-        Directory.CreateDirectory(state);
-        var legacy = Path.Combine(state, "draft-note.md");
-        File.WriteAllText(legacy, "keep this draft");
-        var original = Path.Combine(temp.Path, "original");
-        var other = Path.Combine(temp.Path, "other");
+        var parent = OperatingSystem.IsWindows()
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Application Support");
+        Assert.Equal(Path.GetFullPath(Path.Combine(parent, AppInfo.BundleId)), StatePaths.DefaultDirectory());
 
-        Assert.Equal(state, StatePaths.ForNotesFolder(state, original));
-        var otherState = StatePaths.ForNotesFolder(state, other);
-        Assert.StartsWith(Path.Combine(state, "vaults") + Path.DirectorySeparatorChar, otherState);
-        Assert.Equal(otherState, StatePaths.ForNotesFolder(state, Path.Combine(other, "child", "..")));
-        Assert.NotEqual(otherState, StatePaths.ForNotesFolder(state, Path.Combine(temp.Path, "third")));
-        Assert.Equal(state, StatePaths.ForNotesFolder(state, original + Path.DirectorySeparatorChar));
-        if (OperatingSystem.IsWindows())
+        Assert.All(new[] { false, true }, unavailable =>
         {
-            Assert.Equal(state, StatePaths.ForNotesFolder(state, original.ToUpperInvariant()));
-            Assert.Equal(otherState, StatePaths.ForNotesFolder(state, other.ToUpperInvariant()));
-        }
-        Assert.Equal("keep this draft", File.ReadAllText(legacy));
-    }
+            using var temp = new TempDirectory();
+            var state = Path.Combine(temp.Path, "state");
+            Directory.CreateDirectory(state);
+            var legacy = Path.Combine(state, "draft-note.md");
+            File.WriteAllText(legacy, "keep this draft");
+            var original = Path.Combine(temp.Path, "original");
+            var other = Path.Combine(temp.Path, "other");
+            string? otherBefore = null;
+            if (unavailable)
+            {
+                var configured = OperatingSystem.IsWindows() ? original.ToUpperInvariant() : original;
+                var marker = Path.Combine(state, "legacy-vault-root.json");
+                File.WriteAllBytes(marker, JsonSerializer.SerializeToUtf8Bytes(new { ConfiguredRoot = configured, CanonicalRoot = (string?)null }));
+                otherBefore = StatePaths.ForNotesFolder(state, other);
+                Assert.NotEqual(state, otherBefore);
+                Directory.CreateDirectory(original);
+                Assert.Equal(state, StatePaths.ForNotesFolder(state, original));
+                using var mapping = JsonDocument.Parse(File.ReadAllBytes(marker));
+                Assert.Equal(configured, mapping.RootElement.GetProperty("CanonicalRoot").GetString());
+            }
 
-    [Theory]
-    [InlineData("{ invalid")]
-    [InlineData("null")]
-    [InlineData("\"\"")]
-    [InlineData("{}")]
-    [InlineData("{\"ConfiguredRoot\":\"relative\"}")]
-    public void InvalidMappingIsPreservedWithoutClaimingLegacyState(string contents)
-    {
-        using var temp = new TempDirectory();
-        var marker = Path.Combine(temp.Path, "legacy-vault-root.json");
-        File.WriteAllText(marker, contents);
-        Assert.Throws<InvalidDataException>(() => StatePaths.ForNotesFolder(temp.Path, Path.Combine(temp.Path, "vault")));
-        Assert.Equal(contents, File.ReadAllText(marker));
-        Assert.False(Directory.Exists(Path.Combine(temp.Path, "vaults")));
+            Assert.Equal(state, StatePaths.ForNotesFolder(state, original));
+            var otherState = StatePaths.ForNotesFolder(state, other);
+            if (unavailable) Assert.Equal(otherBefore, otherState);
+            Assert.StartsWith(Path.Combine(state, "vaults") + Path.DirectorySeparatorChar, otherState);
+            Assert.Equal(otherState, StatePaths.ForNotesFolder(state, Path.Combine(other, "child", "..")));
+            Assert.NotEqual(otherState, StatePaths.ForNotesFolder(state, Path.Combine(temp.Path, "third")));
+            Assert.Equal(state, StatePaths.ForNotesFolder(state, original + Path.DirectorySeparatorChar));
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Equal(state, StatePaths.ForNotesFolder(state, original.ToUpperInvariant()));
+                Assert.Equal(otherState, StatePaths.ForNotesFolder(state, other.ToUpperInvariant()));
+            }
+            Assert.Equal("keep this draft", File.ReadAllText(legacy));
+        });
     }
 
     [Fact]
-    public void UnavailableLegacyFolderKeepsItsStateWhenItsCanonicalIdentityBecomesAvailable()
+    public void InvalidMappingsArePreservedWithoutClaimingLegacyState()
     {
-        using var temp = new TempDirectory();
-        var original = Path.Combine(temp.Path, "original");
-        var configured = OperatingSystem.IsWindows() ? original.ToUpperInvariant() : original;
-        var marker = Path.Combine(temp.Path, "legacy-vault-root.json");
-        File.WriteAllBytes(marker, JsonSerializer.SerializeToUtf8Bytes(new { ConfiguredRoot = configured, CanonicalRoot = (string?)null }));
-        var other = StatePaths.ForNotesFolder(temp.Path, Path.Combine(temp.Path, "other"));
-        Assert.NotEqual(temp.Path, other);
-        Directory.CreateDirectory(original);
-        Assert.Equal(temp.Path, StatePaths.ForNotesFolder(temp.Path, original));
-        using var mapping = JsonDocument.Parse(File.ReadAllBytes(marker));
-        Assert.Equal(configured, mapping.RootElement.GetProperty("CanonicalRoot").GetString());
-        Assert.Equal(other, StatePaths.ForNotesFolder(temp.Path, Path.Combine(temp.Path, "other")));
+        Assert.All(new[] { "{ invalid", "null", "\"\"", "{}", "{\"ConfiguredRoot\":\"relative\"}" }, contents =>
+        {
+            using var temp = new TempDirectory();
+            var marker = Path.Combine(temp.Path, "legacy-vault-root.json");
+            File.WriteAllText(marker, contents);
+            Assert.Throws<InvalidDataException>(() => StatePaths.ForNotesFolder(temp.Path, Path.Combine(temp.Path, "vault")));
+            Assert.Equal(contents, File.ReadAllText(marker));
+            Assert.False(Directory.Exists(Path.Combine(temp.Path, "vaults")));
+        });
     }
 
     [Fact]

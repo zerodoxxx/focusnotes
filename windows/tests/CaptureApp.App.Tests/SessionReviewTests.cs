@@ -14,22 +14,29 @@ namespace CaptureApp.App.Tests;
 [Collection("WPF application")]
 public sealed class SessionReviewTests(WpfApplication wpf)
 {
-    [Theory]
-    [InlineData(2400, 1000, 1200, 500)]
-    [InlineData(200, 2400, 100, 1200)]
-    [InlineData(480, 320, 480, 320)]
-    public void ReviewDecodesBothOrientationsWithinThePreviewBudget(int width, int height, int expectedWidth, int expectedHeight)
+    [Fact]
+    public void ReviewDecodesBothOrientationsWithinThePreviewBudget()
     {
-        wpf.OnSta(() =>
+        (int width, int height, int expectedWidth, int expectedHeight)[] examples =
+        [
+            (2400, 1000, 1200, 500),
+            (200, 2400, 100, 1200),
+            (480, 320, 480, 320),
+        ];
+        Assert.All(examples, example =>
         {
-            var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Gray8, null, new byte[width * height], width);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using var stream = new System.IO.MemoryStream();
-            encoder.Save(stream);
-            var preview = AppController.DecodeReviewImage(stream.ToArray());
-            Assert.Equal((expectedWidth, expectedHeight), (preview.PixelWidth, preview.PixelHeight));
-            Assert.True(preview.IsFrozen);
+            var (width, height, expectedWidth, expectedHeight) = example;
+            wpf.OnSta(() =>
+            {
+                var bitmap = BitmapSource.Create(width, height, 96, 96, PixelFormats.Gray8, null, new byte[width * height], width);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var stream = new System.IO.MemoryStream();
+                encoder.Save(stream);
+                var preview = AppController.DecodeReviewImage(stream.ToArray());
+                Assert.Equal((expectedWidth, expectedHeight), (preview.PixelWidth, preview.PixelHeight));
+                Assert.True(preview.IsFrozen);
+            });
         });
     }
 
@@ -129,11 +136,15 @@ public sealed class SessionReviewTests(WpfApplication wpf)
     }
 
     [Fact]
-    public void UpdateNoticeRequestsRefreshAndCanBeHidden()
+    public void RefreshAndOrderActionsStayBoundToTheRightEntry()
     {
         wpf.OnSta(() =>
         {
             var view = new SessionReviewView(new Size(640, 380), "Study");
+            view.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
+            });
             var requests = 0;
             view.RefreshRequested = () => requests++;
             view.SetUpdateNotice("New captures available");
@@ -143,19 +154,6 @@ public sealed class SessionReviewTests(WpfApplication wpf)
             Assert.Equal(1, requests);
             view.SetUpdateNotice(null);
             Assert.Equal(Visibility.Collapsed, notice.Visibility);
-        });
-    }
-
-    [Fact]
-    public void SwitchingOrderKeepsTheTargetAndActionsBelongToTheRightEntry()
-    {
-        wpf.OnSta(() =>
-        {
-            var view = new SessionReviewView(new Size(640, 380), "Study");
-            view.Resources.MergedDictionaries.Add(new ResourceDictionary
-            {
-                Source = new Uri("/CaptureApp.Overlay;component/Tokens.xaml", UriKind.Relative)
-            });
             var opened = false;
             var edited = false;
             var first = new ReviewRow(Guid.NewGuid(), "a", "Article", "site.test", "10:04", "First", null, null, null, null, null, () => { });

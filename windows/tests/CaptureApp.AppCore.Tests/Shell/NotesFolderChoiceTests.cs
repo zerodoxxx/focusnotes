@@ -20,20 +20,14 @@ public sealed class NotesFolderChoiceTests
         Assert.True(NotesFolderChoice.SameFolder(folder, folder + Path.DirectorySeparatorChar));
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData(" ")]
-    [InlineData("relative-notes")]
-    [InlineData("../notes")]
-    public void EmptyAndRelativePathsAreRejected(string path) =>
-        Assert.Throws<ArgumentException>(() => NotesFolderChoice.Probe(path));
-
     [Fact]
-    public void AFileCannotBecomeTheNotesFolder()
+    public void InvalidPathsAndFilesCannotBecomeTheNotesFolder()
     {
         using var directory = new TempDirectory();
         var file = Path.Combine(directory.Path, "existing.md");
         File.WriteAllText(file, "existing");
+        Assert.All(new[] { "", " ", "relative-notes", "../notes" },
+            path => Assert.Throws<ArgumentException>(() => NotesFolderChoice.Probe(path)));
         Assert.ThrowsAny<IOException>(() => NotesFolderChoice.Probe(file));
         Assert.Equal("existing", File.ReadAllText(file));
     }

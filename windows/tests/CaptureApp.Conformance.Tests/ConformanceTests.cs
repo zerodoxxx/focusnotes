@@ -17,26 +17,45 @@ public sealed class ConformanceTests
         new SearchIndexExecutor(),
         new CaptureDestinationExecutor()
     }.ToDictionary(e => e.Area, StringComparer.Ordinal);
-    public static IEnumerable<TheoryDataRow<string>> Scenarios() => ScenarioLoader.LoadAll().Select(item =>
+
+    private static readonly ILookup<string, Scenario> ByArea =
+        ScenarioLoader.LoadAll().Select(item => item.Scenario).ToLookup(s => s.Area, StringComparer.Ordinal);
+
+    private static bool Excluded(Scenario scenario) =>
+        OperatingSystem.IsWindows() && scenario.SkipOn?.Contains("windows", StringComparer.Ordinal) == true;
+
+    public static IEnumerable<TheoryDataRow<string>> Areas()
     {
-        var scenario = item.Scenario;
-        return new TheoryDataRow<string>(scenario.Area + "/" + scenario.Id)
+        foreach (var area in ByArea)
         {
-            Skip = OperatingSystem.IsWindows() && scenario.SkipOn?.Contains("windows", StringComparer.Ordinal) == true ? scenario.SkipReason ?? throw new InvalidDataException("Platform skips require a reason.") : null
-        };
-    });
-    [Theory]
-    [MemberData(nameof(Scenarios))]
-    public async Task SwiftExpectedOutputMatchesCore(string identity)
-    {
-        var scenario = ScenarioLoader.LoadAll().Single(item => item.Scenario.Area + "/" + item.Scenario.Id == identity).Scenario;
-        Assert.True(Executors.TryGetValue(scenario.Area, out var executor), $"Missing executor for {scenario.Area}");
-        var actual = await executor.ExecuteAsync(scenario.Input, TestContext.Current.CancellationToken);
-        Assert.Equal(scenario.Expected.Files.OrderBy(x => x.Key, StringComparer.Ordinal), actual.Files.OrderBy(x => x.Key, StringComparer.Ordinal));
-        Assert.Equal(scenario.Expected.Results.Count, actual.Results.Count);
-        for (var i = 0; i < actual.Results.Count; i++)
-        {
-            Assert.True(JsonElement.DeepEquals(scenario.Expected.Results[i], actual.Results[i]), $"{identity} op {i}: expected {scenario.Expected.Results[i].GetRawText()}, actual {actual.Results[i].GetRawText()}");
+            if (area.Any(s => !Excluded(s)))
+                yield return new(area.Key);
+
+            // Keep platform exclusions visible without skipping the rest of the area.
+            foreach (var scenario in area.Where(Excluded))
+                yield return new($"{area.Key}/{scenario.Id}") { Skip = scenario.SkipReason ?? throw new InvalidDataException("Platform skips require a reason.") };
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(Areas))]
+    public async Task SwiftExpectedOutputMatchesCore(string area)
+    {
+        Assert.True(Executors.TryGetValue(area, out var executor), $"Missing executor for {area}");
+        var cases = ByArea[area].Where(s => !Excluded(s)).ToDictionary(s => s.Id, StringComparer.Ordinal);
+        Assert.NotEmpty(cases);
+        await Assert.AllAsync(cases.Keys, async id =>
+        {
+            var scenario = cases[id];
+            var actual = await executor.ExecuteAsync(scenario.Input, TestContext.Current.CancellationToken);
+            var expected = scenario.Expected;
+            Assert.Equal(expected.Files.OrderBy(x => x.Key, StringComparer.Ordinal), actual.Files.OrderBy(x => x.Key, StringComparer.Ordinal));
+            Assert.Equal(expected.Results.Count, actual.Results.Count);
+            for (var i = 0; i < actual.Results.Count; i++)
+            {
+                Assert.True(JsonElement.DeepEquals(expected.Results[i], actual.Results[i]),
+                    $"{area}/{id} op {i}: expected {expected.Results[i].GetRawText()}, actual {actual.Results[i].GetRawText()}");
+            }
+        });
     }
 }

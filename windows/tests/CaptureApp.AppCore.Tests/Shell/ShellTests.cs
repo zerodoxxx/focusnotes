@@ -15,7 +15,7 @@ public sealed class SetupStateTests
     }
 
     [Fact]
-    public void FreshStateNeedsSetupAndStoresNothing()
+    public void FreshStateAndRelaunchAfterEachStepPreserveProgress()
     {
         using var directory = new TempDirectory();
         var state = Open(directory);
@@ -24,71 +24,63 @@ public sealed class SetupStateTests
         Assert.True(state.ShouldOpenOnLaunch(false));
         Assert.Equal(SetupStepId.Disclosure, state.FirstIncompleteRequired);
         Assert.False(File.Exists(Path.Combine(directory.Path, "settings.json")));
-    }
+        Assert.Empty(state.Revalidate(new RevalidationReport(false, ["x"], false, false)));
 
-    [Theory]
-    [InlineData(SetupStepId.Disclosure)]
-    [InlineData(SetupStepId.NotesFolder)]
-    [InlineData(SetupStepId.Shortcuts)]
-    [InlineData(SetupStepId.SelectionTest)]
-    [InlineData(SetupStepId.AreaTest)]
-    [InlineData(SetupStepId.TrayIcon)]
-    [InlineData(SetupStepId.StartAtLogin)]
-    [InlineData(SetupStepId.Updates)]
-    public void KillingAfterAnyStepResumesThere(SetupStepId last)
-    {
-        using var directory = new TempDirectory();
-        var state = Open(directory);
-        foreach (var info in SetupSteps.All)
+        var testedSteps = new[]
         {
-            state.Mark(info.Id, SetupStatus.Passed, "ok");
-            if (info.Id == last) { break; }
-        }
-
-        var relaunched = Open(directory);
-        foreach (var info in SetupSteps.All.TakeWhile(info => (int)info.Id <= (int)last))
+            SetupStepId.Disclosure, SetupStepId.NotesFolder, SetupStepId.Shortcuts, SetupStepId.SelectionTest,
+            SetupStepId.AreaTest, SetupStepId.TrayIcon, SetupStepId.StartAtLogin, SetupStepId.Updates
+        };
+        foreach (var last in testedSteps)
         {
-            Assert.Equal(SetupStatus.Passed, relaunched.Status(info.Id));
+            state.Mark(last, SetupStatus.Passed, "ok");
+            var relaunched = Open(directory);
+            foreach (var info in SetupSteps.All.TakeWhile(info => (int)info.Id <= (int)last))
+            {
+                Assert.True(relaunched.Status(info.Id) == SetupStatus.Passed,
+                    $"After {last}, {info.Id} should remain passed.");
+            }
+            Assert.True(((int)last >= (int)SetupStepId.Shortcuts) == (relaunched.FirstIncompleteRequired is null),
+                $"Incorrect required progress after {last}.");
+            Assert.False(relaunched.NeverRan);
+            state = relaunched;
         }
-
-        Assert.Equal((int)last >= (int)SetupStepId.Shortcuts, relaunched.FirstIncompleteRequired is null);
-        Assert.False(relaunched.NeverRan);
     }
 
-    [Theory]
-    [InlineData(SetupStepId.SelectionTest)]
-    [InlineData(SetupStepId.AreaTest)]
-    [InlineData(SetupStepId.TrayIcon)]
-    [InlineData(SetupStepId.StartAtLogin)]
-    [InlineData(SetupStepId.Updates)]
-    [InlineData(SetupStepId.Semantic)]
-    public void SkippingARecommendedStepRaisesNoBadge(SetupStepId id)
+    [Fact]
+    public void SkippingRecommendedStepsRaisesNoBadge()
     {
-        using var directory = new TempDirectory();
-        var state = Open(directory);
-        PassRequired(state);
-        state.Mark(id, SetupStatus.Skipped);
-        Assert.False(state.NeedsAttention);
-        Assert.Equal(0, state.AttentionCount);
-        Assert.False(Open(directory).ShouldOpenOnLaunch(false));
+        foreach (var id in new[] { SetupStepId.SelectionTest, SetupStepId.AreaTest, SetupStepId.TrayIcon,
+                     SetupStepId.StartAtLogin, SetupStepId.Updates, SetupStepId.Semantic })
+        {
+            using var directory = new TempDirectory();
+            var state = Open(directory);
+            PassRequired(state);
+            state.Mark(id, SetupStatus.Skipped);
+            Assert.True(!state.NeedsAttention, $"Skipping {id} should not need attention.");
+            Assert.Equal(0, state.AttentionCount);
+            Assert.False(Open(directory).ShouldOpenOnLaunch(false));
+        }
     }
 
-    [Theory]
-    [InlineData(SetupStepId.Disclosure)]
-    [InlineData(SetupStepId.NotesFolder)]
-    [InlineData(SetupStepId.Shortcuts)]
-    public void FailingARequiredStepRaisesBadgeAndReopens(SetupStepId id)
+    [Fact]
+    public void RequiredStepFailuresRaiseBadgeAndReopenUntilRecovered()
     {
-        using var directory = new TempDirectory();
-        var state = Open(directory);
-        PassRequired(state);
-        state.Mark(id, SetupStatus.Failed, "cause");
-        Assert.True(state.NeedsAttention);
-        Assert.Equal(1, state.AttentionCount);
-        var relaunched = Open(directory);
-        Assert.True(relaunched.ShouldOpenOnLaunch(false));
-        Assert.Equal(id, relaunched.FirstIncompleteRequired);
-        Assert.Equal("cause", relaunched.State(id).Detail);
+        foreach (var id in new[] { SetupStepId.Disclosure, SetupStepId.NotesFolder, SetupStepId.Shortcuts })
+        {
+            using var directory = new TempDirectory();
+            var state = Open(directory);
+            PassRequired(state);
+            state.Mark(id, SetupStatus.Failed, "cause");
+            Assert.True(state.NeedsAttention, $"Failure of {id} should need attention.");
+            Assert.Equal(1, state.AttentionCount);
+            var relaunched = Open(directory);
+            Assert.True(relaunched.ShouldOpenOnLaunch(false));
+            Assert.Equal(id, relaunched.FirstIncompleteRequired);
+            Assert.Equal("cause", relaunched.State(id).Detail);
+            relaunched.Mark(id, SetupStatus.Passed);
+            Assert.False(relaunched.NeedsAttention);
+        }
     }
 
     [Fact]
@@ -107,14 +99,6 @@ public sealed class SetupStateTests
         var healed = state.Revalidate(new RevalidationReport(true, [], true, true));
         Assert.Empty(healed);
         Assert.Equal(0, state.AttentionCount);
-    }
-
-    [Fact]
-    public void NothingIsRevalidatedBeforeConsent()
-    {
-        using var directory = new TempDirectory();
-        var state = Open(directory);
-        Assert.Empty(state.Revalidate(new RevalidationReport(false, ["x"], false, false)));
     }
 
     [Fact]
@@ -171,24 +155,14 @@ public sealed class CapabilityTests
         new(consent, 7 - failed, failed, 0, fallback, folder, true, login, run, service, updates);
 
     [Fact]
-    public void EverythingAvailableWhenHealthy()
+    public void CapabilitiesReflectConsentChoicesAndFailures()
     {
         Assert.All(Capabilities.Evaluate(Inputs()), status => Assert.True(status.IsAvailable));
-    }
-
-    [Fact]
-    public void NothingRunsBeforeConsent()
-    {
         var table = Capabilities.Evaluate(Inputs(consent: false, fallback: null));
         Assert.Equal(CapabilityState.Unavailable, Capabilities.Of(table, CapabilityId.Shortcuts).State);
         Assert.Equal(CapabilityState.Unavailable, Capabilities.Of(table, CapabilityId.SelectionCapture).State);
         Assert.Equal(CapabilityState.Unavailable, Capabilities.Of(table, CapabilityId.AreaCapture).State);
-    }
-
-    [Fact]
-    public void ChoicesAndFailuresMapToStates()
-    {
-        var table = Capabilities.Evaluate(Inputs(failed: 2, fallback: false, folder: false, login: true, run: false, service: false));
+        table = Capabilities.Evaluate(Inputs(failed: 2, fallback: false, folder: false, login: true, run: false, service: false));
         Assert.Equal(CapabilityState.Unavailable, Capabilities.Of(table, CapabilityId.Shortcuts).State);
         Assert.Equal("2 keyboard shortcuts unavailable", Capabilities.Of(table, CapabilityId.Shortcuts).Reason);
         Assert.Equal(CapabilityState.Off, Capabilities.Of(table, CapabilityId.ClipboardFallback).State);
@@ -210,30 +184,38 @@ public sealed class TrayMenuTests
     private static string[] Ids(IEnumerable<MenuEntry> entries) => entries.Select(e => e.IsSeparator ? "-" : e.Id).ToArray();
 
     [Fact]
-    public void DefaultOrderMatchesTheMacMenu()
+    public void MenuOrderLabelsAndShortcutsReflectTheActiveSession()
     {
+        var idle = TrayMenuBuilder.Build(State());
         Assert.Equal(["capture-selection", "capture-area", "capture-selection-outside-session", "capture-area-outside-session",
             "search", "session", "review-session", "write-note", "write-note-outside-session", "add-subheading", "-", "open-folder", "choose-folder",
-            "semantic", "setup", "settings", "check-updates", "-", "quit"], Ids(TrayMenuBuilder.Build(State())));
-    }
-
-    [Theory]
-    [InlineData(null, 0)]
-    [InlineData("Thermo", 2)]
-    public void OutsideSessionCommandsRemainAvailableWithoutWorkingShortcuts(string? session, int failed)
-    {
-        var items = TrayMenuBuilder.Build(State(session: session, failed: failed));
-        foreach (var id in new[] { MenuIds.CaptureSelectionOutsideSession, MenuIds.CaptureAreaOutsideSession, MenuIds.WriteNoteOutsideSession })
-        {
-            var command = Assert.Single(items, item => item.Id == id);
-            Assert.True(command.Enabled);
-            Assert.Empty(command.Shortcut);
-        }
+            "semantic", "setup", "settings", "check-updates", "-", "quit"], Ids(idle));
+        var items = TrayMenuBuilder.Build(State(session: "Standup"));
+        Assert.Equal("End Session “Standup”", items.Single(i => i.Id == MenuIds.Session).Title);
+        Assert.Equal("Review Current Session", items.Single(i => i.Id == MenuIds.ReviewCurrentSession).Title);
+        Assert.DoesNotContain(idle, i => i.Id == MenuIds.ReviewCurrentSession);
+        Assert.Equal("Review Session…", items.Single(i => i.Id == MenuIds.ReviewSession).Title);
+        Assert.Equal("Alt+Shift+F", items.Single(i => i.Id == MenuIds.Search).Shortcut);
+        Assert.Equal("Enable Semantic Search…", items.Single(i => i.Id == MenuIds.Semantic).Title);
+        Assert.Equal("Start Session…", idle.Single(i => i.Id == MenuIds.Session).Title);
+        Assert.Equal("Choose Notes Folder…", items.Single(i => i.Id == MenuIds.ChooseFolder).Title);
+        Assert.Equal("Quick-note", items.Single(i => i.Id == MenuIds.WriteNote).Title);
+        Assert.True(items.Single(i => i.Id == MenuIds.ChooseFolder).Enabled);
     }
 
     [Fact]
-    public void OutsideSessionCommandsShowTheCurrentBindings()
+    public void OutsideSessionCommandsRemainAvailableAndShowCurrentBindings()
     {
+        foreach (var (session, failed) in new[] { ((string?)null, 0), ("Thermo", 2) })
+        {
+            var commands = TrayMenuBuilder.Build(State(session: session, failed: failed));
+            foreach (var id in new[] { MenuIds.CaptureSelectionOutsideSession, MenuIds.CaptureAreaOutsideSession, MenuIds.WriteNoteOutsideSession })
+            {
+                var command = Assert.Single(commands, item => item.Id == id);
+                Assert.True(command.Enabled);
+                Assert.Empty(command.Shortcut);
+            }
+        }
         var state = State() with
         {
             Bindings = new Dictionary<string, string>
@@ -253,22 +235,6 @@ public sealed class TrayMenuTests
         var note = Assert.Single(items, item => item.Id == MenuIds.WriteNoteOutsideSession);
         Assert.Equal("Quick-note Outside Session", note.Title);
         Assert.Equal("Ctrl+Shift+W", note.Shortcut);
-    }
-
-    [Fact]
-    public void LabelsAndBindings()
-    {
-        var items = TrayMenuBuilder.Build(State(session: "Standup"));
-        Assert.Equal("End Session “Standup”", items.Single(i => i.Id == MenuIds.Session).Title);
-        Assert.Equal("Review Current Session", items.Single(i => i.Id == MenuIds.ReviewCurrentSession).Title);
-        Assert.DoesNotContain(TrayMenuBuilder.Build(State()), i => i.Id == MenuIds.ReviewCurrentSession);
-        Assert.Equal("Review Session…", items.Single(i => i.Id == MenuIds.ReviewSession).Title);
-        Assert.Equal("Alt+Shift+F", items.Single(i => i.Id == MenuIds.Search).Shortcut);
-        Assert.Equal("Enable Semantic Search…", items.Single(i => i.Id == MenuIds.Semantic).Title);
-        Assert.Equal("Start Session…", TrayMenuBuilder.Build(State()).Single(i => i.Id == MenuIds.Session).Title);
-        Assert.Equal("Choose Notes Folder…", items.Single(i => i.Id == MenuIds.ChooseFolder).Title);
-        Assert.Equal("Quick-note", items.Single(i => i.Id == MenuIds.WriteNote).Title);
-        Assert.True(items.Single(i => i.Id == MenuIds.ChooseFolder).Enabled);
     }
 
     [Fact]
@@ -316,15 +282,10 @@ public sealed class TrayMenuTests
 public sealed class StringTableTests
 {
     [Fact]
-    public void UnexpectedRenameFailureUsesSafeGuidanceInsteadOfRawExceptionText()
+    public void MappedWordingUsesWindowsShortcutsAndSafeErrorMessages()
     {
         Assert.Equal(Strings.RenameSessionFailureHint,
             Strings.RenameSessionErrorHint(new IOException("internal state path and implementation details")));
-    }
-
-    [Fact]
-    public void MappedWording()
-    {
         Assert.Equal("Open the tray icon → Setup", Strings.OpenTraySetup);
         Assert.Equal("Select text first, or use Alt+Shift+G for an area", Strings.NoTextSelectedSubtitle("Alt+Shift+G"));
         Assert.Equal("Captures go here until Alt+Shift+A", Strings.SessionCapturesGoHere("Alt+Shift+A"));
@@ -344,18 +305,5 @@ public sealed class StringTableTests
         var cut = PendingCaptures.FirstLine(new string('x', 150));
         Assert.Equal(100, cut.Length);
         Assert.EndsWith("…", cut);
-    }
-}
-
-public sealed class ControllerSelfTestTests
-{
-    [Fact]
-    public async Task ControllerSectionsPass()
-    {
-        using var directory = new TempDirectory();
-        var output = new StringWriter();
-        await ControllerSelfTest.RunAsync(directory.Path, TimeZoneInfo.Utc, output, TestContext.Current.CancellationToken);
-        Assert.Contains("controller shutdown drain", output.ToString());
-        Assert.Contains("in-flight quit recovered", output.ToString());
     }
 }

@@ -63,30 +63,31 @@ public sealed class VerifiedUpdateSourceTests
     }
 
     [Fact]
-    public async Task MissingSignatureIsRefused()
+    public async Task FetchFailuresPreserveTheRelevantError()
     {
         var (trusted, _) = SignFeed();
-        var fetcher = new FakeIndexFetcher(uri => IsSignatureRequest(uri)
-            ? Task.FromException<byte[]>(new UpdateHttpException(404, null, "Update server returned 404 for releases.win-x64.json.sig."))
-            : Task.FromResult(Feed));
-
-        var error = await Assert.ThrowsAsync<IndexVerificationException>(() =>
-            NewSource(fetcher, trusted).GetReleaseFeed(new NullVelopackLogger(), null, Channel));
-
-        Assert.Equal(IndexRejection.MissingSignature, error.Reason);
-    }
-
-    [Fact]
-    public async Task IndexErrorTakesPrecedenceOverSignatureError()
-    {
-        var (trusted, _) = SignFeed();
-        var fetcher = new FakeIndexFetcher(uri => IsSignatureRequest(uri)
-            ? Task.FromException<byte[]>(new UpdateHttpException(503, null, "Update server returned 503 for releases.win-x64.json.sig."))
-            : Task.FromException<byte[]>(new UpdateHttpException(500, null, "Update server returned 500 for releases.win-x64.json.")));
-
-        var error = await Assert.ThrowsAsync<UpdateHttpException>(() =>
-            NewSource(fetcher, trusted).GetReleaseFeed(new NullVelopackLogger(), null, Channel));
-
-        Assert.Equal(500, error.StatusCode);
+        await Assert.AllAsync(new[] { false, true }, async indexFails =>
+        {
+            var fetcher = new FakeIndexFetcher(uri => IsSignatureRequest(uri)
+                ? Task.FromException<byte[]>(indexFails
+                    ? new UpdateHttpException(503, null, "Update server returned 503 for releases.win-x64.json.sig.")
+                    : new UpdateHttpException(404, null, "Update server returned 404 for releases.win-x64.json.sig."))
+                : indexFails
+                    ? Task.FromException<byte[]>(new UpdateHttpException(500, null, "Update server returned 500 for releases.win-x64.json."))
+                    : Task.FromResult(Feed));
+            var source = NewSource(fetcher, trusted);
+            if (indexFails)
+            {
+                var error = await Assert.ThrowsAsync<UpdateHttpException>(() =>
+                    source.GetReleaseFeed(new NullVelopackLogger(), null, Channel));
+                Assert.Equal(500, error.StatusCode);
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<IndexVerificationException>(() =>
+                    source.GetReleaseFeed(new NullVelopackLogger(), null, Channel));
+                Assert.Equal(IndexRejection.MissingSignature, error.Reason);
+            }
+        });
     }
 }

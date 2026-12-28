@@ -9,56 +9,34 @@ public sealed class VaultNamingWindowsTests
     {
         WindowsRules = true
     };
-    [Theory]
-    [InlineData("CON")]
-    [InlineData("con.txt")]
-    [InlineData("PrN.any.extension")]
-    [InlineData("AUX")]
-    [InlineData("NUL")]
-    [InlineData("COM1")]
-    [InlineData("COM9.md")]
-    [InlineData("LPT1")]
-    [InlineData("lpt9.txt")]
-    [InlineData("COM¹")]
-    [InlineData("CON ")]
-    [InlineData("trailing.")]
-    [InlineData("folder/NUL.md")]
-    [InlineData("folder./note")]
-    [InlineData("C:\\Notes\\a")]
-    [InlineData("c:/a")]
-    [InlineData(" D: /a")]
-    public void ReservedNamesFailWithMacReservedNameKind(string name)
-    {
-        Assert.Equal(NotePathNameError.InvalidComponent, Assert.Throws<NotePathNameException>(() => NoteTitle.PathName(name, Windows)).Kind);
-    }
-
-    [Theory]
-    [InlineData("COM0")]
-    [InlineData("COM10")]
-    [InlineData("LPT0")]
-    [InlineData("LPT10")]
-    [InlineData("Console")]
-    [InlineData("auxiliary")]
-    public void NonDeviceNamesRemainAvailable(string name) => Assert.Equal(name, NoteTitle.PathName(name, Windows).LeafName);
-
-    // The Mac replaces ':' when it sanitizes a name; Windows also replaces the other characters it cannot store.
-    [Theory]
-    [InlineData("Re: budget", "Re- budget")]
-    [InlineData("Why?", "Why-")]
-    [InlineData("a<b>c", "a-b-c")]
-    [InlineData("say \"hi\"", "say -hi-")]
-    [InlineData("a|b*c", "a-b-c")]
-    [InlineData("a\ab", "a-b")]
-    [InlineData("trailing ", "trailing")]
-    [InlineData("C:", "C-")]
-    [InlineData("Standup: Q3\\Notes?", "Standup- Q3/Notes-")]
-    [InlineData("Plan A: v2/notes", "Plan A- v2/notes")]
-    public void CharactersWindowsCannotStoreAreSanitizedBeforeValidation(string name, string relativePath) =>
-        Assert.Equal(relativePath, NoteTitle.PathName(name, Windows).RelativePath);
 
     [Fact]
-    public void BothSeparatorsAndLeadingHomeScope()
+    public void WindowsRejectsDeviceComponentsAndDriveRootsButAllowsSimilarNames()
     {
+        string[] invalid =
+        [
+            "CON.md", "nul.txt", "CONIN$", "conout$.md",
+            "CON", "con.txt", "PrN.any.extension", "AUX", "NUL", "COM1", "COM9.md", "LPT1", "lpt9.txt", "COM¹",
+            "CON ", "trailing.", "folder/NUL.md", "folder./note", "C:\\Notes\\a", "c:/a", " D: /a"
+        ];
+        Assert.All(invalid, name => Assert.Equal(NotePathNameError.InvalidComponent,
+            Assert.Throws<NotePathNameException>(() => NoteTitle.PathName(name, Windows)).Kind));
+        Assert.All(new[] { "COM0", "COM10", "LPT0", "LPT10", "Console", "auxiliary" },
+            name => Assert.Equal(name, NoteTitle.PathName(name, Windows).LeafName));
+    }
+
+    [Fact]
+    public void CharactersWindowsCannotStoreAreSanitizedBeforeValidation()
+    {
+        (string Raw, string RelativePath)[] names =
+        [
+            ("note:stream", "note-stream"), ("note.md:stream", "note.md-stream"), ("folder:stream/note", "folder-stream/note"),
+            ("Re: budget", "Re- budget"), ("Why?", "Why-"), ("a<b>c", "a-b-c"), ("say \"hi\"", "say -hi-"),
+            ("a|b*c", "a-b-c"), ("a\ab", "a-b"), ("trailing ", "trailing"), ("C:", "C-"),
+            ("Standup: Q3\\Notes?", "Standup- Q3/Notes-"), ("Plan A: v2/notes", "Plan A- v2/notes")
+        ];
+        Assert.All(names, name => Assert.Equal(name.RelativePath, NoteTitle.PathName(name.Raw, Windows).RelativePath));
+
         var nested = NoteTitle.PathName("Science\\Math/Note", Windows);
         Assert.Equal("Science/Math/Note", nested.RelativePath);
         Assert.Equal(NotePathScope.Home, NoteTitle.PathName("/Desktop\\Note", Windows).Scope);
@@ -80,23 +58,28 @@ public sealed class VaultNamingWindowsTests
         Assert.Equal(NotePathNameError.InvalidComponent, drive.PathNameError);
     }
 
-    [Theory]
-    [InlineData("TODO: call Bob", "TODO- call Bob")]
-    [InlineData("Read https://x.com", "Read https---x.com")]
-    [InlineData("Why does it fail?", "Why does it fail-")]
-    public void QuickNoteTitlesWithReservedCharactersSaveOutsideASession(string title, string stem)
+    [Fact]
+    public void QuickNoteTitlesWithReservedCharactersSaveAndReopenByTheirOriginalHeading()
     {
         using var e = new CheckVault(windowsRules: true);
         e.Vault.Prepare();
-        var prepared = e.Service.PrepareNote(CheckVault.Capture(title + "\nquicknoteneedle", CaptureContentKind.Note), CheckVault.Zone);
-        e.Service.Save(prepared);
-        Assert.Equal(e.Vault.UrlForRelativePath(stem + ".md"), prepared.Destination.Url);
-        Assert.Equal(title, prepared.Destination.Title);
-        Assert.StartsWith("# " + title + "\n", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
-        var again = e.Service.PrepareNote(CheckVault.Capture(title + "\nsecondneedle", CaptureContentKind.Note), CheckVault.Zone);
-        e.Service.Save(again);
-        Assert.Equal(prepared.Destination.Url, again.Destination.Url);
-        Assert.Contains("secondneedle", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
+        (string Title, string Stem)[] notes =
+        [
+            ("TODO: call Bob", "TODO- call Bob"), ("Read https://x.com", "Read https---x.com"),
+            ("Why does it fail?", "Why does it fail-")
+        ];
+        Assert.All(notes, note =>
+        {
+            var prepared = e.Service.PrepareNote(CheckVault.Capture(note.Title + "\nquicknoteneedle", CaptureContentKind.Note), CheckVault.Zone);
+            e.Service.Save(prepared);
+            Assert.Equal(e.Vault.UrlForRelativePath(note.Stem + ".md"), prepared.Destination.Url);
+            Assert.Equal(note.Title, prepared.Destination.Title);
+            Assert.StartsWith("# " + note.Title + "\n", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
+            var again = e.Service.PrepareNote(CheckVault.Capture(note.Title + "\nsecondneedle", CaptureContentKind.Note), CheckVault.Zone);
+            e.Service.Save(again);
+            Assert.Equal(prepared.Destination.Url, again.Destination.Url);
+            Assert.Contains("secondneedle", CheckVault.Read(prepared.Destination.Url), StringComparison.Ordinal);
+        });
     }
 
     [Fact]
@@ -114,7 +97,7 @@ public sealed class VaultNamingWindowsTests
     }
 
     [Fact]
-    public void SessionNamesWithAColonUseTheMacFileName()
+    public void SessionStartAndRenameUseTheSanitizedMacFileName()
     {
         using var mac = new CheckVault();
         using var e = new CheckVault(windowsRules: true);
@@ -127,13 +110,7 @@ public sealed class VaultNamingWindowsTests
         Assert.Equal("Sessions/Projects/Plan- v2.md", e.Sessions.Start("Projects\\Plan: v2").NotePath);
         Assert.Equal("Sessions/Projects/Retro- why-.md", e.Sessions.StartInFolder(new("Projects"), "Retro: why?").NotePath);
         Assert.Throws<NotePathNameException>(() => e.Sessions.Start("C:\\Sessions\\x"));
-    }
 
-    [Fact]
-    public void SessionRenameToAColonNameUsesTheSanitizedFileNameAndRecovers()
-    {
-        using var e = new CheckVault(windowsRules: true);
-        e.Vault.Prepare();
         var old = e.Write("Sessions/Standup.md", "# Standup\nbody\n");
         SessionRenamePlan? intent = null;
         var renamed = e.Service.RenameSession(new("Standup", "Sessions/Standup.md", CheckVault.Now), "Standup: Q3?", plan => intent = plan);
@@ -155,6 +132,8 @@ public sealed class VaultNamingWindowsTests
         Assert.True(location.Url.Length > 260);
         e.Writer.Append(CheckVault.Capture(), location.Url, "Note");
         Assert.NotNull(e.Vault.NoteLocation(location.Id));
+        Assert.StartsWith(@"\\?\", FileMetadata.ExtendedPath(location.Url), StringComparison.Ordinal);
+        Assert.NotNull(FileMetadata.At(location.Url));
         var external = e.Service.PrepareNote(CheckVault.Capture("# /Desktop/External\nBody", CaptureContentKind.Note), CheckVault.Zone);
         e.Service.Save(external);
         Assert.Contains("Desktop/External.md", e.Vault.ExternalNoteRegistry!.Paths());

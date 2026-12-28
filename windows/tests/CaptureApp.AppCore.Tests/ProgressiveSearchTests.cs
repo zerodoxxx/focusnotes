@@ -15,7 +15,7 @@ public sealed class ProgressiveSearchTests
     }
 
     [Fact]
-    public async Task PublishesKeywordsBeforeSemanticAndThenFusedResults()
+    public async Task PublishesKeywordsBeforeSemanticCompletesEvenWhenSetupBlocks()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -32,25 +32,18 @@ public sealed class ProgressiveSearchTests
         await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.Equal(2, updates.Count);
         Assert.Equal(["Alpha.md", "Beta.md"], updates[1].Select(x => x.NotePath));
-    }
 
-    [Fact]
-    public async Task SynchronousSemanticSetupCannotBlockKeywordResults()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        Populate(pipeline);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = Task.Run(() => ProgressiveSearch.RunAsync("needle", pipeline.Index, _ =>
+        var synchronousFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        run = Task.Run(() => ProgressiveSearch.RunAsync("needle", pipeline.Index, _ =>
         {
             release.Task.GetAwaiter().GetResult();
             return Task.FromResult(SemanticHits.Empty);
-        }, (_, _) => { first.TrySetResult(); return Task.FromResult(true); }, CancellationToken.None),
+        }, (_, _) => { synchronousFirst.TrySetResult(); return Task.FromResult(true); }, CancellationToken.None),
             TestContext.Current.CancellationToken);
         try
         {
-            await first.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            await synchronousFirst.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.False(run.IsCompleted);
         }
         finally { release.TrySetResult(); }
@@ -58,7 +51,7 @@ public sealed class ProgressiveSearchTests
     }
 
     [Fact]
-    public async Task EmptyKeywordWaitsForSemanticAndBlankQueryUsesRecent()
+    public async Task EmptyOrCancelledSearchAndUnchangedRefinementPublishOnlyExpectedResults()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
@@ -76,29 +69,21 @@ public sealed class ProgressiveSearchTests
             (hits, _) => { calls.AddRange(hits.Select(x => x.NotePath)); return Task.FromResult(true); }, CancellationToken.None);
         Assert.Equal(2, calls.Count);
         Assert.Contains("Alpha.md", calls);
-    }
-
-    [Fact]
-    public async Task CancelledOrUnchangedRefinementDoesNotPublish()
-    {
-        using var temp = new TempDirectory();
-        using var pipeline = TestPipeline.Open(temp);
-        Populate(pipeline);
         using var cancel = new CancellationTokenSource();
-        var semantic = new TaskCompletionSource<SemanticHits>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
-        var run = ProgressiveSearch.RunAsync("needle", pipeline.Index, _ => semantic.Task,
-            (_, _) => { calls++; return Task.FromResult(true); }, cancel.Token);
+        var cancelledSemantic = new TaskCompletionSource<SemanticHits>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refinements = 0;
+        run = ProgressiveSearch.RunAsync("needle", pipeline.Index, _ => cancelledSemantic.Task,
+            (_, _) => { refinements++; return Task.FromResult(true); }, cancel.Token);
         cancel.Cancel();
-        semantic.SetResult(SemanticHits.Empty);
+        cancelledSemantic.SetResult(SemanticHits.Empty);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-        Assert.Equal(1, calls);
-        calls = 0;
+        Assert.Equal(1, refinements);
+        refinements = 0;
         await ProgressiveSearch.RunAsync("needle", pipeline.Index, _ => Task.FromResult(SemanticHits.Empty),
-            (_, _) => { calls++; return Task.FromResult(true); }, CancellationToken.None);
-        Assert.Equal(1, calls);
+            (_, _) => { refinements++; return Task.FromResult(true); }, CancellationToken.None);
+        Assert.Equal(1, refinements);
         await ProgressiveSearch.RunAsync("needle", pipeline.Index, _ => throw new InvalidOperationException(),
-            (_, _) => { calls++; return Task.FromResult(true); }, CancellationToken.None);
-        Assert.Equal(2, calls);
+            (_, _) => { refinements++; return Task.FromResult(true); }, CancellationToken.None);
+        Assert.Equal(2, refinements);
     }
 }

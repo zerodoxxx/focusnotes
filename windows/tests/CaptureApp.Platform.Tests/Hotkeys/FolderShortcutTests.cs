@@ -10,7 +10,7 @@ public sealed class FolderShortcutStoreTests
         FolderShortcutAction action = FolderShortcutAction.QuickNote) => new(Guid.NewGuid(), KeyChord.Parse(chord), action, folder);
 
     [Fact]
-    public void RoundTripsBindingsInIndependentVaultFiles()
+    public void RoundTripsAndRejectsInvalidBindingsWithoutLosingBytes()
     {
         using var directory = new TemporaryDirectory();
         var store = new FolderShortcutStore(Path.Combine(directory.Path, "vault-a", "folder-shortcuts.json"));
@@ -22,61 +22,8 @@ public sealed class FolderShortcutStoreTests
         Assert.Empty(other.Load());
         store.Save([bindings[1]]);
         Assert.Equal([bindings[1]], store.Load());
-    }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("/Work")]
-    [InlineData("~/Work")]
-    [InlineData("../Work")]
-    [InlineData("Work/../Other")]
-    [InlineData("Work//Other")]
-    [InlineData("Work/")]
-    [InlineData("Work\\Other")]
-    [InlineData("C:/Work")]
-    [InlineData(".hidden/Work")]
-    [InlineData("Work/CON")]
-    [InlineData("Work/Bad.")]
-    [InlineData("assets")]
-    [InlineData("ASSETS/Other")]
-    public void RejectsUnsafeAndReservedQuickNoteFolders(string folder)
-        => Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([Binding(folder)]));
-
-    [Fact]
-    public void SessionAssetsFolderIsNotTheVaultAssetsDirectory()
-        => FolderShortcutStore.Validate([Binding("assets/sub", action: FolderShortcutAction.StartSession)]);
-
-    [Fact]
-    public void ChecksDuplicatesCapAndEnabledBuiltInConflicts()
-    {
-        var first = Binding();
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first, first]));
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first, first with { Id = Guid.NewGuid() }]));
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first with { Id = Guid.Empty }]));
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first with { Action = (FolderShortcutAction)99 }]));
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate(Enumerable.Range(0, FolderShortcutStore.MaximumBindings + 1).Select(_ => Binding()).ToArray()));
-        var builtinChord = HotkeyDefaults.For(HotkeyAction.WriteNote);
-        var collision = first with { Shortcut = builtinChord };
-        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([collision], HotkeyDefaults.All));
-        FolderShortcutStore.Validate([collision], HotkeyDefaults.All, new HashSet<string> { nameof(HotkeyAction.WriteNote) });
-    }
-
-    [Theory]
-    [InlineData("Q")]
-    [InlineData("Shift+Q")]
-    [InlineData("Ctrl+Escape")]
-    [InlineData("Ctrl+K")]
-    [InlineData("Win+F10")]
-    [InlineData("Ctrl+Alt+Q")]
-    public void RejectsUnsafeOrPanelReservedChords(string chord)
-        => Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([Binding(chord: chord)]));
-
-    [Fact]
-    public void InvalidSaveAndMalformedLoadPreserveSavedBytes()
-    {
-        using var directory = new TemporaryDirectory();
-        var path = Path.Combine(directory.Path, "folder-shortcuts.json");
-        var store = new FolderShortcutStore(path);
+        var path = Path.Combine(directory.Path, "vault-a", "folder-shortcuts.json");
         store.Save([Binding()]);
         var original = File.ReadAllBytes(path);
         Assert.Throws<InvalidDataException>(() => store.Save([Binding("../escape")]));
@@ -88,6 +35,33 @@ public sealed class FolderShortcutStoreTests
             Assert.Throws<InvalidDataException>(() => store.Load());
             Assert.Equal(bytes, File.ReadAllBytes(path));
         }
+    }
+
+    [Fact]
+    public void ValidatesFolderChordsAndBindingConflicts()
+    {
+        string[] folders = ["", "/Work", "~/Work", "../Work", "Work/../Other", "Work//Other", "Work/",
+            "Work\\Other", "C:/Work", ".hidden/Work", "Work/CON", "Work/Bad.", "assets", "ASSETS/Other"];
+        Assert.All(folders, folder =>
+            Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([Binding(folder)])));
+        // Session folders are rooted separately from the vault's assets directory.
+        FolderShortcutStore.Validate([Binding("assets/sub", action: FolderShortcutAction.StartSession)]);
+
+        var first = Binding();
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first, first]));
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first, first with { Id = Guid.NewGuid() }]));
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first with { Id = Guid.Empty }]));
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([first with { Action = (FolderShortcutAction)99 }]));
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate(Enumerable.Range(0, FolderShortcutStore.MaximumBindings + 1).Select(_ => Binding()).ToArray()));
+        var builtinChord = HotkeyDefaults.For(HotkeyAction.WriteNote);
+        var collision = first with { Shortcut = builtinChord };
+        Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([collision], HotkeyDefaults.All));
+        FolderShortcutStore.Validate([collision], HotkeyDefaults.All, new HashSet<string> { nameof(HotkeyAction.WriteNote) });
+
+        string[] chords = ["Q", "Shift+Q", "Ctrl+Escape", "Ctrl+K", "Win+F10", "Ctrl+Alt+Q"];
+        Assert.All(chords, chord =>
+            Assert.Throws<InvalidDataException>(() => FolderShortcutStore.Validate([Binding(chord: chord)])));
+
     }
 
     [Fact]
