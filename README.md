@@ -7,24 +7,22 @@ focusnotes saves the passage and its source to a Markdown file without switching
 
 [Download focusnotes](https://github.com/zerodoxxx/focusnotes/releases/latest) · [Setup and shortcuts](docs/getting-started.md)
 
-![A floating quick note on macOS shows Sunday's interview checklist beside a highlighted passage about room tone.](docs/screenshots/quick-note.png)
+![A slide says to hold a seat for five minutes during checkout. A floating quick note asks, "What if two people pick seat B12 at once?"](docs/screenshots/quick-note.png)
 
 ## One note per session
 
-Start a **Family tapes** session for Sunday's interview with your grandmother.
-Save a passage from a book, then write a checklist in the floating quick note.
-Both go into `Sessions/Family tapes.md`.
+Start a **System Design** session. Save the five-minute rule from the slide and drag a box
+around the seating chart. Open a floating quick note to jot down your question.
 
-Between sessions, captures go to `Inbox.md`.
+All three go into `Sessions/System Design.md`. Between sessions, captures go to `Inbox.md`.
 
-## Find it again
+## Search inside screenshots
 
-After the interview, search for `room tone`. There's the advice from the book, right above
-your note about the kitchen clock. Press Enter to copy either one.
+You don't have to name or tag the screenshot. Type `seat` and focusnotes finds the chart
+because it can read "Seat B12" in the image. Press Enter to copy the chart.
 
-![Search results for room tone include the book excerpt and a note that reads, "You can hear the kitchen clock in the room tone. Keep it."](docs/screenshots/search.png)
+![A search for "seat" shows the highlighted sentence, the seating chart and the quick note. The chart is selected.](docs/screenshots/search.png)
 
-Drag a box around a slide or diagram to capture it. You can search the words in the image, too.
 Text recognition and search run on your device, even with [semantic search](docs/semantic-search.md) turned on.
 
 The development build shown here also lets you add a thought to a capture
