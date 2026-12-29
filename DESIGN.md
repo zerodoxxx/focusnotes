@@ -1,6 +1,6 @@
 # Design
 
-Last Updated: 2026-12-29 (previous commit: `2561d79`)
+Last Updated: 2026-12-29 (previous commit: `9c98620`)
 
 ## Product surfaces
 
@@ -132,7 +132,9 @@ Keyboard keys inside the quick note use Ctrl for ⌘: Ctrl+Enter saves, Ctrl+K o
 
 ### Toasts
 
-After a successful save outside a session, the Windows toast names the destination. If a pending rename prevents focusnotes from confirming the active session, the toast omits the session name. ([CaptureCoordinator.cs](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs#L428-L441), [quick-note feedback](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs#L504-L514))
+The staged toast names the capture’s own destination, even if another session is active. If recovery blocks the lookup or the session changes before display, the toast says “Captured”. The note picker shortcut and **Add a thought** remain available. The app suppresses the toast if the capture is no longer pending or quit has begun. ([staged feedback](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs#L305-L346))
+
+After a successful save outside a session, the Windows toast names the destination. If a pending rename prevents focusnotes from confirming the active session, the toast omits the session name. ([CaptureCoordinator.cs](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs#L468-L480), [quick-note feedback](windows/src/CaptureApp.AppCore/Shell/CaptureCoordinator.cs#L550-L559))
 
 Toast styles, strings and durations follow the Mac. Windows adds these: “Can't capture from apps running as administrator” with “Use Capture Area (<shortcut>) instead”; “Release the shortcut keys and try again” when modifier keys are still held; “Couldn't capture selection” with “Your clipboard is too large to restore safely” when the clipboard fallback cannot restore safely; “Can't capture from secure fields”; “No text selected” with “This app doesn't share its selection; turn on the clipboard fallback in Settings” when the fallback is off; “Finish Setup to capture” before the first Setup page is answered; and “Setup needs attention” with “Open the tray icon → Setup” when a launch-time check regresses. ([windows/src/CaptureApp.Platform/PlatformStrings.cs](windows/src/CaptureApp.Platform/PlatformStrings.cs), [windows/src/CaptureApp.AppCore/Shell/Strings.cs](windows/src/CaptureApp.AppCore/Shell/Strings.cs), [windows/src/CaptureApp.Overlay/ToastView.cs](windows/src/CaptureApp.Overlay/ToastView.cs))
 
