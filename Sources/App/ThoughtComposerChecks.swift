@@ -29,13 +29,16 @@ func checkThoughtEmbeddingWithoutWatcher(models: URL) async throws {
                                                   stateDirectory: state, calendar: .current, modelsDirectory: models)
     let body = "Notes from the team meeting"
     let thought = "Token buckets allow bursts"
-    let saved = try await pipeline.selfCheck.service.saveText(body, source: CaptureSource(), noteTitle: nil)
-    try await pipeline.setThought(thought, forCapture: saved.captureID, inNoteAt: saved.destination.url)
+    // A normal commit schedules its own index work, which could mask a missing thought refresh.
+    let capture = Capture(id: UUID(), createdAt: Date(), content: .text(body), source: CaptureSource())
+    let writer = NoteWriter(vault: pipeline.vault, calendar: pipeline.calendar)
+    try await writer.append(capture, to: pipeline.vault.inboxURL, title: Vault.inboxTitle)
+    try await pipeline.setThought(thought, forCapture: capture.id, inNoteAt: pipeline.vault.inboxURL)
     await pipeline.semantic.waitForScheduledWorkForChecks()
     let hits = await pipeline.semantic.search("throttling API traffic", timeout: .seconds(5))
     await pipeline.semantic.stop()
     let vectors = try VectorStore(url: state.appendingPathComponent("vectors.sqlite"))
-    guard let hit = hits.text.first, hit.captureID == saved.captureID, hit.body == body, hit.snippet == thought,
+    guard let hit = hits.text.first, hit.captureID == capture.id, hit.body == body, hit.snippet == thought,
           try vectors.fingerprints()[hit.embeddingKey] == EmbeddingFingerprint.document(thought + "\n\n" + body, title: hit.title)
     else { throw SelfTestFailure("A saved thought did not reach semantic search with the watcher stopped") }
 }
@@ -310,7 +313,7 @@ private func checkThoughtRenameDestination() async throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let state = root.appendingPathComponent("State")
     let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"), stateDirectory: state, calendar: .current)
-    let session = try await pipeline.selfCheck.sessions.start(name: "Standup")
+    let session = try await pipeline.startSession(name: "Standup")
     let oldURL = pipeline.vault.root.appendingPathComponent(session.notePath)
     let capture = Capture(id: UUID(), createdAt: Date(), content: .text("capture"), source: CaptureSource(appName: "Check"))
     let prepared = PreparedCapture(capture: capture, destination: Destination(url: oldURL, title: session.name, kind: .session), noteMarkerIsIdentity: true)
@@ -319,7 +322,7 @@ private func checkThoughtRenameDestination() async throws {
     try FileManager.default.removeItem(at: stateFile)
     try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: false)
     let candidate = SessionCandidate(name: session.name, notePath: session.notePath, modifiedAt: .distantPast)
-    let outcome = try await pipeline.selfCheck.renames.rename(candidate, to: "Moved", followingCaptures: [])
+    let outcome = try await pipeline.renameSession(candidate, to: "Moved", followingCaptures: [])
     guard outcome.identityUpdatePending else { throw SelfTestFailure("Expected pending thought rename recovery") }
     let moved = pipeline.vault.root.appendingPathComponent(outcome.session.notePath)
     let before = try Data(contentsOf: moved)

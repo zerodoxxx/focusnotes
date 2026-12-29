@@ -47,41 +47,10 @@ struct CapturePipeline: Sendable {
     private let renames: SessionRenameTransaction
     private let noteIDForPin: (@Sendable (URL) throws -> String)?
 
-    /// Self-check access to the hidden collaborators; app code uses the operations below.
-    struct SelfCheckAccess: Sendable {
-        let sessions: SessionStore
-        let service: CaptureService
-        let writer: NoteWriter
-        let journal: CaptureJournal
-        let renames: SessionRenameTransaction
-    }
-    let selfCheck: SelfCheckAccess
-
-    init(vault: Vault, sessions: SessionStore, service: CaptureService, writer: NoteWriter, index: SearchIndex,
-         semantic: SemanticIndexer, monitor: VaultMonitor, journal: CaptureJournal,
-         drafts: NoteDraftStore, pins: NotePinStore, folderShortcuts: FolderShortcutStore,
-         calendar: Calendar, logger: Logger, noteIDForPin: (@Sendable (URL) throws -> String)? = nil) {
-        self.vault = vault
-        self.sessions = sessions
-        self.service = service
-        self.writer = writer
-        self.index = index
-        self.semantic = semantic
-        self.monitor = monitor
-        self.journal = journal
-        self.drafts = drafts
-        self.pins = pins
-        self.folderShortcuts = folderShortcuts
-        self.calendar = calendar
-        self.logger = logger
-        self.noteIDForPin = noteIDForPin
-        renames = SessionRenameTransaction(vault: vault, stateDirectory: journal.stateDirectory, sessions: sessions,
-                                           journal: journal, pins: pins, index: index, semantic: semantic, logger: logger)
-        selfCheck = SelfCheckAccess(sessions: sessions, service: service, writer: writer, journal: journal, renames: renames)
-    }
-
     @concurrent
-    static func open(vaultRoot: URL, stateDirectory: URL, calendar: Calendar, modelsDirectory: URL? = nil) async throws -> Self {
+    static func open(vaultRoot: URL, stateDirectory: URL, calendar: Calendar, modelsDirectory: URL? = nil,
+                     makeMonitor: (@Sendable (Vault, SearchIndex) -> VaultMonitor)? = nil,
+                     noteIDForPin: (@Sendable (URL) throws -> String)? = nil) async throws -> Self {
         let vault = Vault(root: vaultRoot,
                           externalNoteRegistryURL: stateDirectory.appendingPathComponent("external-notes.json"))
         try vault.prepare()
@@ -89,7 +58,7 @@ struct CapturePipeline: Sendable {
         let semantic = SemanticIndexer(index: index, vault: vault, stateDirectory: stateDirectory,
                                        modelsDirectory: modelsDirectory ?? stateDirectory.appendingPathComponent("models", isDirectory: true))
         let logger = Logger(subsystem: AppInfo.bundleIdentifier, category: "pipeline")
-        let monitor = VaultMonitor(vault: vault) { request in
+        let monitor = makeMonitor?(vault, index) ?? VaultMonitor(vault: vault) { request in
             var pending = Set<String>()
             var targetedAssets: NoteAssetChanges?
             if request.notes {
@@ -109,17 +78,21 @@ struct CapturePipeline: Sendable {
         }
         let sessions = SessionStore(stateDirectory: stateDirectory, vault: vault, calendar: calendar, now: Date.init)
         let writer = NoteWriter(vault: vault, calendar: calendar)
+        let journal = CaptureJournal(stateDirectory: stateDirectory)
+        let pins = NotePinStore(stateDirectory: stateDirectory)
+        let renames = SessionRenameTransaction(vault: vault, stateDirectory: stateDirectory, sessions: sessions,
+                                                journal: journal, pins: pins, index: index, semantic: semantic, logger: logger)
         let pipeline = Self(
             vault: vault, sessions: sessions,
             service: CaptureService(vault: vault, sessions: sessions, writer: writer, now: Date.init),
             writer: writer,
             index: index,
             semantic: semantic, monitor: monitor,
-            journal: CaptureJournal(stateDirectory: stateDirectory),
+            journal: journal,
             drafts: NoteDraftStore(stateDirectory: stateDirectory),
-            pins: NotePinStore(stateDirectory: stateDirectory),
+            pins: pins,
             folderShortcuts: FolderShortcutStore(stateDirectory: stateDirectory),
-            calendar: calendar, logger: logger
+            calendar: calendar, logger: logger, renames: renames, noteIDForPin: noteIDForPin
         )
         do {
             try await pipeline.recoverPendingRename(allowFileRename: true)
@@ -478,5 +451,20 @@ struct CapturePipeline: Sendable {
     static func firstLine(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return line.count > 100 ? String(line.prefix(99)) + "…" : line
+    }
+}
+
+extension CapturePipeline {
+    func journalRecordURLs() async throws -> [URL] { try await journal.recordURLs() }
+
+    func readJournalRecord(_ url: URL) async throws -> CaptureJob { try await journal.load(record: url) }
+
+    /// Crash checks can interrupt a fresh fixture's rename, never a running controller's.
+    @MainActor
+    static func checkSessionRenames() async throws {
+        try await runSessionRenameChecks { vault, state in
+            let fixture = try await open(vaultRoot: vault, stateDirectory: state, calendar: .current)
+            return (fixture, fixture.renames)
+        }
     }
 }
