@@ -17,13 +17,13 @@ public sealed class FolderShortcutControllerTests
         var folder = new NoteFolder("Work/Research");
         var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync("Biology\n\nfolder body", folder: folder));
         Assert.Equal(Path.Combine(pipeline.Vault.Root, "Work", "Research", "Biology.md"), saved.Destination.Url);
-        Assert.Equal(active, pipeline.Sessions.Current());
+        Assert.Equal(active, pipeline.CurrentSession());
         Assert.Equal(before, File.ReadAllText(pipeline.Vault.ManagedUrl(active.NotePath)));
         Assert.Empty(pipeline.Drafts.Load());
         // The editor's footer and Save as New Note resolve a folder note's typed name inside the folder.
-        var typed = new TypedNote("Biology\n\nmore", DateTimeOffset.Now, TimeZoneInfo.Utc, pipeline.Vault.NamingRules);
-        Assert.Equal("Biology", CaptureService.AppendTarget(typed, pipeline.Service.ReservedNoteUrls, pipeline.Vault, folder: folder)?.Title);
-        Assert.Null(CaptureService.AppendTarget(typed, pipeline.Service.ReservedNoteUrls, pipeline.Vault));
+        const string typed = "Biology\n\nmore";
+        Assert.Equal("Biology", pipeline.ExistingTitle(typed, new(Folder: folder)));
+        Assert.Null(pipeline.ExistingTitle(typed, new()));
         var picked = new Destination(Path.Combine(pipeline.Vault.Root, "Chosen.md"), "Chosen", NoteKind.Note);
         var browsed = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync("different\n\nbody", picked, folder: folder));
         Assert.Equal(picked, browsed.Destination);
@@ -34,14 +34,14 @@ public sealed class FolderShortcutControllerTests
         var second = await coordinator.StartFolderSessionAsync("Work/Calls", "Review");
         Assert.StartsWith("Sessions/Work/Calls/", first.NotePath);
         Assert.NotEqual(first.NotePath, second.NotePath);
-        Assert.Equal(second, pipeline.Sessions.Current());
+        Assert.Equal(second, pipeline.CurrentSession());
         var resumed = await coordinator.StartFolderSessionAsync("Work/Calls", "Planning");
         Assert.Equal(first.NotePath, resumed.NotePath);
         Assert.True(resumed.Resumed);
         var resumedBytes = File.ReadAllBytes(pipeline.Vault.ManagedUrl(resumed.NotePath));
         foreach (var invalid in new[] { "", "   ", "../Elsewhere", "nested/name", "nested\\name" })
             await Assert.ThrowsAsync<NotePathNameException>(() => coordinator.StartFolderSessionAsync("Work/Calls", invalid));
-        Assert.Equal(resumed, pipeline.Sessions.Current());
+        Assert.Equal(resumed, pipeline.CurrentSession());
         Assert.Equal(resumed, coordinator.ActiveSession);
         Assert.Equal(resumedBytes, File.ReadAllBytes(pipeline.Vault.ManagedUrl(resumed.NotePath)));
         await coordinator.StartFolderSessionAsync("Other", "Outside");

@@ -29,7 +29,7 @@ public sealed class OutsideSessionTests
             Assert.Equal(Path.GetFullPath(expected), saved.Destination.Url);
             Assert.True(pipeline.Pins.IsPinned(pipeline.Vault.NoteId(saved.Destination.Url)));
             Assert.Equal(before, File.ReadAllText(sessionUrl));
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
             Assert.Contains(host.Toasts.Skip(toastCount), toast => toast.Title == "Saved to Biology · Thermo still active");
 
             var appended = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(title + "\n\nsecondneedle", outsideSession: true));
@@ -40,14 +40,14 @@ public sealed class OutsideSessionTests
             Assert.Equal(sessionUrl, normal.Destination.Url);
             await coordinator.StageAsync(PendingCaptures.Selection("normal capture", new()));
             Assert.Equal(sessionUrl, (await coordinator.CommitPending()!).Destination.Url);
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
         });
         var destination = new Destination(Path.Combine(pipeline.Vault.Root, "Picked.md"), "Picked", NoteKind.Note);
         var browsed = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync("typed title\nbody", destination, outsideSession: true));
         Assert.Equal(destination, browsed.Destination);
         var inbox = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync("Inbox\n\nInbox body", outsideSession: true));
         Assert.Equal(pipeline.Vault.InboxUrl, inbox.Destination.Url);
-        Assert.Equal(session, pipeline.Sessions.Current());
+        Assert.Equal(session, pipeline.CurrentSession());
     }
 
     [Fact]
@@ -77,15 +77,15 @@ public sealed class OutsideSessionTests
             await coordinator.StageAsync(capture);
             Assert.Equal(capture.Id, requested);
             Assert.False(coordinator.HasPendingToast);
-            var journaled = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths())).Prepared.Destination;
+            var journaled = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths())).Prepared.Destination;
             Assert.Equal(new Destination(pipeline.Vault.InboxUrl, Vault.InboxTitle, NoteKind.Inbox), journaled);
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
             // A default commit keeps the staged destination even if session state changes.
-            pipeline.Sessions.End();
+            pipeline.EndSession();
             var saved = await coordinator.CommitPending(announce: true)!;
             Assert.Equal(journaled, saved.Destination);
             Assert.Equal(before, File.ReadAllText(sessionUrl));
-            Assert.Null(pipeline.Sessions.Current());
+            Assert.Null(pipeline.CurrentSession());
             if (nestedInbox) Assert.Equal(nestedBefore, File.ReadAllText(nestedUrl));
             if (image)
             {
@@ -121,12 +121,12 @@ public sealed class OutsideSessionTests
                     : PendingCaptures.Selection("outside recovery capture", new())) with { OutsideSession = true };
                 id = capture.Id;
                 await coordinator.StageAsync(capture);
-                var destination = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths())).Prepared.Destination;
+                var destination = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths())).Prepared.Destination;
                 Assert.Equal(new Destination(pipeline.Vault.InboxUrl, Vault.InboxTitle, NoteKind.Inbox), destination);
                 if (!replay)
                 {
                     Assert.True(await coordinator.BeginTermination());
-                    Assert.Empty(pipeline.Journal.RecordPaths());
+                    Assert.Empty(pipeline.JournalRecordPaths());
                     Assert.Equal("Inbox.md", pipeline.Index.Capture(id)?.NotePath);
                 }
             }
@@ -135,7 +135,7 @@ public sealed class OutsideSessionTests
             Assert.Equal("Inbox.md", reopened.Index.Capture(id)?.NotePath);
             Assert.Equal(sessionBefore, File.ReadAllText(sessionUrl));
             Assert.Equal(nestedBefore, File.ReadAllText(nestedUrl));
-            Assert.Equal("Inbox", reopened.Sessions.Current()?.Name);
+            Assert.Equal("Inbox", reopened.CurrentSession()?.Name);
             if (image)
             {
                 var asset = Assert.Single(Directory.GetFiles(reopened.Vault.AssetsUrl));
@@ -156,8 +156,7 @@ public sealed class OutsideSessionTests
             const string invalidRegistry = "{invalid JSON";
             var inboxBefore = File.ReadAllText(pipeline.Vault.InboxUrl);
             File.WriteAllText(registry, invalidRegistry);
-            var capture = new Capture(Guid.NewGuid(), DateTimeOffset.UtcNow, CaptureContent.Text("routing probe"), new());
-            Assert.Throws<ExternalNoteRegistryException>(() => pipeline.Service.Prepare(capture));
+            Assert.Throws<ExternalNoteRegistryException>(() => pipeline.PrepareText("routing probe", new()));
             var prepared = image
                 ? pipeline.PrepareImage([137, 80, 78, 71], new(), destination: destination)
                 : pipeline.PrepareText("fixed capture", new(), destination: destination);
@@ -169,7 +168,7 @@ public sealed class OutsideSessionTests
             var outside = (image ? PendingCaptures.Image([137, 80, 78, 71], null, new())
                 : PendingCaptures.Selection("outside routing probe", new())) with { OutsideSession = true };
             await coordinator.StageAsync(outside);
-            Assert.Equal(destination, pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths())).Prepared.Destination);
+            Assert.Equal(destination, pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths())).Prepared.Destination);
         });
     }
 
@@ -185,7 +184,7 @@ public sealed class OutsideSessionTests
             await coordinator.StageAsync(PendingCaptures.Selection("chosen title capture", new()) with { OutsideSession = true });
             var saved = await coordinator.CommitPending("science/Biology", true)!;
             Assert.Equal(Path.Combine(pipeline.Vault.Root, "science", "Biology.md"), saved.Destination.Url);
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
         });
     }
 
@@ -264,7 +263,7 @@ public sealed class OutsideSessionTests
                 var failure = await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, outsideSession: firstOutside));
                 Assert.Equal(unchecked((int)0x80070020), failure.HResult); // ERROR_SHARING_VIOLATION at the destination.
             }
-            var failed = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths()));
+            var failed = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths()));
             Assert.Equal(failedUrl, failed.Prepared.Destination.Url);
             Assert.Equal(firstOutside, failed.NoteOutsideSession);
             Assert.Equal(draft, failed.NoteDraft);
@@ -277,14 +276,14 @@ public sealed class OutsideSessionTests
             // Shutdown must not retain and later commit the superseded prepared job.
             Assert.True(await coordinator.BeginTermination());
             Assert.Equal(failedBefore, File.ReadAllBytes(failedUrl));
-            Assert.Empty(pipeline.Journal.RecordPaths());
+            Assert.Empty(pipeline.JournalRecordPaths());
             using var reopened = TestPipeline.Open(temp);
             Assert.Equal(0, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
             Assert.Null(reopened.Index.Capture(failed.Prepared.Capture.Id));
             Assert.Equal(failedBefore, File.ReadAllBytes(failedUrl));
             Assert.Contains("retryroutingneedle", File.ReadAllText(saved.Destination.Url), StringComparison.Ordinal);
             Assert.DoesNotContain(failed.Prepared.Capture.Id.ToString("D"), File.ReadAllText(saved.Destination.Url), StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
         });
     }
 
@@ -293,10 +292,10 @@ public sealed class OutsideSessionTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        pipeline.Sessions.Start("Thermo");
+        pipeline.StartSession("Thermo");
         var job = pipeline.PrepareNote("Biology\n\nbody", new(), outsideSession: true);
-        pipeline.Journal.Store(job);
-        var restored = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths()));
+        pipeline.Stage(job);
+        var restored = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths()));
         Assert.True(restored.NoteOutsideSession);
         Assert.Equal(job.Prepared.Destination, restored.Prepared.Destination);
     }

@@ -77,7 +77,7 @@ public sealed class StatePathsTests
         string sessionPath;
         using (var original = CapturePipeline.Open(originalRoot, StatePaths.ForNotesFolder(state, originalRoot), TimeZoneInfo.Utc))
         {
-            sessionPath = original.Sessions.Start("Original session").NotePath;
+            sessionPath = original.StartSession("Original session").NotePath;
             original.Commit(original.PrepareText("oldfoldersearchneedle", new CaptureSource("check")));
             original.Stage(original.PrepareText("pending capture", new CaptureSource("check")));
             original.Drafts.Store("original draft", true);
@@ -86,10 +86,10 @@ public sealed class StatePathsTests
 
         using (var other = CapturePipeline.Open(otherRoot, StatePaths.ForNotesFolder(state, otherRoot), TimeZoneInfo.Utc))
         {
-            Assert.Null(other.Sessions.Current());
+            Assert.Null(other.CurrentSession());
             Assert.Equal("", other.Drafts.Load());
             Assert.Empty(other.Pins.Paths());
-            Assert.Empty(other.Journal.RecordPaths());
+            Assert.Empty(other.JournalRecordPaths());
             Assert.Empty(other.Index.Search("oldfoldersearchneedle"));
             var saved = other.Commit(other.PrepareText("new folder capture", new CaptureSource("check")));
             Assert.Equal(other.Vault.InboxUrl, saved.Destination.Url);
@@ -97,10 +97,10 @@ public sealed class StatePathsTests
         }
 
         using var restored = CapturePipeline.Open(originalRoot, StatePaths.ForNotesFolder(state, originalRoot), TimeZoneInfo.Utc);
-        Assert.Equal(sessionPath, restored.Sessions.Current()?.NotePath);
+        Assert.Equal(sessionPath, restored.CurrentSession()?.NotePath);
         Assert.Equal(new NoteDraftSnapshot("original draft", true), restored.Drafts.LoadSnapshot());
         Assert.True(restored.Pins.IsPinned(sessionPath));
-        Assert.Single(restored.Journal.RecordPaths());
+        Assert.Single(restored.JournalRecordPaths());
         Assert.Single(restored.Index.Search("oldfoldersearchneedle"));
     }
 }

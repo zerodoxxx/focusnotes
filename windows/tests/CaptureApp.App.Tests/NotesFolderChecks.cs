@@ -21,7 +21,7 @@ internal static class NotesFolderChecks
             using var pipeline = CapturePipeline.Open(active, Path.Combine(directory, "state"), TimeZoneInfo.Utc);
             using var controller = new AppController(app, pipeline.StateDirectory, pipeline);
             controller.Settings.NotesFolder = active;
-            var session = pipeline.Sessions.Start("Keep working");
+            var session = pipeline.StartSession("Keep working");
             var note = pipeline.Vault.ManagedUrl(session.NotePath);
             var before = File.ReadAllBytes(note);
 
@@ -31,7 +31,7 @@ internal static class NotesFolderChecks
             Assert.True(controller.NotesFolderNeedsRestart);
             Assert.Contains("Restart", controller.NotesFolderChangeMessage);
             Assert.Equal(active, pipeline.Vault.Root);
-            Assert.Equal(session, pipeline.Sessions.Current());
+            Assert.Equal(session, pipeline.CurrentSession());
             Assert.Equal(before, File.ReadAllBytes(note));
             Assert.Empty(Directory.GetFiles(next));
 

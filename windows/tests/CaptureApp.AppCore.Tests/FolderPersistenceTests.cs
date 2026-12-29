@@ -81,25 +81,25 @@ public sealed class FolderPersistenceTests
         CaptureJob original;
         using (var pipeline = CapturePipeline.Open(vault, state, TimeZoneInfo.Utc))
         {
-            pipeline.Sessions.Start("Active");
+            pipeline.StartSession("Active");
             original = pipeline.PrepareNote(draft, new(), createdAt: createdAt, folder: a);
             Assert.Equal(a, original.NoteFolder);
-            pipeline.Journal.Store(original);
+            pipeline.Stage(original);
             pipeline.Drafts.Store(draft, true, b);
         }
         using var reopened = CapturePipeline.Open(vault, state, TimeZoneInfo.Utc);
-        var loaded = reopened.Journal.Load(Assert.Single(reopened.Journal.RecordPaths()));
+        var loaded = reopened.ReadJournalRecord(Assert.Single(reopened.JournalRecordPaths()));
         Assert.Equal(a, loaded.NoteFolder);
         Assert.Equal(original.Prepared, loaded.Prepared);
-        reopened.Sessions.Start("Changed");
+        reopened.StartSession("Changed");
         Assert.Equal(1, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
         Assert.Equal(b, reopened.Drafts.LoadSnapshot().Folder);
         Assert.Equal(draft, reopened.Drafts.Load());
         Assert.False(reopened.Pins.IsPinned(reopened.Vault.NoteId(original.Prepared.Destination.Url)));
         Assert.Contains("replayneedle", File.ReadAllText(original.Prepared.Destination.Url), StringComparison.Ordinal);
-        Assert.Empty(reopened.Journal.RecordPaths());
+        Assert.Empty(reopened.JournalRecordPaths());
         var matching = reopened.PrepareNote(draft, new(), folder: b);
-        reopened.Journal.Store(matching);
+        reopened.Stage(matching);
         Assert.Equal(1, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
         Assert.Empty(reopened.Drafts.Load());
         Assert.True(reopened.Pins.IsPinned(reopened.Vault.NoteId(matching.Prepared.Destination.Url)));

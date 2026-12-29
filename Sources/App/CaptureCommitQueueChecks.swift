@@ -31,14 +31,14 @@ private func checkClearedBrowseDestinationOnRetry() async throws {
             _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
                                         outsideSession: false, folder: nil) { _, _, _, _ in }
         }
-        guard let record = try await pipeline.selfCheck.journal.recordURLs().first else {
+        guard let record = try await pipeline.journalRecordURLs().first else {
             throw SelfTestFailure("Queue: expected a failed Browse save in the journal")
         }
         try await expectRejection(POSIXError.self, "Queue: retry ignored the blocked Browse choice", matching: { $0.code == .EPERM }) {
             _ = try await queue.addNote(draft, destination: picked, pinOnSave: false, newNote: false,
                                         outsideSession: false, folder: nil) { _, _, _, _ in }
         }
-        guard try await pipeline.selfCheck.journal.recordURLs() == [record] else {
+        guard try await pipeline.journalRecordURLs() == [record] else {
             throw SelfTestFailure("Queue: retrying the same Browse destination changed identity")
         }
         try FileManager.default.removeItem(at: link)
@@ -49,7 +49,7 @@ private func checkClearedBrowseDestinationOnRetry() async throws {
         guard saved?.destination.url.lastPathComponent == "Automatic.md",
               try Data(contentsOf: picked.url) == original,
               try await pipeline.index.search("retrydestinationneedle").map(\.notePath) == ["Automatic.md"],
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: clearing Browse still retried the old destination")
         }
     }
@@ -67,8 +67,8 @@ private func failDraftCleanup(_ queue: CaptureCommitQueue, pipeline: CapturePipe
                                     outsideSession: false, folder: nil) { _, _, _, _ in }
     }
     let original = try Data(contentsOf: picked.url)
-    guard let record = try await pipeline.selfCheck.journal.recordURLs().first,
-          let job = try? await pipeline.selfCheck.journal.load(record: record) else {
+    guard let record = try await pipeline.journalRecordURLs().first,
+          let job = try? await pipeline.readJournalRecord(record) else {
         throw SelfTestFailure("Queue: cleanup failure lost the written note's identity")
     }
     try FileManager.default.removeItem(at: pipeline.drafts.url)
@@ -86,7 +86,7 @@ private func checkCleanupRetryKeepsWrittenNote() async throws {
             _ = try await queue.addNote(draft, destination: nil, pinOnSave: false, newNote: false,
                                         outsideSession: false, folder: nil) { _, _, _, _ in }
         }
-        guard try await pipeline.selfCheck.journal.recordURLs() == [record], try pipeline.drafts.loadSnapshot().text == draft else {
+        guard try await pipeline.journalRecordURLs() == [record], try pipeline.drafts.loadSnapshot().text == draft else {
             throw SelfTestFailure("Queue: unsafe destination lost the recovery copy")
         }
         try FileManager.default.removeItem(at: blocked)
@@ -95,7 +95,7 @@ private func checkCleanupRetryKeepsWrittenNote() async throws {
         guard saved?.captureID == id, saved?.destination == picked,
               try Data(contentsOf: picked.url) == original,
               !FileManager.default.fileExists(atPath: pipeline.vault.root.appendingPathComponent("Automatic.md").path),
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty, try pipeline.drafts.loadSnapshot().text.isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty, try pipeline.drafts.loadSnapshot().text.isEmpty else {
             throw SelfTestFailure("Queue: retrying cleanup wrote a second note")
         }
     }
@@ -111,7 +111,7 @@ private func checkCleanupRetryAfterFolderChange() async throws {
                                             outsideSession: true, folder: folder) { _, _, _, _ in }
         guard saved?.captureID == id, saved?.destination == picked,
               try Data(contentsOf: picked.url) == original, try pipeline.drafts.loadSnapshot().text.isEmpty,
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: folder retry did not consume the submitted draft at the original capture")
         }
     }
@@ -132,7 +132,7 @@ private func checkFreshNoteAfterFailedCleanup() async throws {
         await queue.drainForQuit()
         guard saved?.captureID != id, saved?.destination == other, try Data(contentsOf: picked.url) == original,
               try String(contentsOf: other.url, encoding: .utf8).contains("cleanupneedle"),
-              try pipeline.drafts.loadSnapshot().text.isEmpty, try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try pipeline.drafts.loadSnapshot().text.isEmpty, try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: an old cleanup claimed a fresh note with identical text")
         }
     }
@@ -148,7 +148,7 @@ private func checkQuitCleanupLeavesFreshDraft() async throws {
         await queue.drainForQuit()
         let restored = try pipeline.drafts.loadSnapshot()
         guard restored.text == draft, restored.pinOnSave, !pipeline.pins.isPinned(picked.url.lastPathComponent),
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: quit cleanup consumed the replacement draft or its pin")
         }
     }
@@ -218,7 +218,7 @@ private func checkStagedCapturesCommitInOrder() async throws {
         await queue.waitForCommits()
         let inbox = try String(contentsOf: pipeline.vault.inboxURL, encoding: .utf8)
         guard let first = inbox.range(of: "first queued capture"), let second = inbox.range(of: "second queued capture"),
-              first.lowerBound < second.lowerBound, try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              first.lowerBound < second.lowerBound, try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: staged captures were not saved in order with a clean journal")
         }
     }
@@ -265,7 +265,7 @@ private func checkFailedChoiceHoldsCapture() async throws {
         let second = try String(contentsOf: secondURL, encoding: .utf8)
         let first = try String(contentsOf: firstURL, encoding: .utf8)
         guard second.components(separatedBy: "held for an exact choice").count - 1 == 1, !first.contains("held for an exact choice"),
-              queue.pending == nil, try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              queue.pending == nil, try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: an explicit destination did not save the held capture exactly once")
         }
     }
@@ -274,7 +274,7 @@ private func checkFailedChoiceHoldsCapture() async throws {
 @MainActor
 private func checkRetypedSubheadingSavesOnce() async throws {
     try await withQueue("queue-subheading") { queue, _, pipeline, root in
-        let session = try await pipeline.selfCheck.sessions.start(name: "Linked")
+        let session = try await pipeline.startSession(name: "Linked")
         let noteURL = root.appendingPathComponent("Vault").appendingPathComponent(session.notePath)
         // A second hard link makes the session note unsafe to write, so the commit fails.
         let link = root.appendingPathComponent("second-link.md")
@@ -291,7 +291,7 @@ private func checkRetypedSubheadingSavesOnce() async throws {
         queue.close()
         let note = try String(contentsOf: noteURL, encoding: .utf8)
         guard note.components(separatedBy: "## Queue heading\n").count - 1 == 1,
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: a retyped failed subheading was not written exactly once")
         }
     }
@@ -314,7 +314,7 @@ private func checkQuitDrainSavesHeldCapture() async throws {
         queue.close()
         let inbox = try String(contentsOf: pipeline.vault.inboxURL, encoding: .utf8)
         guard queue.pending == nil, inbox.components(separatedBy: "held capture saved by quit").count - 1 == 1,
-              try await pipeline.selfCheck.journal.recordURLs().isEmpty else {
+              try await pipeline.journalRecordURLs().isEmpty else {
             throw SelfTestFailure("Queue: the quit drain did not save a retry-held capture")
         }
     }

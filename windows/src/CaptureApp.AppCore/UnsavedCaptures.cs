@@ -2,9 +2,8 @@ using CaptureApp.Core;
 
 namespace CaptureApp.AppCore;
 
-/// The unsaved-capture ledger: every capture between preparation and the vault, its journal records, the single
-/// ordered commit tail, failed captures kept for retry, and the quit drain. Journal writes go through the
-/// pipeline's gated path. It never takes the pipeline's capture gate while holding its own lock.
+/// Queues staged captures, serializes commits and keeps failed jobs for retry or shutdown.
+/// Journal writes use the pipeline's capture gate, which the queue never takes while holding its own lock.
 public sealed class UnsavedCaptures
 {
     private sealed class Entry
@@ -21,13 +20,11 @@ public sealed class UnsavedCaptures
     private readonly CapturePipeline pipeline;
     private readonly AppLog log;
     private readonly Dictionary<Guid, Entry> entries = [];
-    // Destinations of prepared jobs by capture id, so a session rename can relocate work it has not journaled yet.
-    private readonly Dictionary<Guid, Destination> destinations = [];
     private Task<SavedCapture>? tail;
     private int generation;
     private long order;
 
-    internal UnsavedCaptures(CapturePipeline pipeline)
+    private UnsavedCaptures(CapturePipeline pipeline)
     {
         this.pipeline = pipeline;
         log = new(pipeline.StateDirectory, "unsaved");
@@ -206,31 +203,29 @@ public sealed class UnsavedCaptures
         }
     }
 
-    // Rename support; called by the pipeline under its capture gate.
-    internal void Prepared(Guid id, Destination destination)
+    // Prepared jobs can follow a rename before they have a journal record. Only the pipeline
+    // and rename transaction access these destinations, under the capture gate.
+    internal sealed class Ledger(CapturePipeline pipeline)
     {
-        lock (gate) { destinations[id] = destination; }
-    }
+        private readonly Dictionary<Guid, Destination> destinations = [];
+        internal UnsavedCaptures Queue { get; } = new(pipeline);
 
-    internal Guid[] PreparedTargeting(Func<Destination, bool> matches)
-    {
-        lock (gate) { return destinations.Where(pair => matches(pair.Value)).Select(pair => pair.Key).ToArray(); }
-    }
+        internal void Prepared(Guid id, Destination destination) => destinations[id] = destination;
 
-    internal void Relocate(IEnumerable<Guid> ids, Destination destination)
-    {
-        lock (gate)
+        internal Destination? DestinationFor(Guid id) => destinations.GetValueOrDefault(id);
+
+        internal Guid[] PreparedTargeting(Func<Destination, bool> matches) =>
+            destinations.Where(pair => matches(pair.Value)).Select(pair => pair.Key).ToArray();
+
+        internal void Relocate(IEnumerable<Guid> ids, Destination destination)
         {
             foreach (var id in ids)
             {
                 if (destinations.ContainsKey(id)) { destinations[id] = destination; }
             }
         }
-    }
 
-    internal void Saved(Guid id)
-    {
-        lock (gate) { destinations.Remove(id); }
+        internal void Saved(Guid id) => destinations.Remove(id);
     }
 
     private Entry EntryFor(Guid id)

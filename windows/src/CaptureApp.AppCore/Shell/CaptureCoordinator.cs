@@ -28,6 +28,7 @@ public sealed class TitlePicks
 public sealed class CaptureCoordinator
 {
     private readonly object gate = new();
+    private readonly UnsavedCaptures commits;
     private readonly ICaptureHost host;
     private readonly AppLog log;
     private readonly Dictionary<Guid, Task<string?>> deferredOcr = [];
@@ -47,6 +48,9 @@ public sealed class CaptureCoordinator
     private Task? actionTail;
     private int actionGeneration;
     private Task? startupReplayTask;
+    private Session? activeSession;
+    private int sessionRevision;
+    private bool refreshSessionAfterSave;
     private bool acquisitionInProgress;
     private bool isTerminating;
     private bool shutdownFinished;
@@ -58,6 +62,7 @@ public sealed class CaptureCoordinator
     public CaptureCoordinator(CapturePipeline pipeline, ICaptureHost host)
     {
         Pipeline = pipeline;
+        commits = pipeline.CommitQueue;
         this.host = host;
         log = new(pipeline.StateDirectory, "controller");
     }
@@ -67,7 +72,7 @@ public sealed class CaptureCoordinator
     public Action<Guid>? ChooseNoteRequested { get; set; }
     public event Action<ThoughtTarget>? ThoughtRequested;
     internal event Action<SavedCapture>? CaptureCommitted;
-    public Session? ActiveSession { get; private set; }
+    public Session? ActiveSession { get { lock (gate) { return activeSession; } } }
     public bool IsTerminating { get { lock (gate) { return isTerminating; } } }
     public bool AcquisitionInProgress { get { lock (gate) { return acquisitionInProgress; } } }
     public PendingCapture? Pending { get { lock (gate) { return pending; } } }
@@ -77,18 +82,55 @@ public sealed class CaptureCoordinator
     /// The capture a hotkey press reopens the title picker for: the staged toast's or retry warning's capture, same trigger, toast still shown, in a session.
     public PendingCapture? PickerReopenTarget(CaptureTrigger trigger, bool fromHotkey, bool outsideSession, bool stagedToastVisible) =>
         !outsideSession && fromHotkey && (PendingWithToast ?? PendingWithRetryWarning) is { } pending && pending.Trigger == trigger && stagedToastVisible ? pending : null;
-    internal Task? CommitTail => Pipeline.Unsaved.Tail;
+    internal Task? CommitTail => commits.Tail;
 
     /// Replays the journal, then loads the active session. Returns how many captures were restored.
     public async Task<int> StartAsync()
     {
-        var replay = Task.Run(() => Pipeline.ReplayUnsavedAsync(default, (saved, pinFailed) => NoteFeedback(saved, pinFailed)));
+        var replay = Task.Run(async () =>
+        {
+            var restored = await Pipeline.ReplayUnsavedAsync(default, (saved, pinFailed) => NoteFeedback(saved, pinFailed)).ConfigureAwait(false);
+            RefreshSession();
+            return restored;
+        });
         lock (gate) { startupReplayTask = replay; }
-        var restored = await replay.ConfigureAwait(false);
-        lock (gate) { startupReplayTask = null; }
-        try { ActiveSession = Pipeline.Sessions.Current(); }
-        catch (Exception error) { log.Error($"Session state could not be read: {error.GetType().Name}"); }
-        return restored;
+        try { return await replay.ConfigureAwait(false); }
+        finally { lock (gate) { startupReplayTask = null; } }
+    }
+
+    private (Session? Current, Destination? Staged, int Revision) RefreshSession(Guid? stagedId = null)
+    {
+        int revision;
+        lock (gate) { revision = sessionRevision; }
+        (Session? Current, Destination? Staged) state;
+        try { state = Pipeline.ReadSessionState(stagedId); }
+        catch (Exception error)
+        {
+            // A failed read does not mean the user ended their session.
+            lock (gate) { if (sessionRevision == revision) { refreshSessionAfterSave = true; } }
+            log.Error($"Session state could not be read: {error.GetType().Name}");
+            return default;
+        }
+
+        return SetActiveSession(state.Current, revision) is { } accepted
+            ? (state.Current, state.Staged, accepted) : default;
+    }
+
+    private int? SetActiveSession(Session? session, int? observedRevision = null)
+    {
+        int revision;
+        lock (gate)
+        {
+            // A session command can finish while a background read waits for the capture gate.
+            if (observedRevision is not null && observedRevision != sessionRevision) { return null; }
+            refreshSessionAfterSave = false;
+            if (observedRevision is not null && activeSession == session) { return sessionRevision; }
+            activeSession = session;
+            revision = ++sessionRevision;
+        }
+
+        host.StatusChanged();
+        return revision;
     }
 
     // Action queue: UI commands run in order, while their context was snapshotted at hotkey/menu entry.
@@ -227,8 +269,8 @@ public sealed class CaptureCoordinator
     {
         lock (gate)
         {
-            if (Pipeline.Unsaved.IsRecorded(capture.Id)) { return; }
-            _ = Pipeline.Unsaved.Record(capture.Id, _ => Prepare(capture, null, null));
+            if (commits.IsRecorded(capture.Id)) { return; }
+            _ = commits.Record(capture.Id, _ => Prepare(capture, null, null));
         }
     }
 
@@ -250,7 +292,7 @@ public sealed class CaptureCoordinator
         _ = CommitPending();
         var previousNotice = await SaveRetryPendingAsync().ConfigureAwait(true);
         // The staged default keeps the acquisition record's destination.
-        var persistence = Pipeline.Unsaved.Record(capture.Id, recovered => Prepare(capture, null, recovered?.Prepared.Destination));
+        var persistence = commits.Record(capture.Id, recovered => Prepare(capture, null, recovered?.Prepared.Destination));
         lock (gate)
         {
             stagedId = capture.Id;
@@ -280,18 +322,27 @@ public sealed class CaptureCoordinator
             if (previousNotice is not null) { log.Notice(previousNotice); }
             return;
         }
-        Session? session = null;
-        try { session = Pipeline.Sessions.Current(); } catch (Exception error) { log.Error($"Session read failed: {error.GetType().Name}"); }
-        lock (gate)
-        {
-            if (!host.PresentsUi || pending?.Id != capture.Id || isTerminating) { return; }
-            pendingToastId = capture.Id;
-        }
+        var state = await Task.Run(() => RefreshSession(capture.Id)).ConfigureAwait(true);
+        if (!host.PresentsUi) { return; }
 
         // Fold the notice into this toast so it cannot hide it.
         var subtitle = string.Join(" · ", new[] { capture.Subtitle, previousNotice }.Where(part => !string.IsNullOrEmpty(part)));
-        host.ShowStagedToast(new(AppToastStyle.Success, session is null ? Strings.SavedTo(Vault.InboxTitle) : Strings.AddedTo(session.Name),
-            subtitle, host.BindingFor(capture.Trigger), Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture))));
+        var binding = host.BindingFor(capture.Trigger);
+        lock (gate)
+        {
+            if (pending?.Id != capture.Id || isTerminating) { return; }
+            var destination = state.Revision == sessionRevision ? state.Staged : null;
+            var title = destination switch
+            {
+                null => Strings.Captured,
+                { Kind: NoteKind.Session } => Strings.AddedTo(destination.Title),
+                _ => Strings.SavedTo(destination.Title)
+            };
+            pendingToastId = capture.Id;
+            // Queue the display before a concurrent commit can queue its dismissal.
+            host.ShowStagedToast(new(AppToastStyle.Success, title, subtitle, binding, Strings.ChooseNoteHint,
+                Action: new("Add a thought", () => OpenThought(capture))));
+        }
     }
 
     internal Task SetThoughtAsync(string? text, Guid id, string path) => SetThoughtAsync(text, id, path, followIndex: true);
@@ -328,7 +379,7 @@ public sealed class CaptureCoordinator
         }
 
         if (held is null) { return null; }
-        var destination = !heldStaged ? null : (await Pipeline.Unsaved.RecordedAsync(held.Id).ConfigureAwait(true))?.Prepared.Destination;
+        var destination = !heldStaged ? null : (await commits.RecordedAsync(held.Id).ConfigureAwait(true))?.Prepared.Destination;
         bool stillHeld;
         lock (gate) { stillHeld = pendingNeedsRetryChoice && pending?.Id == held.Id; }
         if (!stillHeld || CommitPending(force: true) is not { } commit) { return null; }
@@ -393,17 +444,17 @@ public sealed class CaptureCoordinator
         var preparation = Task.Run(async () =>
         {
             Destination? resolved;
-            if (terminating && await Pipeline.Unsaved.RecordedAsync(capture.Id).ConfigureAwait(false) is { } recorded) { resolved = recorded.Prepared.Destination; }
+            if (terminating && await commits.RecordedAsync(capture.Id).ConfigureAwait(false) is { } recorded) { resolved = recorded.Prepared.Destination; }
             else if (destination is not null)
             {
                 // A note removed since the picker opened fails here and keeps the capture.
                 resolved = destination with { Url = Pipeline.Vault.NoteLocation(Pipeline.Vault.NoteId(destination.Url)).Url };
             }
-            else if (noteTitle is null && wasStaged) { resolved = (await Pipeline.Unsaved.RecordedAsync(capture.Id).ConfigureAwait(false))?.Prepared.Destination; }
+            else if (noteTitle is null && wasStaged) { resolved = (await commits.RecordedAsync(capture.Id).ConfigureAwait(false))?.Prepared.Destination; }
             else { resolved = null; }
             return Prepare(capture, noteTitle, resolved);
         });
-        var task = Pipeline.Unsaved.Commit(capture.Id, preparation, job => CommitJob(job, null));
+        var task = commits.Commit(capture.Id, preparation, job => CommitJob(job, null));
         var monitor = ObserveCommitAsync(task, preparation, capture, wasStaged, noteTitle is not null || destination is not null, announce);
         lock (gate) { commitMonitor = monitor; }
         return task;
@@ -423,7 +474,7 @@ public sealed class CaptureCoordinator
             if (announce && noPending)
             {
                 host.ShowToast(new(AppToastStyle.Success, capture.OutsideSession
-                    ? Strings.SessionStillActive(Strings.AddedTo(saved.Destination.Title), Pipeline.Sessions.Current()?.Name)
+                    ? Strings.SessionStillActive(Strings.AddedTo(saved.Destination.Title), RefreshSession().Current?.Name)
                     : Strings.SavedTo(saved.Destination.Title), Duration: 1.6));
             }
         }
@@ -442,9 +493,9 @@ public sealed class CaptureCoordinator
                         pending = capture;
                         pendingToastId = null;
                         pendingNeedsRetryChoice = true;
-                        Pipeline.Unsaved.Forget(capture.Id);
+                        commits.Forget(capture.Id);
                     }
-                    else { Pipeline.Unsaved.Keep(capture.Id); }
+                    else { commits.Keep(capture.Id); }
                 }
 
                 if (held)
@@ -457,7 +508,7 @@ public sealed class CaptureCoordinator
                 }
                 else
                 {
-                    var fallback = (await Pipeline.Unsaved.RecordedAsync(capture.Id).ConfigureAwait(false))?.Prepared.Destination;
+                    var fallback = (await commits.RecordedAsync(capture.Id).ConfigureAwait(false))?.Prepared.Destination;
                     host.ShowToast(new(AppToastStyle.Warning, Strings.CouldNotSavePreviousCapture, Strings.RecoveryWillRetry(fallback?.Title)));
                 }
             }
@@ -470,7 +521,13 @@ public sealed class CaptureCoordinator
         var saved = Pipeline.Commit(job, pinOnSave, (value, pinFailed) =>
             NoteFeedback(value, pinFailed, job.Prepared.CreatesNote == true, noteText, outsideSession));
         Task<string?>? deferred;
-        lock (gate) { deferredOcr.Remove(job.Prepared.Capture.Id, out deferred); }
+        bool refresh;
+        lock (gate)
+        {
+            deferredOcr.Remove(job.Prepared.Capture.Id, out deferred);
+            refresh = refreshSessionAfterSave;
+        }
+        if (refresh) { RefreshSession(); }
         if (deferred is not null && job.Png is { } png && job.Prepared.Capture.Content is { Kind: CaptureContentKind.Image } image)
         {
             _ = Task.Run(async () =>
@@ -498,7 +555,7 @@ public sealed class CaptureCoordinator
         }
         else if (outsideSession)
         {
-            ShowToast(new(AppToastStyle.Success, Strings.SessionStillActive(Strings.SavedTo(saved.Destination.Title), Pipeline.Sessions.Current()?.Name)));
+            ShowToast(new(AppToastStyle.Success, Strings.SessionStillActive(Strings.SavedTo(saved.Destination.Title), RefreshSession().Current?.Name)));
         }
         else if (created is false && text is not null && saved.Destination.Kind == NoteKind.Session)
         {
@@ -538,7 +595,7 @@ public sealed class CaptureCoordinator
 
     internal Task WaitForProcessingAsync() { Task? tail; lock (gate) { tail = processingTail; } return TryWait(tail); }
 
-    internal Task WaitForCommitsAsync() => Pipeline.Unsaved.WaitForCommitsAsync();
+    internal Task WaitForCommitsAsync() => commits.WaitForCommitsAsync();
 
     // Notes and subheadings.
     public async Task<SavedCapture?> AddNoteAsync(string rawText, Destination? destination = null, bool pinOnSave = false,
@@ -557,10 +614,10 @@ public sealed class CaptureCoordinator
         bool CanRetry(CaptureJob job) => job.Submission?.WrittenDraftId is not null ||
             (job.NoteOutsideSession == outsideSession && job.NoteFolder == folder &&
              job.Submission?.Destination == destination && (!newNote || job.Prepared.CreatesNote == true));
-        var retry = await Pipeline.Unsaved.FindRetryAsync(kept => SameDraft(kept) && CanRetry(kept), kept => SameDraft(kept) && !CanRetry(kept)).ConfigureAwait(false);
+        var retry = await commits.FindRetryAsync(kept => SameDraft(kept) && CanRetry(kept), kept => SameDraft(kept) && !CanRetry(kept)).ConfigureAwait(false);
         var job = retry is not null ? retry with { NoteFolder = folder }
             : await Task.Run(() => Pipeline.PrepareNote(text, new CaptureSource(), destination, rawText, newNote: newNote, outsideSession: outsideSession, folder: folder)).ConfigureAwait(false);
-        var saved = await Pipeline.Unsaved.Commit(job.Prepared.Capture.Id, Task.FromResult(job), prepared => CommitJob(prepared, pinOnSave, text, outsideSession)).ConfigureAwait(false);
+        var saved = await commits.Commit(job.Prepared.Capture.Id, Task.FromResult(job), prepared => CommitJob(prepared, pinOnSave, text, outsideSession)).ConfigureAwait(false);
         Pipeline.Drafts.FinishDraft(draftId);
         return saved;
     }
@@ -573,10 +630,10 @@ public sealed class CaptureCoordinator
         // Retyping a subheading whose commit failed retries that capture and id, so the quit drain cannot also write it.
         // Only a failed job with the same text and destination matches; a queued or different one is left alone.
         var capture = new Capture(Guid.NewGuid(), DateTimeOffset.UtcNow, CaptureContent.Subheading(text), new CaptureSource());
-        var retry = await Pipeline.Unsaved.FindRetryAsync(job => job.Prepared.Capture.Content == capture.Content &&
+        var retry = await commits.FindRetryAsync(job => job.Prepared.Capture.Content == capture.Content &&
             (destination is null || job.Prepared.Destination == destination)).ConfigureAwait(false);
         var preparation = retry is not null ? Task.FromResult(retry) : Task.Run(() => Pipeline.PrepareSubheading(capture, destination));
-        var saved = await Pipeline.Unsaved.Commit(retry?.Prepared.Capture.Id ?? capture.Id, preparation, job => CommitJob(job, null)).ConfigureAwait(false);
+        var saved = await commits.Commit(retry?.Prepared.Capture.Id ?? capture.Id, preparation, job => CommitJob(job, null)).ConfigureAwait(false);
         ShowToast(new(AppToastStyle.Success, Strings.SubheadingAdded, text));
         return saved;
     }
@@ -691,8 +748,7 @@ public sealed class CaptureCoordinator
         try
         {
             var outcome = Pipeline.RenameSession(candidate, newName);
-            ActiveSession = outcome.Session;
-            host.StatusChanged();
+            SetActiveSession(outcome.Session);
             if (outcome.IdentityUpdatePending)
                 ShowToast(new(AppToastStyle.Warning, Strings.SessionRenamePending(outcome.Session.Name), Strings.SessionRenamePendingDetail));
             else ShowToast(new(AppToastStyle.Session, Strings.SessionStarted(outcome.Session.Name, true),
@@ -708,8 +764,7 @@ public sealed class CaptureCoordinator
 
     private Session ActivateSession(Session session)
     {
-        ActiveSession = session;
-        host.StatusChanged();
+        SetActiveSession(session);
         Pipeline.Index.Reindex(Pipeline.Vault.ManagedUrl(session.NotePath));
         ShowToast(new(AppToastStyle.Session, Strings.SessionStarted(session.Name, session.Resumed == true),
             Strings.SessionCapturesGoHere(host.SessionBinding)));
@@ -725,8 +780,7 @@ public sealed class CaptureCoordinator
     private Task<int> EndSessionNow(Session session) => Task.Run(() =>
     {
         Pipeline.EndSession();
-        ActiveSession = null;
-        host.StatusChanged();
+        SetActiveSession(null);
         var count = Pipeline.Index.CaptureCount(session.NotePath);
         ShowToast(new(AppToastStyle.Session, Strings.SessionEnded(session.Name), Strings.CaptureCount(count)));
         return count;
@@ -849,13 +903,13 @@ public sealed class CaptureCoordinator
             await TryWait(actions).ConfigureAwait(false);
             lock (gate) { if (shutdownFinished) { return; } }
             _ = CommitPending();
-            await Pipeline.Unsaved.DrainAsync(job => CommitJob(job, null), () => { lock (gate) { return shutdownFinished; } }).ConfigureAwait(false);
+            await commits.DrainAsync(job => CommitJob(job, null), () => { lock (gate) { return shutdownFinished; } }).ConfigureAwait(false);
             await TryWait(watcherStop).ConfigureAwait(false);
         });
         var task = Task.Run(async () =>
         {
             var completed = await ShutdownWait.WaitAsync(drain, deadline).ConfigureAwait(false);
-            try { await ShutdownWait.WaitAsync(Pipeline.Unsaved.WhenRecorded(), TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            try { await ShutdownWait.WaitAsync(commits.WhenRecorded(), TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
             catch (Exception error) { log.Error($"Shutdown recovery journal failed: {error.GetType().Name}"); }
             lock (gate)
             {

@@ -20,13 +20,16 @@ func checkSessionReviewFlow() async throws {
     let pipeline = try await CapturePipeline.open(vaultRoot: root.appendingPathComponent("Vault"),
                                                   stateDirectory: root.appendingPathComponent("State"), calendar: .current)
     let controller = AppController(pipeline: pipeline)
-    let service = pipeline.selfCheck.service
-    let inbox = try await service.saveText("Unrelated", source: CaptureSource(), noteTitle: nil)
+    func saveText(_ text: String, source: CaptureSource) async throws -> SavedCapture {
+        let pending = PendingCapture(trigger: .selection, content: .text(text), source: source, subtitle: text)
+        return try await pipeline.commit(pipeline.prepare(pending))
+    }
+    let inbox = try await saveText("Unrelated", source: CaptureSource())
     let session = try await pipeline.startSession(name: "Systems/Scheduling")
     let article = "https://example.org/study#:~:text=Target"
     let source = CaptureSource(appName: "Reader", windowTitle: "Course", url: article)
-    _ = try await service.saveText("Nearby", source: source, noteTitle: nil)
-    let saved = try await service.saveText("Target", source: source, noteTitle: nil)
+    _ = try await saveText("Nearby", source: source)
+    let saved = try await saveText("Target", source: source)
     try await pipeline.endSession()
     let current = try await pipeline.startSession(name: "Other/Scheduling")
     try await pipeline.setThought("Original", forCapture: saved.captureID, inNoteAt: saved.destination.url)
@@ -145,7 +148,7 @@ func checkSessionReviewFlow() async throws {
     guard await pipeline.reviewUpdateNotice(since: unchanged) == nil else {
         throw SelfTestFailure("Unchanged session requested a refresh")
     }
-    let incoming = try await service.saveText("A new passage", source: source, noteTitle: nil)
+    let incoming = try await saveText("A new passage", source: source)
     guard await pipeline.reviewUpdateNotice(since: unchanged) == "New captures available" else {
         throw SelfTestFailure("Session comparison missed an appended capture")
     }

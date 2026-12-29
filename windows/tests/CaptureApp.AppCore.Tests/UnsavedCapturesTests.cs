@@ -10,7 +10,7 @@ public sealed class UnsavedCapturesTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var ledger = pipeline.Unsaved;
+        var ledger = pipeline.CommitQueue;
         var gate = new TaskCompletionSource<CaptureJob>(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = pipeline.PrepareText("firstneedle", new CaptureSource());
         var blocked = Path.Combine(pipeline.Vault.Root, "Blocked.md");
@@ -39,12 +39,12 @@ public sealed class UnsavedCapturesTests
         Assert.Null(ledger.Tail);
         var inbox = File.ReadAllText(pipeline.Vault.InboxUrl);
         Assert.InRange(inbox.IndexOf("firstneedle", StringComparison.Ordinal), 0, inbox.IndexOf("secondneedle", StringComparison.Ordinal));
-        Assert.Equal(failing.Prepared.Capture.Id, pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths())).Prepared.Capture.Id);
+        Assert.Equal(failing.Prepared.Capture.Id, pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths())).Prepared.Capture.Id);
 
         Directory.Delete(blocked);
         await ledger.DrainAsync(job => pipeline.Commit(job), () => false);
         Assert.Contains("blockedneedle", File.ReadAllText(blocked), StringComparison.Ordinal);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 
     [Fact]
@@ -52,11 +52,12 @@ public sealed class UnsavedCapturesTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var ledger = pipeline.Unsaved;
-        File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
+        var journalDirectory = Path.Combine(pipeline.StateDirectory, "unsaved");
+        var ledger = pipeline.CommitQueue;
+        File.WriteAllText(journalDirectory, "block journal creation");
         var failed = pipeline.PrepareText("retryneedle", new CaptureSource());
         await Assert.ThrowsAnyAsync<IOException>(() => ledger.Commit(failed.Prepared.Capture.Id, Task.FromResult(failed), job => pipeline.Commit(job)));
-        File.Delete(pipeline.Journal.DirectoryPath);
+        File.Delete(journalDirectory);
 
         var retry = Assert.IsType<CaptureJob>(await ledger.FindRetryAsync(job => job.Prepared.Capture.Content == CaptureContent.Text("retryneedle")));
         Assert.Equal(failed.Prepared.Capture.Id, retry.Prepared.Capture.Id);
@@ -64,16 +65,16 @@ public sealed class UnsavedCapturesTests
         await ledger.Commit(retry.Prepared.Capture.Id, Task.FromResult(retry), job => pipeline.Commit(job));
         await ledger.DrainAsync(job => pipeline.Commit(job), () => false);
         Assert.Equal(1, File.ReadAllText(pipeline.Vault.InboxUrl).Split("retryneedle").Length - 1);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
 
         var blocked = Path.Combine(pipeline.Vault.Root, "Blocked.md");
         Directory.CreateDirectory(blocked);
         var superseded = pipeline.PrepareText("supersededneedle", new CaptureSource(), "Blocked");
         await Assert.ThrowsAnyAsync<IOException>(() => ledger.Commit(superseded.Prepared.Capture.Id, Task.FromResult(superseded), job => pipeline.Commit(job)));
-        Assert.Single(pipeline.Journal.RecordPaths());
+        Assert.Single(pipeline.JournalRecordPaths());
 
         Assert.Null(await ledger.FindRetryAsync(_ => false, job => job.Prepared.Capture.Id == superseded.Prepared.Capture.Id));
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
         Directory.Delete(blocked);
         await ledger.DrainAsync(job => pipeline.Commit(job), () => false);
         Assert.False(File.Exists(blocked));
@@ -84,18 +85,18 @@ public sealed class UnsavedCapturesTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var ledger = pipeline.Unsaved;
-        var session = pipeline.Sessions.Start("Standup");
+        var ledger = pipeline.CommitQueue;
+        var session = pipeline.StartSession("Standup");
         // Prepared but neither recorded nor committed: only the ledger knows it targets the session note.
         var prepared = pipeline.PrepareText("renameneedle", new CaptureSource());
         Assert.Equal(pipeline.Vault.ManagedUrl(session.NotePath), prepared.Prepared.Destination.Url);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
 
         var renamed = pipeline.RenameSession(new(session.Name, session.NotePath, DateTimeOffset.UtcNow), "Daily sync").Session;
         var saved = await ledger.Commit(prepared.Prepared.Capture.Id, Task.FromResult(prepared), job => pipeline.Commit(job));
         var newUrl = pipeline.Vault.ManagedUrl(renamed.NotePath);
         Assert.Equal(newUrl, saved.Destination.Url);
         Assert.Contains("renameneedle", File.ReadAllText(newUrl), StringComparison.Ordinal);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 }

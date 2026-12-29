@@ -40,9 +40,9 @@ public static class ControllerSelfTest
             // A staged, uncommitted capture is journaled at its default destination before any title is accepted.
             var staged = PendingCaptures.Selection("controllerneedle full body\nSecond line.", source);
             await coordinator.StageAsync(staged).ConfigureAwait(false);
-            var records = pipeline.Journal.RecordPaths();
-            if (records.Count != 1 || pipeline.Journal.Load(records[0]).Prepared.Capture.Id != staged.Id
-                || pipeline.Journal.Load(records[0]).Prepared.Destination.Kind != NoteKind.Inbox || pipeline.Index.Capture(staged.Id) is not null)
+            var records = pipeline.JournalRecordPaths();
+            if (records.Count != 1 || pipeline.ReadJournalRecord(records[0]).Prepared.Capture.Id != staged.Id
+                || pipeline.ReadJournalRecord(records[0]).Prepared.Destination.Kind != NoteKind.Inbox || pipeline.Index.Capture(staged.Id) is not null)
             {
                 throw new InvalidOperationException("Staged, uncommitted capture was not journaled at its default destination.");
             }
@@ -185,7 +185,7 @@ public static class ControllerSelfTest
             }
 
             var replay = new Capture(subheading.CaptureId, DateTimeOffset.UtcNow, CaptureContent.Subheading("Tradeoffs and limits"), new CaptureSource());
-            pipeline.Journal.Store(new CaptureJob(new PreparedCapture(replay, subheading.Destination)));
+            pipeline.Stage(new CaptureJob(new PreparedCapture(replay, subheading.Destination)));
             if (await pipeline.ReplayUnsavedAsync(cancellationToken).ConfigureAwait(false) != 1 || !File.ReadAllBytes(notePath).SequenceEqual(beforeEmpty))
             {
                 throw new InvalidOperationException("Subheading journal replay duplicated the block.");
@@ -244,7 +244,7 @@ public static class ControllerSelfTest
 
             var asNew = await coordinator.AddNoteAsync(rootDraft, newNote: true).ConfigureAwait(false);
             if (asNew is null || Path.GetFileName(asNew.Destination.Url) != "independentnoteneedle 2.md"
-                || !File.Exists(asNew.Destination.Url) || pipeline.Journal.RecordPaths().Count != 0)
+                || !File.Exists(asNew.Destination.Url) || pipeline.JournalRecordPaths().Count != 0)
             {
                 throw new InvalidOperationException("Save as New Note did not create a numbered sibling and clear its journal.");
             }
@@ -304,7 +304,7 @@ public static class ControllerSelfTest
             }
             terminate = coordinator.BeginTermination(TimeSpan.FromMilliseconds(500));
             await terminate.ConfigureAwait(false);
-            if (pipeline.Journal.RecordPaths().Count != 1 && pipeline.Index.Capture(id) is null)
+            if (pipeline.JournalRecordPaths().Count != 1 && pipeline.Index.Capture(id) is null)
             {
                 throw new InvalidOperationException("A quit during acquisition lost the acquired pixels.");
             }

@@ -15,7 +15,7 @@ public sealed class JournalScannerLockTests
         using var pipeline = CapturePipeline.Open(Path.Combine(temp.Path, "vault"), Path.Combine(temp.Path, "state"), TimeZoneInfo.Utc);
         var job = pipeline.PrepareNote("Biology\n\nscannedrecordneedle", new());
         pipeline.Stage(job);
-        var record = Assert.Single(pipeline.Journal.RecordPaths());
+        var record = Assert.Single(pipeline.JournalRecordPaths());
         var scanner = new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.Read);
         var release = Task.Run(async () =>
         {
@@ -27,6 +27,6 @@ public sealed class JournalScannerLockTests
         finally { await release; }
 
         Assert.Contains("scannedrecordneedle", File.ReadAllText(saved.Destination.Url, Encoding.UTF8), StringComparison.Ordinal);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 }

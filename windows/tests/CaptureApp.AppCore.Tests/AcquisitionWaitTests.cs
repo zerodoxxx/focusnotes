@@ -72,7 +72,7 @@ public sealed class AcquisitionWaitTests
                 var termination = coordinator.BeginTermination();
                 release.SetResult(PendingCaptures.Selection(Needle, new()));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-                Assert.Equal(session.NotePath, pipeline.Sessions.Current()?.NotePath);
+                Assert.Equal(session.NotePath, pipeline.CurrentSession()?.NotePath);
                 Assert.True(await termination.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
                 return;
             }

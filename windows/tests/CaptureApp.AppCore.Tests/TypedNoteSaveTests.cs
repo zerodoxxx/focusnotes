@@ -17,9 +17,9 @@ public sealed class TypedNoteSaveTests
         Directory.CreateDirectory(path);
         var picked = new Destination(path, "Picked", NoteKind.Note);
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, picked));
-        var record = Assert.Single(pipeline.Journal.RecordPaths());
+        var record = Assert.Single(pipeline.JournalRecordPaths());
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, picked));
-        Assert.Equal(record, Assert.Single(pipeline.Journal.RecordPaths()));
+        Assert.Equal(record, Assert.Single(pipeline.JournalRecordPaths()));
         Directory.Delete(path);
         File.WriteAllText(path, "# Picked\n");
 
@@ -28,7 +28,7 @@ public sealed class TypedNoteSaveTests
         Assert.True(await coordinator.BeginTermination());
         Assert.Equal("# Picked\n", File.ReadAllText(path));
         Assert.Equal("Automatic.md", Assert.Single(pipeline.Index.Search("retrydestinationneedle")).NotePath);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 
     [Fact]
@@ -46,7 +46,7 @@ public sealed class TypedNoteSaveTests
                 File.Move(picked.Url, picked.Url + ".bak");
                 Directory.CreateDirectory(picked.Url);
                 await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
-                Assert.Single(pipeline.Journal.RecordPaths());
+                Assert.Single(pipeline.JournalRecordPaths());
                 Assert.Equal(draft, pipeline.Drafts.Load());
                 Directory.Delete(picked.Url);
                 File.Move(picked.Url + ".bak", picked.Url);
@@ -58,7 +58,7 @@ public sealed class TypedNoteSaveTests
             Assert.Equal(picked, saved.Destination);
             Assert.Equal(original, File.ReadAllText(picked.Url));
             Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Automatic.md")));
-            Assert.Empty(pipeline.Journal.RecordPaths());
+            Assert.Empty(pipeline.JournalRecordPaths());
             Assert.Empty(pipeline.Drafts.Load());
         });
     }
@@ -80,7 +80,7 @@ public sealed class TypedNoteSaveTests
         Assert.Equal(original, File.ReadAllText(picked.Url));
         Assert.Contains("cleanupneedle", File.ReadAllText(other.Url), StringComparison.Ordinal);
         Assert.Empty(pipeline.Drafts.Load());
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public sealed class TypedNoteSaveTests
         Assert.True(await coordinator.BeginTermination());
         Assert.Equal(new NoteDraftSnapshot(draft, true), pipeline.Drafts.LoadSnapshot());
         Assert.False(pipeline.Pins.IsPinned(pipeline.Vault.NoteId(picked.Url)));
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
     }
 
     private static async Task<(string Draft, Destination Picked, CaptureJob Job, string Original)> FailDraftCleanup(CapturePipeline pipeline)
@@ -106,7 +106,7 @@ public sealed class TypedNoteSaveTests
         var job = pipeline.PrepareNote(draft, new(), picked);
         // The writer can append, but completing the save cannot read the draft.
         Directory.CreateDirectory(pipeline.Drafts.Url);
-        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => pipeline.Unsaved.Commit(job.Prepared.Capture.Id,
+        await Assert.ThrowsAnyAsync<UnauthorizedAccessException>(() => pipeline.CommitQueue.Commit(job.Prepared.Capture.Id,
             Task.FromResult(job), prepared => pipeline.Commit(prepared)));
         var original = File.ReadAllText(picked.Url);
         Assert.Contains("cleanupneedle", original, StringComparison.Ordinal);
@@ -119,6 +119,7 @@ public sealed class TypedNoteSaveTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
+        var journalDirectory = Path.Combine(pipeline.StateDirectory, "unsaved");
         var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
         const string draft = "# Blocked\n\nreplacementneedle";
         // An existing directory at the file path makes the append fail after its intent is journaled.
@@ -127,15 +128,15 @@ public sealed class TypedNoteSaveTests
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
         // A failed save must not leave a faulted tail that every later note open rethrows.
         Assert.Null(coordinator.CommitTail);
-        var oldRecord = Assert.Single(pipeline.Journal.RecordPaths());
-        var old = pipeline.Journal.Load(oldRecord);
+        var oldRecord = Assert.Single(pipeline.JournalRecordPaths());
+        var old = pipeline.ReadJournalRecord(oldRecord);
         Assert.Null(old.Prepared.CreatesNote);
         Assert.Equal(draft, pipeline.Drafts.Load());
 
         var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft, newNote: true));
         Assert.Equal("Blocked 2.md", Path.GetFileName(saved.Destination.Url));
         Assert.NotEqual(old.Prepared.Capture.Id, saved.CaptureId);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
         Directory.Delete(blocked);
         File.WriteAllText(blocked, "# Original\n");
         Assert.Equal(0, await pipeline.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
@@ -143,22 +144,22 @@ public sealed class TypedNoteSaveTests
         Assert.Single(pipeline.Index.Search("replacementneedle"));
         Assert.Empty(pipeline.Drafts.Load());
 
-        Directory.Delete(pipeline.Journal.DirectoryPath);
+        Directory.Delete(journalDirectory);
         const string reservedDraft = "# Existing\n\nretryneedle";
         File.WriteAllText(Path.Combine(pipeline.Vault.Root, "Existing.md"), "# Existing\n");
-        File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
+        File.WriteAllText(journalDirectory, "block journal creation");
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(reservedDraft, newNote: true));
         Assert.Null(coordinator.CommitTail);
-        var reserved = Assert.Single(pipeline.Service.ReservedNoteUrls);
+        var reserved = Assert.Single(pipeline.ReservedNoteUrlsSnapshot());
         Assert.Equal("Existing 2.md", Path.GetFileName(reserved));
-        File.Delete(pipeline.Journal.DirectoryPath);
+        File.Delete(journalDirectory);
 
         var reservedSaved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(reservedDraft, newNote: true));
         Assert.Equal(reserved, reservedSaved.Destination.Url);
         Assert.False(File.Exists(Path.Combine(pipeline.Vault.Root, "Existing 3.md")));
         Assert.Equal(1, File.ReadAllText(reserved).Split("<!-- note:").Length - 1);
-        Assert.Empty(pipeline.Journal.RecordPaths());
-        Assert.Empty(pipeline.Service.ReservedNoteUrls);
+        Assert.Empty(pipeline.JournalRecordPaths());
+        Assert.Empty(pipeline.ReservedNoteUrlsSnapshot());
     }
 
     [Fact]
@@ -166,27 +167,28 @@ public sealed class TypedNoteSaveTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
+        var journalDirectory = Path.Combine(pipeline.StateDirectory, "unsaved");
         var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-        File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
+        File.WriteAllText(journalDirectory, "block journal creation");
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Tradeoffs"));
         Assert.Null(coordinator.CommitTail);
-        File.Delete(pipeline.Journal.DirectoryPath);
+        File.Delete(journalDirectory);
 
         Assert.NotNull(await coordinator.AddSubheadingAsync("Tradeoffs"));
         Assert.Null(coordinator.CommitTail);
-        Directory.Delete(pipeline.Journal.DirectoryPath);
-        File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
+        Directory.Delete(journalDirectory);
+        File.WriteAllText(journalDirectory, "block journal creation");
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Limits"));
         Assert.Null(coordinator.CommitTail);
-        File.Delete(pipeline.Journal.DirectoryPath);
+        File.Delete(journalDirectory);
 
         // The retyped heading retries the failed capture and id, so the quit drain has nothing left to write.
         Assert.NotNull(await coordinator.AddSubheadingAsync("## Limits "));
         Assert.Null(coordinator.CommitTail);
-        Directory.Delete(pipeline.Journal.DirectoryPath);
-        File.WriteAllText(pipeline.Journal.DirectoryPath, "block journal creation");
+        Directory.Delete(journalDirectory);
+        File.WriteAllText(journalDirectory, "block journal creation");
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddSubheadingAsync("Alpha"));
-        File.Delete(pipeline.Journal.DirectoryPath);
+        File.Delete(journalDirectory);
         Assert.NotNull(await coordinator.AddSubheadingAsync("Beta"));
         Assert.True(await coordinator.BeginTermination());
         var inbox = File.ReadAllText(pipeline.Vault.InboxUrl);
@@ -207,8 +209,8 @@ public sealed class TypedNoteSaveTests
         var blocked = Path.Combine(pipeline.Vault.Root, "Locked.md");
         Directory.CreateDirectory(blocked);
         await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft));
-        var record = Assert.Single(pipeline.Journal.RecordPaths());
-        var old = pipeline.Journal.Load(record);
+        var record = Assert.Single(pipeline.JournalRecordPaths());
+        var old = pipeline.ReadJournalRecord(record);
         using (var journalLock = new FileStream(record, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             await Assert.ThrowsAnyAsync<IOException>(() => coordinator.AddNoteAsync(draft, newNote: true));
@@ -222,7 +224,7 @@ public sealed class TypedNoteSaveTests
         var saved = Assert.IsType<SavedCapture>(await coordinator.AddNoteAsync(draft));
         Assert.Equal(old.Prepared.Capture.Id, saved.CaptureId);
         Assert.Equal(blocked, saved.Destination.Url);
-        Assert.Empty(pipeline.Journal.RecordPaths());
+        Assert.Empty(pipeline.JournalRecordPaths());
         Assert.Single(pipeline.Index.Search("keptneedle"));
     }
 }

@@ -17,7 +17,7 @@ func checkFolderShortcutActions() async throws {
     let before = try Data(contentsOf: activeURL)
     guard let saved = try await controller.addNote("Experiment\nObservations", outsideSession: true, folder: folder),
           saved.destination.url.path.hasSuffix("/Science/Research/Experiment.md"),
-          await pipeline.selfCheck.sessions.current() == active,
+          await pipeline.currentSession() == active,
           try Data(contentsOf: activeURL) == before,
           try pipeline.drafts.loadSnapshot().text.isEmpty else {
         throw SelfTestFailure("Folder quick note failed to override routing without changing the session")
@@ -26,14 +26,14 @@ func checkFolderShortcutActions() async throws {
     let second = try await controller.startFolderSession(name: "Experiment review", in: folder)
     guard first.notePath == "Sessions/Science/Research/Experiment review.md", first.notePath == second.notePath,
           second.resumed == true,
-          await pipeline.selfCheck.sessions.current() == second else {
+          await pipeline.currentSession() == second else {
         throw SelfTestFailure("Folder shortcut did not create and resume the named session inside its folder")
     }
     do {
         _ = try await controller.startFolderSession(name: " \n\t ", in: folder)
         throw SelfTestFailure("Blank folder-session name created a session")
     } catch NotePathNameError.emptyPath { }
-    guard await pipeline.selfCheck.sessions.current() == second else {
+    guard await pipeline.currentSession() == second else {
         throw SelfTestFailure("Blank folder-session name changed the active session")
     }
     guard AppController.sessionPath(second.notePath, isIn: folder),
@@ -54,7 +54,7 @@ func checkFolderShortcutActions() async throws {
         let event = try keyDownEvent(code)
         _ = input.handleKeyForChecks(event)
         try await waitUntil("the folder session name prompt to close", timeout: .seconds(3)) { controller.inputForChecks == nil }
-        guard controller.inputForChecks == nil, await pipeline.selfCheck.sessions.current() == second else {
+        guard controller.inputForChecks == nil, await pipeline.currentSession() == second else {
             throw SelfTestFailure("Cancel or blank session prompt changed the active session")
         }
     }
@@ -83,10 +83,10 @@ func checkFolderShortcutActions() async throws {
         }
     }
     try await waitUntil("the chosen folder session to resume", timeout: .seconds(3)) {
-        await pipeline.selfCheck.sessions.current()?.name == "Visible review"
+        await pipeline.currentSession()?.name == "Visible review"
     }
-    guard await pipeline.selfCheck.sessions.current()?.notePath == second.notePath,
-          await pipeline.selfCheck.sessions.current()?.name == "Visible review",
+    guard await pipeline.currentSession()?.notePath == second.notePath,
+          await pipeline.currentSession()?.name == "Visible review",
           !FileManager.default.fileExists(atPath: selectedURL.deletingLastPathComponent().appendingPathComponent("Visible review.md").path) else {
         throw SelfTestFailure("Choosing a folder session by its display title created a sibling instead of resuming its exact path")
     }
@@ -97,10 +97,10 @@ func checkFolderShortcutActions() async throws {
     let prepared = try await pipeline.resolve(capture, intent: CaptureIntent(folder: folder))
     let job = CaptureJob(prepared: prepared, png: nil, ocr: nil, noteDraft: text,
                          noteOutsideSession: true, noteFolder: folder)
-    try await pipeline.selfCheck.journal.store(job)
-    let records = try await pipeline.selfCheck.journal.recordURLs()
+    try await pipeline.stage(job)
+    let records = try await pipeline.journalRecordURLs()
     guard let record = records.first else { throw SelfTestFailure("Folder note did not journal") }
-    let reloaded = try await pipeline.selfCheck.journal.load(record: record)
+    let reloaded = try await pipeline.readJournalRecord(record)
     guard reloaded.noteFolder == folder, reloaded.prepared.destination == prepared.destination else {
         throw SelfTestFailure("Folder note journal lost its destination context")
     }
@@ -123,15 +123,15 @@ func checkFolderShortcutActions() async throws {
 
     // The folder only titles the blank editor; it is not a chosen note, so the typed name resolves inside it.
     // That drives the footer (Add to note) and Save as New Note, which numbers a copy in the same folder.
-    let existing = TypedNote(markdown: "Experiment\nFollow-up observations", createdAt: Date(), calendar: .current)
+    let existing = "Experiment\nFollow-up observations"
     guard state.destinationLabel == nil,
-          try CaptureService.appendTarget(for: existing, reserved: pipeline.selfCheck.service.reservedNoteURLs, vault: pipeline.vault, folder: folder)?.title == "Experiment",
-          try CaptureService.appendTarget(for: existing, reserved: pipeline.selfCheck.service.reservedNoteURLs, vault: pipeline.vault) == nil else {
+          pipeline.existingTitle(forTypedNote: existing, intent: CaptureIntent(folder: folder)) == "Experiment",
+          pipeline.existingTitle(forTypedNote: existing, intent: CaptureIntent()) == nil else {
         throw SelfTestFailure("Folder quick note did not resolve its typed name inside the folder")
     }
     guard let copy = try await controller.addNote("Experiment\nFollow-up observations", newNote: true, outsideSession: true, folder: folder),
           copy.destination.url.path.hasSuffix("/Science/Research/Experiment 2.md"),
-          await pipeline.selfCheck.sessions.current()?.notePath == second.notePath else {
+          await pipeline.currentSession()?.notePath == second.notePath else {
         throw SelfTestFailure("Save as New Note in a folder quick note did not create a numbered note in the folder")
     }
 }
