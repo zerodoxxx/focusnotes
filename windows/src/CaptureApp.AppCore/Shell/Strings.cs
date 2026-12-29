@@ -18,6 +18,7 @@ public static class Strings
     public const string NotesFolderUnavailableTitle = "Notes folder unavailable";
     public const string CouldNotCaptureArea = "Couldn't capture area";
     public const string CouldNotJournal = "Couldn't journal capture";
+    internal const string Captured = "Captured";
     public const string CouldNotSaveCapture = "Couldn't save capture";
     public const string CouldNotSaveToNote = "Couldn't save to that note";
     public const string CouldNotSavePreviousCapture = "Couldn't save the previous capture";

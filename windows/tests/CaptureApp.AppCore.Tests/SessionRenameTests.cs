@@ -31,6 +31,198 @@ public sealed class SessionRenameTests
     }
 
     [Fact]
+    public async Task FailedStartupReadPreservesTheSessionAlreadySelectedByTheCoordinator()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var host = new HeadlessCaptureHost(presentsUi: true);
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        var original = pipeline.StartSession("Standup");
+        pipeline.Pins.Set(original.NotePath, true);
+        var backup = BlockPins(pipeline);
+        var rename = await coordinator.RenameSessionAsync(Candidate(original), "Daily sync");
+        Assert.True(rename.IdentityUpdatePending);
+        Assert.Equal(rename.Session, coordinator.ActiveSession);
+
+        Assert.Equal(0, await coordinator.StartAsync());
+        Assert.Equal(rename.Session, coordinator.ActiveSession);
+        Assert.True(File.Exists(IntentPath(pipeline.StateDirectory)));
+
+        RepairPins(pipeline, backup);
+        pipeline.EndSession();
+        await coordinator.StageAsync(PendingCaptures.Selection("after end", new()));
+        Assert.Null(coordinator.ActiveSession);
+        Assert.Equal("Saved to Inbox", host.Toasts.Last().Title);
+        Assert.Equal(NoteKind.Inbox, (await coordinator.CommitPending()!).Destination.Kind);
+    }
+
+    [Fact]
+    public async Task FirstCaptureAfterStartupRecoveryRefreshesTheTraySession()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var original = pipeline.StartSession("Standup");
+        pipeline.Pins.Set(original.NotePath, true);
+        var backup = BlockPins(pipeline);
+        var rename = pipeline.RenameSession(Candidate(original), "Daily sync");
+        Assert.True(rename.IdentityUpdatePending);
+        var host = new SessionHost();
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        await coordinator.StartAsync();
+        Assert.Null(coordinator.ActiveSession);
+        Assert.Equal(0, host.StatusChanges);
+
+        RepairPins(pipeline, backup);
+        await coordinator.StageAsync(PendingCaptures.Selection("after recovery", new()));
+        Assert.Equal(rename.Session, coordinator.ActiveSession);
+        Assert.Equal(1, host.StatusChanges);
+        var saved = await coordinator.CommitPending()!;
+        Assert.Equal(pipeline.Vault.ManagedUrl(rename.Session.NotePath), saved.Destination.Url);
+        Assert.Equal(1, host.StatusChanges);
+        Assert.False(File.Exists(IntentPath(pipeline.StateDirectory)));
+    }
+
+    [Fact]
+    public async Task ACommitDuringToastPreparationCannotLeaveAStaleToast()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var host = new SessionHost();
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        Task<SavedCapture>? commit = null;
+        host.OnBinding = () => commit = coordinator.CommitPending();
+
+        await coordinator.StageAsync(PendingCaptures.Selection("dismiss before display", new()));
+        Assert.NotNull(commit);
+        await commit;
+        Assert.False(host.StagedToastVisible);
+        Assert.Null(coordinator.PendingWithToast);
+    }
+
+    private sealed class SessionHost : ICaptureHost
+    {
+        public bool PresentsUi => true;
+        public bool StagedToastVisible { get; private set; }
+        public string SessionBinding => "session";
+        public int StatusChanges { get; private set; }
+        public Action? OnBinding { get; set; }
+        public string BindingFor(CaptureTrigger trigger) { OnBinding?.Invoke(); return trigger.ToString(); }
+        public void StatusChanged() => StatusChanges++;
+        public void ShowToast(AppToast toast) => StagedToastVisible = false;
+        public void ShowStagedToast(AppToast toast) => StagedToastVisible = true;
+        public void DismissStagedToast() => StagedToastVisible = false;
+    }
+
+    [Fact]
+    public async Task BlockedRenameDuringStagingDoesNotAnnounceTheWrongDestination()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var original = pipeline.StartSession("Standup");
+        pipeline.Pins.Set(original.NotePath, true);
+        var host = new HeadlessCaptureHost(presentsUi: true);
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        var (stage, resume) = await PauseStagingAsync(coordinator);
+        var backup = BlockPins(pipeline);
+        var rename = pipeline.RenameSession(Candidate(original), "Daily sync");
+        Assert.True(rename.IdentityUpdatePending);
+
+        resume();
+        await stage;
+        var toast = Assert.Single(host.Toasts);
+        Assert.NotNull(coordinator.PendingWithToast);
+        Assert.NotNull(toast.Action);
+        RepairPins(pipeline, backup);
+        var saved = await coordinator.CommitPending()!;
+        Assert.Equal(rename.Session.NotePath, pipeline.NotePathFor(saved.CaptureId));
+        Assert.Equal("Captured", toast.Title);
+        Assert.Equal(rename.Session, coordinator.ActiveSession);
+    }
+
+    [Fact]
+    public async Task StagedToastFollowsTheRedirectedCaptureEvenAfterAnotherSessionStarts()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var original = pipeline.StartSession("Standup");
+        var host = new HeadlessCaptureHost(presentsUi: true);
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        var (stage, resume) = await PauseStagingAsync(coordinator);
+        var renamed = pipeline.RenameSession(Candidate(original), "Daily sync");
+        var other = pipeline.StartSession("Other");
+
+        resume();
+        await stage;
+        var saved = await coordinator.CommitPending()!;
+        Assert.Equal(renamed.Session.NotePath, pipeline.NotePathFor(saved.CaptureId));
+        Assert.Equal("Added to Daily sync", Assert.Single(host.Toasts).Title);
+        Assert.Equal(other, coordinator.ActiveSession);
+    }
+
+    [Fact]
+    public async Task StagingReleasesTheDispatcherWhileBusyAndSkipsAnAlreadyCommittedToast()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var host = new HeadlessCaptureHost(presentsUi: true);
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        var (stage, resume) = await PauseStagingAsync(coordinator);
+        var note = pipeline.PrepareNote("Hold the capture gate", new());
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var token = TestContext.Current.CancellationToken;
+        var writer = Task.Run(() => pipeline.Commit(note, onNoteSaved: (_, _) =>
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException("Capture gate was not released.");
+        }), token);
+        Task<SavedCapture>? commit;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            await Task.Run(resume, token).WaitAsync(TimeSpan.FromSeconds(5), token);
+            commit = coordinator.CommitPending();
+        }
+        finally
+        {
+            release.Set();
+            await writer;
+            await stage;
+        }
+
+        Assert.NotNull(commit);
+        await commit;
+        Assert.Empty(host.Toasts);
+        Assert.Null(coordinator.PendingWithToast);
+    }
+
+    private sealed class StagingDispatcher : SynchronizationContext
+    {
+        public TaskCompletionSource<Action> Posted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Post(SendOrPostCallback callback, object? state) => Posted.SetResult(() => callback(state));
+    }
+
+    private static async Task<(Task Stage, Action Resume)> PauseStagingAsync(CaptureCoordinator coordinator)
+    {
+        var pipeline = coordinator.Pipeline;
+        var dispatcher = new StagingDispatcher();
+        Task? stage = null;
+        // Start staging under the capture gate so persistence must yield to the dispatcher.
+        var note = pipeline.PrepareNote("Staging fixture", new(), outsideSession: true);
+        pipeline.Commit(note, onNoteSaved: (_, _) =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(dispatcher);
+            try { stage = coordinator.StageAsync(PendingCaptures.Selection("staged selection", new())); }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        });
+        var resume = await dispatcher.Posted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.NotNull(stage);
+        Assert.Single(pipeline.JournalRecordPaths());
+        return (stage, resume);
+    }
+
+    [Fact]
     public async Task BlockedRenameAfterCommitStillAnnouncesTheSaveWithoutASessionName()
     {
         using var temp = new TempDirectory();
@@ -349,11 +541,13 @@ public sealed class SessionRenameTests
             }
 
             using var reopened = TestPipeline.Open(temp);
-            Assert.Equal(newPath, reopened.CurrentSession()?.NotePath);
+            // CurrentSession and replay both retry recovery. Check what Open did first.
+            Assert.False(File.Exists(IntentPath(reopened.StateDirectory)));
             Assert.False(reopened.Pins.IsPinned(oldPath));
             Assert.True(reopened.Pins.IsPinned(newPath));
             Assert.StartsWith("# Daily sync\n", File.ReadAllText(reopened.Vault.ManagedUrl(newPath)), StringComparison.Ordinal);
             Assert.Equal(reopened.Vault.ManagedUrl(newPath), reopened.ReadJournalRecord(Assert.Single(reopened.JournalRecordPaths())).Prepared.Destination.Url);
+            Assert.Equal(newPath, reopened.CurrentSession()?.NotePath);
             Assert.Equal(1, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
             Assert.Equal(0, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
             Assert.False(File.Exists(reopened.Vault.ManagedUrl(oldPath)));

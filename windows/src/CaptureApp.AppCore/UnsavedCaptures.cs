@@ -212,6 +212,8 @@ public sealed class UnsavedCaptures
 
         internal void Prepared(Guid id, Destination destination) => destinations[id] = destination;
 
+        internal Destination? DestinationFor(Guid id) => destinations.GetValueOrDefault(id);
+
         internal Guid[] PreparedTargeting(Func<Destination, bool> matches) =>
             destinations.Where(pair => matches(pair.Value)).Select(pair => pair.Key).ToArray();
 

@@ -249,7 +249,11 @@ public sealed class CapturePipeline : IDisposable
     internal IReadOnlyList<string> JournalRecordPaths() => Journal.RecordPaths();
     internal CaptureJob ReadJournalRecord(string path) => Journal.Load(path);
 
-    public Session? CurrentSession() => Locked(() => Sessions.Current());
+    public Session? CurrentSession() => ReadSessionState().Current;
+
+    // The staged capture follows its own redirects even if another session has since started.
+    internal (Session? Current, Destination? Staged) ReadSessionState(Guid? stagedId = null) =>
+        Locked(() => (Sessions.Current(), stagedId is { } id ? ledger.DestinationFor(id) : null));
 
     public Destination? SessionDestination() => Locked(() => Service.SessionDestination());
 

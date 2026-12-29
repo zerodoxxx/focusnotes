@@ -48,6 +48,9 @@ public sealed class CaptureCoordinator
     private Task? actionTail;
     private int actionGeneration;
     private Task? startupReplayTask;
+    private Session? activeSession;
+    private int sessionRevision;
+    private bool refreshSessionAfterSave;
     private bool acquisitionInProgress;
     private bool isTerminating;
     private bool shutdownFinished;
@@ -69,7 +72,7 @@ public sealed class CaptureCoordinator
     public Action<Guid>? ChooseNoteRequested { get; set; }
     public event Action<ThoughtTarget>? ThoughtRequested;
     internal event Action<SavedCapture>? CaptureCommitted;
-    public Session? ActiveSession { get; private set; }
+    public Session? ActiveSession { get { lock (gate) { return activeSession; } } }
     public bool IsTerminating { get { lock (gate) { return isTerminating; } } }
     public bool AcquisitionInProgress { get { lock (gate) { return acquisitionInProgress; } } }
     public PendingCapture? Pending { get { lock (gate) { return pending; } } }
@@ -84,23 +87,48 @@ public sealed class CaptureCoordinator
     /// Replays the journal, then loads the active session. Returns how many captures were restored.
     public async Task<int> StartAsync()
     {
-        var replay = Task.Run(() => Pipeline.ReplayUnsavedAsync(default, (saved, pinFailed) => NoteFeedback(saved, pinFailed)));
+        var replay = Task.Run(async () =>
+        {
+            var restored = await Pipeline.ReplayUnsavedAsync(default, (saved, pinFailed) => NoteFeedback(saved, pinFailed)).ConfigureAwait(false);
+            RefreshSession();
+            return restored;
+        });
         lock (gate) { startupReplayTask = replay; }
-        var restored = await replay.ConfigureAwait(false);
-        lock (gate) { startupReplayTask = null; }
-        ActiveSession = ReadCurrentSession();
-        return restored;
+        try { return await replay.ConfigureAwait(false); }
+        finally { lock (gate) { startupReplayTask = null; } }
     }
 
-    // Session recovery may fail even after a capture has been saved.
-    private Session? ReadCurrentSession()
+    private (Session? Current, Destination? Staged) RefreshSession(Guid? stagedId = null)
     {
-        try { return Pipeline.CurrentSession(); }
+        int revision;
+        lock (gate) { revision = sessionRevision; }
+        (Session? Current, Destination? Staged) state;
+        try { state = Pipeline.ReadSessionState(stagedId); }
         catch (Exception error)
         {
+            // A failed read does not mean the user ended their session.
+            lock (gate) { if (sessionRevision == revision) { refreshSessionAfterSave = true; } }
             log.Error($"Session state could not be read: {error.GetType().Name}");
-            return null;
+            return default;
         }
+
+        return SetActiveSession(state.Current, revision) ? state : default;
+    }
+
+    private bool SetActiveSession(Session? session, int? observedRevision = null)
+    {
+        lock (gate)
+        {
+            // A session command can finish while a background read waits for the capture gate.
+            if (observedRevision is not null && observedRevision != sessionRevision) { return false; }
+            refreshSessionAfterSave = false;
+            if (observedRevision is not null && activeSession == session) { return true; }
+            activeSession = session;
+            sessionRevision++;
+        }
+
+        host.StatusChanged();
+        return true;
     }
 
     // Action queue: UI commands run in order, while their context was snapshotted at hotkey/menu entry.
@@ -292,17 +320,26 @@ public sealed class CaptureCoordinator
             if (previousNotice is not null) { log.Notice(previousNotice); }
             return;
         }
-        var session = ReadCurrentSession();
-        lock (gate)
-        {
-            if (!host.PresentsUi || pending?.Id != capture.Id || isTerminating) { return; }
-            pendingToastId = capture.Id;
-        }
+        var destination = (await Task.Run(() => RefreshSession(capture.Id)).ConfigureAwait(true)).Staged;
+        if (!host.PresentsUi) { return; }
 
         // Fold the notice into this toast so it cannot hide it.
         var subtitle = string.Join(" · ", new[] { capture.Subtitle, previousNotice }.Where(part => !string.IsNullOrEmpty(part)));
-        host.ShowStagedToast(new(AppToastStyle.Success, session is null ? Strings.SavedTo(Vault.InboxTitle) : Strings.AddedTo(session.Name),
-            subtitle, host.BindingFor(capture.Trigger), Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture))));
+        var title = destination switch
+        {
+            null => Strings.Captured,
+            { Kind: NoteKind.Session } => Strings.AddedTo(destination.Title),
+            _ => Strings.SavedTo(destination.Title)
+        };
+        var toast = new AppToast(AppToastStyle.Success, title, subtitle, host.BindingFor(capture.Trigger),
+            Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture)));
+        lock (gate)
+        {
+            if (pending?.Id != capture.Id || isTerminating) { return; }
+            pendingToastId = capture.Id;
+            // Queue the display before a concurrent commit can queue its dismissal.
+            host.ShowStagedToast(toast);
+        }
     }
 
     internal Task SetThoughtAsync(string? text, Guid id, string path) => SetThoughtAsync(text, id, path, followIndex: true);
@@ -434,7 +471,7 @@ public sealed class CaptureCoordinator
             if (announce && noPending)
             {
                 host.ShowToast(new(AppToastStyle.Success, capture.OutsideSession
-                    ? Strings.SessionStillActive(Strings.AddedTo(saved.Destination.Title), ReadCurrentSession()?.Name)
+                    ? Strings.SessionStillActive(Strings.AddedTo(saved.Destination.Title), RefreshSession().Current?.Name)
                     : Strings.SavedTo(saved.Destination.Title), Duration: 1.6));
             }
         }
@@ -481,7 +518,13 @@ public sealed class CaptureCoordinator
         var saved = Pipeline.Commit(job, pinOnSave, (value, pinFailed) =>
             NoteFeedback(value, pinFailed, job.Prepared.CreatesNote == true, noteText, outsideSession));
         Task<string?>? deferred;
-        lock (gate) { deferredOcr.Remove(job.Prepared.Capture.Id, out deferred); }
+        bool refresh;
+        lock (gate)
+        {
+            deferredOcr.Remove(job.Prepared.Capture.Id, out deferred);
+            refresh = refreshSessionAfterSave;
+        }
+        if (refresh) { RefreshSession(); }
         if (deferred is not null && job.Png is { } png && job.Prepared.Capture.Content is { Kind: CaptureContentKind.Image } image)
         {
             _ = Task.Run(async () =>
@@ -509,7 +552,7 @@ public sealed class CaptureCoordinator
         }
         else if (outsideSession)
         {
-            ShowToast(new(AppToastStyle.Success, Strings.SessionStillActive(Strings.SavedTo(saved.Destination.Title), ReadCurrentSession()?.Name)));
+            ShowToast(new(AppToastStyle.Success, Strings.SessionStillActive(Strings.SavedTo(saved.Destination.Title), RefreshSession().Current?.Name)));
         }
         else if (created is false && text is not null && saved.Destination.Kind == NoteKind.Session)
         {
@@ -702,8 +745,7 @@ public sealed class CaptureCoordinator
         try
         {
             var outcome = Pipeline.RenameSession(candidate, newName);
-            ActiveSession = outcome.Session;
-            host.StatusChanged();
+            SetActiveSession(outcome.Session);
             if (outcome.IdentityUpdatePending)
                 ShowToast(new(AppToastStyle.Warning, Strings.SessionRenamePending(outcome.Session.Name), Strings.SessionRenamePendingDetail));
             else ShowToast(new(AppToastStyle.Session, Strings.SessionStarted(outcome.Session.Name, true),
@@ -719,8 +761,7 @@ public sealed class CaptureCoordinator
 
     private Session ActivateSession(Session session)
     {
-        ActiveSession = session;
-        host.StatusChanged();
+        SetActiveSession(session);
         Pipeline.Index.Reindex(Pipeline.Vault.ManagedUrl(session.NotePath));
         ShowToast(new(AppToastStyle.Session, Strings.SessionStarted(session.Name, session.Resumed == true),
             Strings.SessionCapturesGoHere(host.SessionBinding)));
@@ -736,8 +777,7 @@ public sealed class CaptureCoordinator
     private Task<int> EndSessionNow(Session session) => Task.Run(() =>
     {
         Pipeline.EndSession();
-        ActiveSession = null;
-        host.StatusChanged();
+        SetActiveSession(null);
         var count = Pipeline.Index.CaptureCount(session.NotePath);
         ShowToast(new(AppToastStyle.Session, Strings.SessionEnded(session.Name), Strings.CaptureCount(count)));
         return count;
