@@ -159,7 +159,7 @@ public static class SelfTest
             }
 
             var shutdownSaved = await shutdownTask.ConfigureAwait(false);
-            if (pipeline.Index.Capture(shutdownSaved.CaptureId) is null || pipeline.Journal.RecordPaths().Count != 0)
+            if (pipeline.Index.Capture(shutdownSaved.CaptureId) is null || pipeline.JournalRecordPaths().Count != 0)
             {
                 throw new InvalidOperationException("Shutdown completed without saving and clearing pending journal work.");
             }

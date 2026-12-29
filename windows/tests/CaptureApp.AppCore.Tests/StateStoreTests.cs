@@ -145,7 +145,7 @@ public sealed class StateStoreTests
         using var pipeline = CapturePipeline.Open(System.IO.Path.Combine(temp.Path, "vault"), System.IO.Path.Combine(temp.Path, "state"));
         var image = pipeline.PrepareImage([1, 2, 3, 4], new CaptureSource("Test"), ocr: "recovered OCR text");
         pipeline.Stage(image);
-        var path = Assert.Single(pipeline.Journal.RecordPaths());
+        var path = Assert.Single(pipeline.JournalRecordPaths());
         using (var document = JsonDocument.Parse(File.ReadAllBytes(path)))
         {
             Assert.True(document.RootElement.GetProperty("hasPNG").GetBoolean());
@@ -155,7 +155,7 @@ public sealed class StateStoreTests
         }
 
         File.Delete(System.IO.Path.ChangeExtension(path, ".png"));
-        var recovered = pipeline.Journal.Load(path);
+        var recovered = pipeline.ReadJournalRecord(path);
         Assert.Equal(CaptureContentKind.Text, recovered.Prepared.Capture.Content.Kind);
         Assert.Equal("recovered OCR text", recovered.Prepared.Capture.Content.Value);
         Assert.Null(recovered.Png);

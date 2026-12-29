@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using CaptureApp.AppCore.Shell;
+using CaptureApp.AppCore.Tests.Semantic;
 using CaptureApp.Core;
 using Xunit;
 
@@ -9,11 +10,58 @@ namespace CaptureApp.AppCore.Tests;
 public sealed class SessionRenameTests
 {
     [Fact]
+    public async Task CoordinatorStartupFinishesPendingRenameEvenWhenNoCapturesNeedReplay()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var original = pipeline.StartSession("Standup");
+        pipeline.Pins.Set(original.NotePath, true);
+        var backup = BlockPins(pipeline);
+        var rename = pipeline.RenameSession(Candidate(original), "Daily sync");
+        Assert.True(rename.IdentityUpdatePending);
+        RepairPins(pipeline, backup);
+
+        var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
+        Assert.Equal(0, await coordinator.StartAsync());
+
+        Assert.Equal(rename.Session, coordinator.ActiveSession);
+        Assert.True(pipeline.Pins.IsPinned(rename.Session.NotePath));
+        Assert.False(pipeline.Pins.IsPinned(original.NotePath));
+        Assert.False(File.Exists(IntentPath(pipeline.StateDirectory)));
+    }
+
+    [Fact]
+    public async Task BlockedRenameAfterCommitStillAnnouncesTheSaveWithoutASessionName()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var host = new HeadlessCaptureHost();
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        var original = pipeline.StartSession("Standup");
+        pipeline.Pins.Set(original.NotePath, true);
+        coordinator.CaptureCommitted += _ =>
+        {
+            BlockPins(pipeline);
+            pipeline.RenameSession(Candidate(original), "Daily sync");
+        };
+
+        await coordinator.StageAsync(PendingCaptures.Selection("outside capture", new()) with { OutsideSession = true });
+        var saved = await coordinator.CommitPending(announce: true)!;
+        await Wait.Until(() => RetryHold.Toasts(host).Length > 0, "the outside capture announcement");
+
+        Assert.True(File.Exists(IntentPath(pipeline.StateDirectory)));
+        Assert.Contains("outside capture", File.ReadAllText(saved.Destination.Url), StringComparison.Ordinal);
+        var toast = Assert.Single(RetryHold.Toasts(host));
+        Assert.Equal(AppToastStyle.Success, toast.Style);
+        Assert.Equal("Added to Inbox", toast.Title);
+    }
+
+    [Fact]
     public async Task SuccessfulRenameFeedbackDoesNotRepeatAFailedIndexCacheUpdate()
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.Sessions.Start("Standup");
+        var session = pipeline.StartSession("Standup");
         var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
         pipeline.Index.Dispose(); // The pipeline treats search-cache failure as repairable.
 
@@ -30,7 +78,7 @@ public sealed class SessionRenameTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.Sessions.Start("Standup");
+        var session = pipeline.StartSession("Standup");
         var oldUrl = pipeline.Vault.ManagedUrl(session.NotePath);
         Assert.Throws<SessionStoreException>(() => pipeline.RenameSession(Candidate(session), "Daily sync", afterIntent: plan =>
         {
@@ -50,10 +98,10 @@ public sealed class SessionRenameTests
         string stagedPath;
         using (var pipeline = TestPipeline.Open(temp))
         {
-            var session = pipeline.Sessions.Start("Standup");
+            var session = pipeline.StartSession("Standup");
             SessionRenamePlan? recorded = null;
             var heldPath = Path.Combine(pipeline.StateDirectory, "held-staging.md");
-            Assert.Throws<InvalidOperationException>(() => pipeline.Service.RenameSession(Candidate(session), "Daily sync", plan =>
+            Assert.Throws<InvalidOperationException>(() => CrashService(pipeline).RenameSession(Candidate(session), "Daily sync", plan =>
             {
                 recorded = plan;
                 File.WriteAllBytes(IntentPath(pipeline.StateDirectory),
@@ -87,7 +135,7 @@ public sealed class SessionRenameTests
             string path;
             using (var pipeline = TestPipeline.Open(temp))
             {
-                var session = pipeline.Sessions.Start("Standup");
+                var session = pipeline.StartSession("Standup");
                 SessionRenamePlan? plan = null;
                 void SaveIntent(SessionRenamePlan value)
                 {
@@ -96,8 +144,8 @@ public sealed class SessionRenameTests
                         JsonSerializer.SerializeToUtf8Bytes(new { Plan = value, CaptureIds = Array.Empty<Guid>() }));
                     if (!replacementFinished) throw new InvalidOperationException("interrupted before move");
                 }
-                if (replacementFinished) pipeline.Service.RenameSession(Candidate(session), "Daily sync", SaveIntent);
-                else Assert.Throws<InvalidOperationException>(() => pipeline.Service.RenameSession(Candidate(session), "Daily sync", SaveIntent));
+                if (replacementFinished) CrashService(pipeline).RenameSession(Candidate(session), "Daily sync", SaveIntent);
+                else Assert.Throws<InvalidOperationException>(() => CrashService(pipeline).RenameSession(Candidate(session), "Daily sync", SaveIntent));
                 Assert.NotNull(plan);
                 path = sourceUnmoved ? session.NotePath : plan.Target.NotePath;
                 if (!sourceUnmoved && !replacementFinished)
@@ -107,7 +155,7 @@ public sealed class SessionRenameTests
             using var reopened = TestPipeline.Open(temp);
             Assert.False(File.Exists(IntentPath(reopened.StateDirectory)));
             Assert.Contains("external edit after interruption", File.ReadAllText(reopened.Vault.ManagedUrl(path)), StringComparison.Ordinal);
-            Assert.Equal(path, reopened.Sessions.Current()?.NotePath);
+            Assert.Equal(path, reopened.CurrentSession()?.NotePath);
             reopened.Commit(reopened.PrepareText("works after recovery", new CaptureSource()));
             Assert.Contains("works after recovery", File.ReadAllText(reopened.Vault.ManagedUrl(path)), StringComparison.Ordinal);
         });
@@ -119,8 +167,8 @@ public sealed class SessionRenameTests
         using var temp = new TempDirectory();
         using (var pipeline = TestPipeline.Open(temp))
         {
-            var session = pipeline.Sessions.Start("Standup");
-            pipeline.Service.RenameSession(Candidate(session), "Daily sync", plan =>
+            var session = pipeline.StartSession("Standup");
+            CrashService(pipeline).RenameSession(Candidate(session), "Daily sync", plan =>
                 File.WriteAllBytes(IntentPath(pipeline.StateDirectory),
                     JsonSerializer.SerializeToUtf8Bytes(new { Plan = plan, CaptureIds = Array.Empty<Guid>() })));
             var target = pipeline.Vault.ManagedUrl("Sessions/Daily sync.md");
@@ -137,7 +185,7 @@ public sealed class SessionRenameTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var session = pipeline.Sessions.Start("Standup");
+        var session = pipeline.StartSession("Standup");
         var oldUrl = pipeline.Vault.ManagedUrl(session.NotePath);
         var job = pipeline.PrepareText("pending capture", new CaptureSource());
         pipeline.Stage(job);
@@ -172,14 +220,19 @@ public sealed class SessionRenameTests
 
             using var pipeline = TestPipeline.Open(temp);
             Assert.False(File.Exists(IntentPath(state)));
-            Assert.Equal(content, File.ReadAllText(Path.Combine(pipeline.Journal.DirectoryPath, "corrupt", IntentFileName)));
+            var corrupt = Path.Combine(pipeline.StateDirectory, "unsaved", "corrupt");
+            Assert.Equal(content, File.ReadAllText(Path.Combine(corrupt, IntentFileName)));
 
             File.WriteAllText(IntentPath(state), content);
             var saved = pipeline.Commit(pipeline.PrepareText("after corruption", new CaptureSource()));
             Assert.Contains("after corruption", File.ReadAllText(saved.Destination.Url), StringComparison.Ordinal);
-            Assert.Equal(2, Directory.GetFiles(Path.Combine(pipeline.Journal.DirectoryPath, "corrupt"), "session-rename*.json").Length);
+            Assert.Equal(2, Directory.GetFiles(corrupt, "session-rename*.json").Length);
         });
     }
+
+    // Crash fixtures use their own collaborators to stop at a lower-level rename checkpoint.
+    private static CaptureService CrashService(CapturePipeline pipeline) => new(pipeline.Vault,
+        new SessionStore(pipeline.StateDirectory, pipeline.Vault), new NoteWriter(pipeline.Vault, pipeline.TimeZone));
 
     private const string IntentFileName = "session-rename.json";
 
@@ -192,7 +245,7 @@ public sealed class SessionRenameTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var original = pipeline.Sessions.Start("archive/Standup");
+        var original = pipeline.StartSession("archive/Standup");
         var oldUrl = pipeline.Vault.ManagedUrl(original.NotePath);
         File.AppendAllText(oldUrl, "![screen](../../assets/screen.png)\n\nrenamebodyneedle\n", new UTF8Encoding(false));
         var image = Path.Combine(pipeline.Vault.Root, "assets", "screen.png");
@@ -211,12 +264,12 @@ public sealed class SessionRenameTests
 
         Assert.Equal("Sessions/archive/Daily sync.md", renamed.NotePath);
         Assert.Equal(renamed, coordinator.ActiveSession);
-        Assert.Equal(renamed.NotePath, pipeline.Sessions.Current()?.NotePath);
+        Assert.Equal(renamed.NotePath, pipeline.CurrentSession()?.NotePath);
         Assert.False(File.Exists(oldUrl));
         Assert.False(pipeline.Pins.IsPinned(original.NotePath));
         Assert.True(pipeline.Pins.IsPinned(renamed.NotePath));
         var newUrl = pipeline.Vault.ManagedUrl(renamed.NotePath);
-        var record = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths()));
+        var record = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths()));
         Assert.Equal(newUrl, record.Prepared.Destination.Url);
         Assert.Equal("Daily sync", record.Prepared.Destination.Title);
         Assert.Equal(newUrl, pipeline.Commit(prepared).Destination.Url);
@@ -231,8 +284,8 @@ public sealed class SessionRenameTests
 
         // Capture-ID redirects apply only to work prepared before rename. A new independent note
         // can reuse the vacated name without being routed into the renamed session.
-        pipeline.Sessions.End();
-        var reused = pipeline.Sessions.Start("archive/Standup");
+        pipeline.EndSession();
+        var reused = pipeline.StartSession("archive/Standup");
         var independent = pipeline.PrepareText("independent capture", new CaptureSource());
         Assert.Equal(pipeline.Vault.ManagedUrl(reused.NotePath), pipeline.Commit(independent).Destination.Url);
         Assert.DoesNotContain("independent capture", File.ReadAllText(newUrl), StringComparison.Ordinal);
@@ -243,9 +296,9 @@ public sealed class SessionRenameTests
     {
         using var temp = new TempDirectory();
         using var pipeline = TestPipeline.Open(temp);
-        var original = pipeline.Sessions.Start("archive/Standup");
-        var existing = pipeline.Sessions.Start("archive/Daily sync");
-        pipeline.Sessions.Resume(Candidate(original));
+        var original = pipeline.StartSession("archive/Standup");
+        var existing = pipeline.StartSession("archive/Daily sync");
+        pipeline.ResumeSession(Candidate(original));
         var job = pipeline.PrepareText("keep this capture", new CaptureSource());
         pipeline.Stage(job);
         pipeline.Pins.Set(original.NotePath, true);
@@ -255,9 +308,9 @@ public sealed class SessionRenameTests
 
         Assert.Equal(before, File.ReadAllBytes(pipeline.Vault.ManagedUrl(original.NotePath)));
         Assert.True(File.Exists(pipeline.Vault.ManagedUrl(existing.NotePath)));
-        Assert.Equal(original.NotePath, pipeline.Sessions.Current()?.NotePath);
+        Assert.Equal(original.NotePath, pipeline.CurrentSession()?.NotePath);
         Assert.True(pipeline.Pins.IsPinned(original.NotePath));
-        Assert.Equal(job.Prepared.Destination, pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths())).Prepared.Destination);
+        Assert.Equal(job.Prepared.Destination, pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths())).Prepared.Destination);
     }
 
     [Fact]
@@ -274,7 +327,7 @@ public sealed class SessionRenameTests
             string oldPath, newPath;
             using (var pipeline = TestPipeline.Open(temp))
             {
-                var original = pipeline.Sessions.Start("archive/Standup");
+                var original = pipeline.StartSession("archive/Standup");
                 oldPath = original.NotePath;
                 var job = pipeline.PrepareText("recoveredrenameneedle", new CaptureSource());
                 pipeline.Stage(job);
@@ -287,8 +340,8 @@ public sealed class SessionRenameTests
                         JsonSerializer.SerializeToUtf8Bytes(new { Plan = value, CaptureIds = new[] { job.Prepared.Capture.Id } }));
                     if (!rewriteAlreadyCompleted) throw new InvalidOperationException("simulated interruption");
                 }
-                if (rewriteAlreadyCompleted) pipeline.Service.RenameSession(Candidate(original), "Daily sync", BeforeRename);
-                else Assert.Throws<InvalidOperationException>(() => pipeline.Service.RenameSession(Candidate(original), "Daily sync", BeforeRename));
+                if (rewriteAlreadyCompleted) CrashService(pipeline).RenameSession(Candidate(original), "Daily sync", BeforeRename);
+                else Assert.Throws<InvalidOperationException>(() => CrashService(pipeline).RenameSession(Candidate(original), "Daily sync", BeforeRename));
                 Assert.NotNull(plan);
                 newPath = plan.Target.NotePath;
                 if (!rewriteAlreadyCompleted)
@@ -296,11 +349,11 @@ public sealed class SessionRenameTests
             }
 
             using var reopened = TestPipeline.Open(temp);
-            Assert.Equal(newPath, reopened.Sessions.Current()?.NotePath);
+            Assert.Equal(newPath, reopened.CurrentSession()?.NotePath);
             Assert.False(reopened.Pins.IsPinned(oldPath));
             Assert.True(reopened.Pins.IsPinned(newPath));
             Assert.StartsWith("# Daily sync\n", File.ReadAllText(reopened.Vault.ManagedUrl(newPath)), StringComparison.Ordinal);
-            Assert.Equal(reopened.Vault.ManagedUrl(newPath), reopened.Journal.Load(Assert.Single(reopened.Journal.RecordPaths())).Prepared.Destination.Url);
+            Assert.Equal(reopened.Vault.ManagedUrl(newPath), reopened.ReadJournalRecord(Assert.Single(reopened.JournalRecordPaths())).Prepared.Destination.Url);
             Assert.Equal(1, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
             Assert.Equal(0, await reopened.ReplayUnsavedAsync(TestContext.Current.CancellationToken));
             Assert.False(File.Exists(reopened.Vault.ManagedUrl(oldPath)));
@@ -316,11 +369,11 @@ public sealed class SessionRenameTests
         {
             using var temp = new TempDirectory();
             using var pipeline = TestPipeline.Open(temp);
-            var original = pipeline.Sessions.Start("Standup");
+            var original = pipeline.StartSession("Standup");
             var job = pipeline.PrepareText("retainthroughfailure", new CaptureSource());
             pipeline.Stage(job);
             pipeline.Pins.Set(original.NotePath, true);
-            var stateFile = pipeline.Sessions.StateFileUrl;
+            var stateFile = Path.Combine(pipeline.StateDirectory, "session.json");
             string? pinBackup = null;
             if (blocked == "pins")
                 pinBackup = BlockPins(pipeline);
@@ -330,28 +383,39 @@ public sealed class SessionRenameTests
                 Directory.CreateDirectory(stateFile);
             }
 
-            Assert.True(pipeline.RenameSession(Candidate(original), "Daily sync").IdentityUpdatePending);
+            var rename = pipeline.RenameSession(Candidate(original), "Daily sync");
+            Assert.True(rename.IdentityUpdatePending);
             const string newPath = "Sessions/Daily sync.md";
             var intent = IntentPath(pipeline.StateDirectory);
             var oldFile = pipeline.Vault.ManagedUrl(original.NotePath);
             Assert.True(File.Exists(intent));
             Assert.False(File.Exists(oldFile));
             Assert.True(File.Exists(pipeline.Vault.ManagedUrl(newPath)));
-            Assert.Equal(newPath, pipeline.Sessions.Current()?.NotePath);
-            Assert.NotNull(Record.Exception(() => pipeline.Commit(job)));
+            Assert.Equal(newPath, rename.Session.NotePath);
+            if (blocked == "pins")
+            {
+                Assert.Throws<UnauthorizedAccessException>(() => pipeline.Commit(job));
+                Assert.Throws<UnauthorizedAccessException>(() => pipeline.CurrentSession());
+            }
+            else
+            {
+                Assert.Throws<VaultFileException>(() => pipeline.Commit(job));
+                Assert.Throws<VaultFileException>(() => pipeline.CurrentSession());
+            }
             Assert.False(File.Exists(oldFile));
-            Assert.Single(pipeline.Journal.RecordPaths());
+            Assert.Single(pipeline.JournalRecordPaths());
 
             if (pinBackup is not null) RepairPins(pipeline, pinBackup);
             else Directory.Delete(stateFile);
 
             var saved = pipeline.Commit(job);
+            Assert.Equal(rename.Session, pipeline.CurrentSession());
             Assert.Equal(pipeline.Vault.ManagedUrl(newPath), saved.Destination.Url);
             Assert.False(File.Exists(oldFile));
             Assert.False(pipeline.Pins.IsPinned(original.NotePath));
             Assert.True(pipeline.Pins.IsPinned(newPath));
             Assert.False(File.Exists(intent));
-            Assert.Empty(pipeline.Journal.RecordPaths());
+            Assert.Empty(pipeline.JournalRecordPaths());
             Assert.Single(pipeline.Index.Search("retainthroughfailure"));
         });
     }
@@ -368,19 +432,20 @@ public sealed class SessionRenameTests
             using var temp = new TempDirectory();
             using var pipeline = TestPipeline.Open(temp);
             var coordinator = new CaptureCoordinator(pipeline, new HeadlessCaptureHost());
-            var other = pipeline.Sessions.Start("Other");
+            var other = pipeline.StartSession("Other");
             var original = await coordinator.StartSessionAsync("Standup");
             var preparedBeforeRename = pipeline.PrepareText("prepared before rename", new CaptureSource());
             pipeline.Pins.Set(original.NotePath, true);
             var pinBackup = BlockPins(pipeline);
-            Assert.True((await coordinator.RenameSessionAsync(Candidate(original), "Daily sync")).IdentityUpdatePending);
+            var pending = await coordinator.RenameSessionAsync(Candidate(original), "Daily sync");
+            Assert.True(pending.IdentityUpdatePending);
+            Assert.Equal(pending.Session, coordinator.ActiveSession);
             if (failFirst)
             {
-                var before = pipeline.Sessions.Current();
-                await Assert.ThrowsAnyAsync<Exception>(() => Transition(coordinator, transition, Candidate(other)));
-                Assert.Equal(before, pipeline.Sessions.Current());
-                AssertSessionPath(before, new SessionStore(pipeline.StateDirectory, pipeline.Vault).Current());
-                Assert.Equal(before, coordinator.ActiveSession);
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Transition(coordinator, transition, Candidate(other)));
+                Assert.Throws<UnauthorizedAccessException>(() => pipeline.CurrentSession());
+                AssertSessionPath(pending.Session, new SessionStore(pipeline.StateDirectory, pipeline.Vault).Current());
+                Assert.Equal(pending.Session, coordinator.ActiveSession);
                 Assert.True(File.Exists(IntentPath(pipeline.StateDirectory)));
                 Assert.False(File.Exists(pipeline.Vault.ManagedUrl("Sessions/Requested.md")));
                 Assert.False(File.Exists(pipeline.Vault.ManagedUrl("Sessions/Work/Requested.md")));
@@ -392,7 +457,7 @@ public sealed class SessionRenameTests
             Assert.False(File.Exists(IntentPath(pipeline.StateDirectory)));
             Assert.False(pipeline.Pins.IsPinned(original.NotePath));
             Assert.True(pipeline.Pins.IsPinned("Sessions/Daily sync.md"));
-            Assert.Equal(expected, pipeline.Sessions.Current());
+            Assert.Equal(expected, pipeline.CurrentSession());
             AssertSessionPath(expected, new SessionStore(pipeline.StateDirectory, pipeline.Vault).Current());
             Assert.Equal(expected, coordinator.ActiveSession);
             Assert.Equal(pipeline.Vault.ManagedUrl("Sessions/Daily sync.md"), pipeline.Commit(preparedBeforeRename).Destination.Url);
@@ -447,10 +512,10 @@ public sealed class SessionRenameTests
         using var temp = new TempDirectory();
         using (var pipeline = TestPipeline.Open(temp))
         {
-            var original = pipeline.Sessions.Start("Standup");
+            var original = pipeline.StartSession("Standup");
             var job = pipeline.PrepareText("capture", new CaptureSource());
             pipeline.Stage(job);
-            File.WriteAllText(Path.Combine(pipeline.Journal.DirectoryPath, Guid.NewGuid().ToString("D") + ".json"), "invalid json");
+            File.WriteAllText(Path.Combine(pipeline.StateDirectory, "unsaved", Guid.NewGuid().ToString("D") + ".json"), "invalid json");
             pipeline.RenameSession(Candidate(original), "Daily sync");
             pipeline.Commit(job);
             Assert.NotEmpty(JsonSerializer.Deserialize<Dictionary<Guid, Destination>>(

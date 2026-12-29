@@ -9,8 +9,8 @@ public sealed class ProgressiveSearchTests
 {
     private static void Populate(CapturePipeline pipeline)
     {
-        pipeline.Service.SaveText("needle apple", new(), "Alpha");
-        pipeline.Service.SaveText("meaning orange", new(), "Beta");
+        pipeline.Commit(pipeline.PrepareText("needle apple", new(), "Alpha"));
+        pipeline.Commit(pipeline.PrepareText("meaning orange", new(), "Beta"));
         pipeline.Index.Sync();
     }
 

@@ -22,9 +22,9 @@ internal static class SessionPickerChecks
         {
             using var pipeline = CapturePipeline.Open(Path.Combine(root, "vault"), Path.Combine(root, "state"), TimeZoneInfo.Utc);
             using var controller = new AppController(app, pipeline.StateDirectory, pipeline);
-            var first = pipeline.Sessions.Start("Standup");
-            var second = pipeline.Sessions.Start("archive/Standup");
-            pipeline.Sessions.End();
+            var first = pipeline.StartSession("Standup");
+            var second = pipeline.StartSession("archive/Standup");
+            pipeline.EndSession();
             controller.PresentSessionCandidates(new[] { first, second }
                 .Select(s => new SessionCandidate(s.Name, s.NotePath, DateTimeOffset.UtcNow)).ToArray());
             try
@@ -51,7 +51,7 @@ internal static class SessionPickerChecks
                 var restored = Assert.IsType<InputPanelController>(controller.InputForChecks);
                 Assert.NotSame(rename, restored);
                 Assert.Equal(second.NotePath, restored.SelectedValueForChecks);
-                Assert.Null(pipeline.Sessions.Current());
+                Assert.Null(pipeline.CurrentSession());
                 restored.HandleInput(Key.Enter, ModifierKeys.Control);
                 Settle();
                 controller.InputForChecks!.Dismiss(animated: false);
@@ -60,8 +60,8 @@ internal static class SessionPickerChecks
                 Assert.True(File.Exists(pipeline.Vault.ManagedUrl(first.NotePath)));
                 Assert.True(File.Exists(pipeline.Vault.ManagedUrl(second.NotePath)));
 
-                var occupied = pipeline.Sessions.Start("archive/Taken");
-                pipeline.Sessions.End();
+                var occupied = pipeline.StartSession("archive/Taken");
+                pipeline.EndSession();
                 var before = File.ReadAllBytes(pipeline.Vault.ManagedUrl(second.NotePath));
                 foreach (var (name, hint) in new[]
                 {
@@ -87,7 +87,7 @@ internal static class SessionPickerChecks
                     Assert.Equal(hint, AutomationProperties.GetHelpText(retry.ViewForChecks.Field));
                     Assert.Equal(before, File.ReadAllBytes(pipeline.Vault.ManagedUrl(second.NotePath)));
                     Assert.True(File.Exists(pipeline.Vault.ManagedUrl(occupied.NotePath)));
-                    Assert.Null(pipeline.Sessions.Current());
+                    Assert.Null(pipeline.CurrentSession());
                     retry.Dismiss(animated: false);
                 }
             }
@@ -116,7 +116,7 @@ internal static class SessionPickerChecks
                 if (cancelWithEscape == 0) prompt.HandleInput(Key.Enter);
                 else prompt.HandleInput(Key.Escape);
                 Settle();
-                Assert.Equal(active, pipeline.Sessions.Current());
+                Assert.Equal(active, pipeline.CurrentSession());
                 Assert.Equal(sessionCount, pipeline.Vault.ListNotes().Count(note => note.Kind == NoteKind.Session));
                 controller.InputForChecks?.Dismiss(animated: false);
             }
@@ -128,8 +128,8 @@ internal static class SessionPickerChecks
             var folderSubmitted = new TaskCompletionSource();
             controller.Coordinator.Enqueue(_ => { folderSubmitted.SetResult(); return Task.CompletedTask; });
             UiWait.Pump(folderSubmitted.Task, TimeSpan.FromSeconds(5));
-            Assert.Equal("Customer call", pipeline.Sessions.Current()!.Name);
-            Assert.StartsWith("Sessions/Work/Calls/", pipeline.Sessions.Current()!.NotePath);
+            Assert.Equal("Customer call", pipeline.CurrentSession()!.Name);
+            Assert.StartsWith("Sessions/Work/Calls/", pipeline.CurrentSession()!.NotePath);
 
             var datedPath = "Sessions/Work/Calls/2026-10-21 Review.md";
             var datedUrl = pipeline.Vault.ManagedUrl(datedPath);
@@ -146,8 +146,8 @@ internal static class SessionPickerChecks
             var existingSelected = new TaskCompletionSource();
             controller.Coordinator.Enqueue(_ => { existingSelected.SetResult(); return Task.CompletedTask; });
             UiWait.Pump(existingSelected.Task, TimeSpan.FromSeconds(5));
-            Assert.Equal(datedPath, pipeline.Sessions.Current()!.NotePath);
-            Assert.True(pipeline.Sessions.Current()!.Resumed);
+            Assert.Equal(datedPath, pipeline.CurrentSession()!.NotePath);
+            Assert.True(pipeline.CurrentSession()!.Resumed);
             Assert.Equal(datedBefore, File.ReadAllBytes(datedUrl));
             Assert.False(File.Exists(pipeline.Vault.ManagedUrl("Sessions/Work/Calls/Existing review.md")));
 

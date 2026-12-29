@@ -16,13 +16,13 @@ internal sealed class SessionRenameTransaction
     private readonly CaptureJournal journal;
     private readonly NotePinStore pins;
     private readonly SearchIndex index;
-    private readonly UnsavedCaptures unsaved;
+    private readonly UnsavedCaptures.Ledger unsaved;
     private readonly string intentPath;
     private readonly AppLog logger;
 
     public SessionRenameTransaction(Vault vault, SessionStore sessions, CaptureService service, CaptureJournal journal,
         NotePinStore pins, SearchIndex index, string stateDirectory, AppLog logger,
-        UnsavedCaptures unsaved)
+        UnsavedCaptures.Ledger unsaved)
     {
         this.vault = vault;
         this.sessions = sessions;

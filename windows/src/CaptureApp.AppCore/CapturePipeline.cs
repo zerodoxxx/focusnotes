@@ -20,18 +20,19 @@ public sealed class CapturePipeline : IDisposable
 {
     private readonly object captureGate = new();
     private readonly SessionRenameTransaction renames;
+    private readonly UnsavedCaptures.Ledger ledger;
     private readonly TimeProvider clock;
     private readonly NoteWriter writer;
     private readonly AppLog logger;
     private bool disposed;
 
     public Vault Vault { get; }
-    internal SessionStore Sessions { get; }
-    internal CaptureService Service { get; }
+    private SessionStore Sessions { get; }
+    private CaptureService Service { get; }
     public SearchIndex Index { get; }
     public VaultMonitor Monitor { get; }
-    internal CaptureJournal Journal { get; }
-    internal UnsavedCaptures Unsaved { get; }
+    private CaptureJournal Journal { get; }
+    internal UnsavedCaptures CommitQueue => ledger.Queue;
     public NoteDraftStore Drafts { get; }
     public NotePinStore Pins { get; }
     public TimeZoneInfo TimeZone { get; }
@@ -56,8 +57,8 @@ public sealed class CapturePipeline : IDisposable
         this.clock = clock;
         this.writer = writer;
         logger = new(stateDirectory, "pipeline");
-        Unsaved = new(this);
-        renames = new(vault, sessions, service, journal, pins, index, stateDirectory, logger, Unsaved);
+        ledger = new(this);
+        renames = new(vault, sessions, service, journal, pins, index, stateDirectory, logger, ledger);
     }
 
     public static CapturePipeline Open(string vaultRoot, string stateDirectory, TimeZoneInfo? timeZone = null,
@@ -174,7 +175,7 @@ public sealed class CapturePipeline : IDisposable
     private CaptureJob PrepareLocked(Func<CaptureJob> prepare) => Locked(() =>
     {
         var job = Journal.Resolve(prepare());
-        Unsaved.Prepared(job.Prepared.Capture.Id, job.Prepared.Destination);
+        ledger.Prepared(job.Prepared.Capture.Id, job.Prepared.Destination);
         return job;
     });
 
@@ -238,10 +239,15 @@ public sealed class CapturePipeline : IDisposable
         }
 
         Journal.Remove(saved.CaptureId);
-        Unsaved.Saved(saved.CaptureId);
+        ledger.Saved(saved.CaptureId);
         if (isNote) { onNoteSaved?.Invoke(saved, pinFailed); }
         return saved;
     }
+
+    // Checks can inspect reservations and records without access to the live service or journal.
+    internal IReadOnlySet<string> ReservedNoteUrlsSnapshot() => Service.ReservedNoteUrls;
+    internal IReadOnlyList<string> JournalRecordPaths() => Journal.RecordPaths();
+    internal CaptureJob ReadJournalRecord(string path) => Journal.Load(path);
 
     public Session? CurrentSession() => Locked(() => Sessions.Current());
 

@@ -25,7 +25,7 @@ public sealed class WiringTests
             {
                 using var pipeline = CapturePipeline.Open(Path.Combine(root, "vault"), Path.Combine(root, "state"), TimeZoneInfo.Utc);
                 using var controller = new AppController(app, pipeline.StateDirectory, pipeline);
-                var session = pipeline.Sessions.Start("Inbox");
+                var session = pipeline.StartSession("Inbox");
                 var sessionUrl = pipeline.Vault.ManagedUrl(session.NotePath);
                 var sessionBefore = File.ReadAllBytes(sessionUrl);
                 var nestedUrl = Path.Combine(pipeline.Vault.Root, "science", "Inbox.md");
@@ -38,7 +38,7 @@ public sealed class WiringTests
                 UiWait.Pump(stage, TimeSpan.FromSeconds(5));
                 Assert.True(stage.IsCompleted, "Outside capture staging did not complete.");
                 stage.GetAwaiter().GetResult();
-                var journaled = pipeline.Journal.Load(Assert.Single(pipeline.Journal.RecordPaths()));
+                var journaled = pipeline.ReadJournalRecord(Assert.Single(pipeline.JournalRecordPaths()));
                 Assert.Equal(new Destination(pipeline.Vault.InboxUrl, Vault.InboxTitle, NoteKind.Inbox), journaled.Prepared.Destination);
 
                 WaitUntil(() => controller.InputForChecks is { IsVisible: true }, "Outside capture did not open its title picker.");
@@ -53,10 +53,10 @@ public sealed class WiringTests
                 Assert.True(commit.IsCompleted, "The title picker cancellation did not finish saving.");
                 commit.GetAwaiter().GetResult();
                 Assert.Equal("Inbox.md", pipeline.Index.Capture(capture.Id)?.NotePath);
-                Assert.Empty(pipeline.Journal.RecordPaths());
+                Assert.Empty(pipeline.JournalRecordPaths());
                 Assert.Equal(sessionBefore, File.ReadAllBytes(sessionUrl));
                 Assert.Equal(nestedBefore, File.ReadAllText(nestedUrl));
-                Assert.Equal(session, pipeline.Sessions.Current());
+                Assert.Equal(session, pipeline.CurrentSession());
                 if (image)
                 {
                     var asset = Assert.Single(Directory.GetFiles(pipeline.Vault.AssetsUrl));
