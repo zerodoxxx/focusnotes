@@ -99,18 +99,67 @@ public sealed class SessionRenameTests
         Assert.Null(coordinator.PendingWithToast);
     }
 
+    [Fact]
+    public async Task RenameBetweenDestinationLookupAndDisplaySuppressesTheOldTitle()
+    {
+        using var temp = new TempDirectory();
+        using var pipeline = TestPipeline.Open(temp);
+        var original = pipeline.StartSession("Standup");
+        var host = new SessionHost();
+        var coordinator = new CaptureCoordinator(pipeline, host);
+        await coordinator.StartAsync();
+        var token = TestContext.Current.CancellationToken;
+        var earlier = pipeline.PrepareText("earlier", new());
+        var ready = new TaskCompletionSource<CaptureJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commit = pipeline.CommitQueue.Commit(earlier.Prepared.Capture.Id, ready.Task, job => pipeline.Commit(job));
+        // The rename has settled pending captures and is waiting for the earlier commit.
+        var rename = coordinator.RenameSessionAsync(Candidate(original), "Daily sync");
+        using var published = new ManualResetEventSlim();
+        using var dismiss = new ManualResetEventSlim();
+        host.OnStatusChanged = () =>
+        {
+            published.Set();
+            if (!dismiss.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException("Rename did not resume.");
+        };
+        host.OnBinding = () =>
+        {
+            ready.TrySetResult(earlier);
+            Assert.True(published.Wait(TimeSpan.FromSeconds(5), token));
+        };
+
+        var capture = PendingCaptures.Selection("during rename", new());
+        try
+        {
+            await coordinator.StageAsync(capture);
+            Assert.Equal("Daily sync", coordinator.ActiveSession?.Name);
+            Assert.Equal("Captured", host.StagedTitle);
+        }
+        finally
+        {
+            ready.TrySetResult(earlier);
+            dismiss.Set();
+            await commit;
+            await rename;
+            await coordinator.SettleCapturesAsync();
+        }
+
+        Assert.Equal("Sessions/Daily sync.md", pipeline.NotePathFor(capture.Id));
+    }
+
     private sealed class SessionHost : ICaptureHost
     {
         public bool PresentsUi => true;
-        public bool StagedToastVisible { get; private set; }
+        public string? StagedTitle { get; private set; }
+        public bool StagedToastVisible => StagedTitle is not null;
         public string SessionBinding => "session";
         public int StatusChanges { get; private set; }
         public Action? OnBinding { get; set; }
+        public Action? OnStatusChanged { get; set; }
         public string BindingFor(CaptureTrigger trigger) { OnBinding?.Invoke(); return trigger.ToString(); }
-        public void StatusChanged() => StatusChanges++;
-        public void ShowToast(AppToast toast) => StagedToastVisible = false;
-        public void ShowStagedToast(AppToast toast) => StagedToastVisible = true;
-        public void DismissStagedToast() => StagedToastVisible = false;
+        public void StatusChanged() { StatusChanges++; OnStatusChanged?.Invoke(); }
+        public void ShowToast(AppToast toast) => StagedTitle = null;
+        public void ShowStagedToast(AppToast toast) => StagedTitle = toast.Title;
+        public void DismissStagedToast() => StagedTitle = null;
     }
 
     [Fact]

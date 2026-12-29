@@ -98,7 +98,7 @@ public sealed class CaptureCoordinator
         finally { lock (gate) { startupReplayTask = null; } }
     }
 
-    private (Session? Current, Destination? Staged) RefreshSession(Guid? stagedId = null)
+    private (Session? Current, Destination? Staged, int Revision) RefreshSession(Guid? stagedId = null)
     {
         int revision;
         lock (gate) { revision = sessionRevision; }
@@ -112,23 +112,25 @@ public sealed class CaptureCoordinator
             return default;
         }
 
-        return SetActiveSession(state.Current, revision) ? state : default;
+        return SetActiveSession(state.Current, revision) is { } accepted
+            ? (state.Current, state.Staged, accepted) : default;
     }
 
-    private bool SetActiveSession(Session? session, int? observedRevision = null)
+    private int? SetActiveSession(Session? session, int? observedRevision = null)
     {
+        int revision;
         lock (gate)
         {
             // A session command can finish while a background read waits for the capture gate.
-            if (observedRevision is not null && observedRevision != sessionRevision) { return false; }
+            if (observedRevision is not null && observedRevision != sessionRevision) { return null; }
             refreshSessionAfterSave = false;
-            if (observedRevision is not null && activeSession == session) { return true; }
+            if (observedRevision is not null && activeSession == session) { return sessionRevision; }
             activeSession = session;
-            sessionRevision++;
+            revision = ++sessionRevision;
         }
 
         host.StatusChanged();
-        return true;
+        return revision;
     }
 
     // Action queue: UI commands run in order, while their context was snapshotted at hotkey/menu entry.
@@ -320,25 +322,26 @@ public sealed class CaptureCoordinator
             if (previousNotice is not null) { log.Notice(previousNotice); }
             return;
         }
-        var destination = (await Task.Run(() => RefreshSession(capture.Id)).ConfigureAwait(true)).Staged;
+        var state = await Task.Run(() => RefreshSession(capture.Id)).ConfigureAwait(true);
         if (!host.PresentsUi) { return; }
 
         // Fold the notice into this toast so it cannot hide it.
         var subtitle = string.Join(" · ", new[] { capture.Subtitle, previousNotice }.Where(part => !string.IsNullOrEmpty(part)));
-        var title = destination switch
-        {
-            null => Strings.Captured,
-            { Kind: NoteKind.Session } => Strings.AddedTo(destination.Title),
-            _ => Strings.SavedTo(destination.Title)
-        };
-        var toast = new AppToast(AppToastStyle.Success, title, subtitle, host.BindingFor(capture.Trigger),
-            Strings.ChooseNoteHint, Action: new("Add a thought", () => OpenThought(capture)));
+        var binding = host.BindingFor(capture.Trigger);
         lock (gate)
         {
             if (pending?.Id != capture.Id || isTerminating) { return; }
+            var destination = state.Revision == sessionRevision ? state.Staged : null;
+            var title = destination switch
+            {
+                null => Strings.Captured,
+                { Kind: NoteKind.Session } => Strings.AddedTo(destination.Title),
+                _ => Strings.SavedTo(destination.Title)
+            };
             pendingToastId = capture.Id;
             // Queue the display before a concurrent commit can queue its dismissal.
-            host.ShowStagedToast(toast);
+            host.ShowStagedToast(new(AppToastStyle.Success, title, subtitle, binding, Strings.ChooseNoteHint,
+                Action: new("Add a thought", () => OpenThought(capture))));
         }
     }
 
