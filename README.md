@@ -283,6 +283,7 @@ These defaults are provisional until they are tested against common apps on real
 is active, and <kbd>Esc</kbd> closes it and keeps your draft. <kbd>Ctrl+N</kbd> on a blank editor returns
 to the session. <kbd>Ctrl+Shift+W</kbd> (**Quick-note Outside Session** in the tray) opens the quick note with
 **Write outside session** already on. Outside-session captures open the same note picker; <kbd>Esc</kbd> saves to Inbox.
+If a rename prevents focusnotes from confirming the active session, the notification still confirms the save and names only the destination.
 Both outside-session capture commands and Quick-note Outside Session are also available from the tray menu, including when their shortcuts are turned off or unavailable.
 After an upgrade, existing custom shortcuts take priority over new defaults. Settings shows any replacement needed for a conflict or a combination newly reserved by the editor; use **Change…** to choose another shortcut.
 Windows Setup and Settings customize the built-in shortcuts and provide folder-bound Quick Note and Start Session shortcuts.

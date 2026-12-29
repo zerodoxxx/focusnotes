@@ -1,6 +1,6 @@
 # Changelog
 
-Last Updated: 2026-12-19 (previous commit: `9ecf15d`)
+Last Updated: 2026-12-29 (previous commit: `2561d79`)
 
 All notable changes to focusnotes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
@@ -33,6 +33,7 @@ All notable changes to focusnotes are recorded here. The format follows
 
 ### Fixed
 
+- Windows now retries an unfinished session rename before showing the active session, even when there are no captures to replay. If recovery is blocked after a successful save outside the session, the notification confirms the destination and omits the session name.
 - macOS: a failed write while creating a session note or `Inbox.md` (for example, on a full disk) no longer leaves a cut-off heading such as `# Fo` that then became the note's title. The new file is removed, so a retry writes the whole heading.
 - macOS: a note that an editor saves while focusnotes lists notes no longer drops out of capture routing and session matching, which could create a duplicate note. It is read again; one that keeps changing stays listed under its file name, so session matching by file name still finds it. Hard links, symlinks and unreadable files are still not listed.
 - macOS: a failed capture save no longer also fails the next quick-note save or keeps the quick-note editor from opening; the capture's own failure is still reported.
