@@ -19,7 +19,7 @@ All three go into `Sessions/System Design.md`. Between sessions, captures go to 
 ## Search inside screenshots
 
 You don't have to name or tag the screenshot. Type `seat` and focusnotes finds the chart
-because it can read "Seat B12" in the image. Press Enter to copy the chart.
+because it can read "Seat B12" in the image. Select the chart and press Enter to copy it.
 
 ![A search for "seat" shows the highlighted sentence, the seating chart and the quick note. The chart is selected.](docs/screenshots/search.png)
 

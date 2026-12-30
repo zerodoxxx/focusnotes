@@ -1,6 +1,6 @@
 # Release review checklist
 
-Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
+Last Updated: 2026-12-30 (previous commit: `f08c5bc`)
 
 Audit date: 2026-10-15. This records current review evidence and the checks that
 still need a final result. Do not describe the repository as fully verified
@@ -116,16 +116,17 @@ are unaffected. See [releasing.md](releasing.md#windows-release-prerequisites) f
   with Authenticode configured, confirm every file is ours-and-signed, vendor-signed or on the upstream allow-list.
 - [ ] On Windows 11 x64 and arm64, record Smart App Control behavior in enforcement and evaluation modes. It may
   block unsigned files, and there is no per-app bypass; do not disable it to make the test pass. If Windows allows
-  installation, test every feature (including OCR and semantic search), update and uninstall. Confirm the README
-  describes the observed limitation and review CodeIntegrity events 3076/3077.
+  installation, test every feature (including OCR and semantic search), update and uninstall. Confirm the
+  [Windows setup guide](getting-started.md#windows) describes the observed limitation. Review CodeIntegrity
+  events 3076/3077.
 - [ ] Install and update on native Windows 11 x64, Windows 11 arm64 and Windows 10 22H2 x64; the arm64 installer is
   refused on x64.
 - [ ] The device checks in the Windows section of [manual-tests.md](manual-tests.md) pass on all three targets.
 - [ ] Deviations DV1-DV12, OCR languages not covered by the bundled models, and any exception to the measured focus,
   OCR and resource gates are signed off by the maintainer.
 - [ ] `THIRD_PARTY_NOTICES.md` lists every shipped Windows component at its shipped version.
-- [ ] README, ARCHITECTURE.md, DESIGN.md and the reference match the release candidate, including the unsigned
-  installer and Smart App Control limitations.
+- [ ] The README, `ARCHITECTURE.md`, `DESIGN.md` and the reference match the release candidate. Follow the
+  README's setup link and check that the guide covers unsigned installers and Smart App Control limitations.
 
 ## Review limits
 

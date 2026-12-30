@@ -1,6 +1,6 @@
 # Install focusnotes
 
-Last Updated: 2026-12-29 (previous commit: `a4f0e72`)
+Last Updated: 2026-12-30 (previous commit: `f08c5bc`)
 
 On the [download page](https://github.com/zerodoxxx/focusnotes/releases/latest), look under **Assets**.
 Save `SHA256SUMS.txt` in the same folder as the download for your computer.
@@ -37,11 +37,12 @@ Requires Windows 10 22H2 or Windows 11. Choose `x64` for Intel or AMD, or `arm64
 
 3. Check that the hash matches the entry for your file in `SHA256SUMS.txt`. Stop if it differs.
    Run the installer, or extract the ZIP and launch focusnotes. The installer needs no administrator privileges.
-4. Complete **Setup** to choose a notes folder and test your shortcuts. To reopen Setup, look for the
+4. Complete **Setup** to [choose a notes folder](#your-notes) and test your shortcuts. To reopen Setup, look for the
    focusnotes icon in the system tray. Windows may put it under **Show hidden icons**.
 
-Unsigned builds can trigger a SmartScreen warning. If Smart App Control blocks the app, leave it blocked.
-Keep Windows protections on. See [Microsoft's Smart App Control FAQ](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions).
+Unsigned builds can trigger a SmartScreen warning. On Windows 11, [Smart App Control](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions)
+can block unsigned apps and has no exceptions for individual apps. If it blocks focusnotes,
+leave it blocked and keep Windows protections on.
 
 ## Shortcuts
 
@@ -72,9 +73,15 @@ or sessions. Windows also lets you change the defaults under **Settings → Shor
 
 ## Your notes
 
-The default folder is `Documents/focusnotes`. To use an existing folder, select **Choose Notes Folder…**
-during setup or from the menu bar or tray. Restart after a change made from the menu.
-Your old notes stay where they are. Each folder keeps its own drafts, sessions, pins and search index.
+The default folder is `Documents/focusnotes`.
+
+- On macOS, select **Choose Notes Folder…** at first launch to use a different folder immediately.
+- In Windows Setup, select **Choose another folder…**.
+- To switch later, select **Choose Notes Folder…** from the macOS menu bar or Windows tray.
+
+Restart focusnotes after a folder change in Windows Setup or either menu. Until then, new captures
+go to the previous folder. Existing notes stay where they are. Each folder keeps its own drafts,
+sessions, pins and search index.
 
 Keyword search works immediately. To search by meaning, choose **Enable Semantic Search…** and
 download the [local models](semantic-search.md). The download is about 492 MB on macOS or 455 MB on Windows.
