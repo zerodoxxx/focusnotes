@@ -1,8 +1,8 @@
 # focusnotes reference
 
-Last Updated: 2026-12-28 (previous commit: `2c5ad55`)
+Last Updated: 2026-12-29 (previous commit: `a4f0e72`)
 
-Detailed behaviour of capture, note storage and the quick-note editor. For setup, see the [README](../README.md).
+This guide covers capture, note storage and the quick-note editor. For setup, see [installation and shortcuts](getting-started.md).
 
 ## Capture and storage
 

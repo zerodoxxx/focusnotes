@@ -1,6 +1,6 @@
 # Releasing focusnotes
 
-Last Updated: 2026-12-27 (previous commit: `f91cc3f`)
+Last Updated: 2026-12-29 (previous commit: `a4f0e72`)
 
 This is the maintainer runbook for building, signing, checking, and publishing a
 release. The app is distributed without Apple Developer ID signing or
@@ -198,7 +198,7 @@ The published [v0.1.5 release](https://github.com/zerodoxxx/focusnotes/releases/
 and portable packages for x64 and arm64. The release workflow builds both architectures when its Windows release gate
 passes, whether or not Authenticode signing is configured. Without it, Windows installers are unsigned; SmartScreen
 may warn and Smart App Control may block the app when it cannot confirm the app is safe. Do not disable Windows
-protections to install focusnotes. See the [README](../README.md#windows-install-notes) for user installation guidance.
+protections to install focusnotes. See [Windows installation](getting-started.md#windows) for user guidance.
 
 Windows update signing is still required independently of Authenticode. The gate fails if the committed public key
 set or the `WINDOWS_UPDATE_ED_KEY_1` private secret is missing. The release job signs each update index with K1 and
@@ -230,7 +230,7 @@ public release; the published terms do not guarantee an exception. Apply at [Sig
 and include the [public repository](https://github.com/zerodoxxx/focusnotes), [`LICENSE`](../LICENSE),
 [third-party notices](../THIRD_PARTY_NOTICES.md), [published releases](https://github.com/zerodoxxx/focusnotes/releases),
 [Windows CI workflow](https://github.com/zerodoxxx/focusnotes/actions/workflows/checks.yml), and the Windows edition
-details and source-build route in the [README](../README.md#windows-support) and
+details and source-build route in the [installation guide](getting-started.md#windows) and
 [contributing guide](../CONTRIBUTING.md#windows). See the [eligibility terms](https://signpath.org/terms).
 
 Before applying, enable MFA for GitHub and SignPath, define author, reviewer and signing-approver roles with their
