@@ -1,6 +1,6 @@
 # Install focusnotes
 
-Last Updated: 2026-12-30 (previous commit: `f08c5bc`)
+Last Updated: 2026-12-31 (previous commit: `5be0c86`)
 
 On the [download page](https://github.com/zerodoxxx/focusnotes/releases/latest), look under **Assets**.
 Save `SHA256SUMS.txt` in the same folder as the download for your computer.
@@ -64,8 +64,9 @@ On a Mac, ⌥ means Option, ⇧ means Shift, ⌃ means Control and ⌘ means Com
 Press **⌘Return** on Mac or **Ctrl+Enter** on Windows to save a quick note. **Esc** keeps the draft.
 In search, the same save shortcut opens the Markdown file. Press **Enter** to copy the selected result.
 
-Press the capture shortcut again while the confirmation is visible to pick another note.
-The outside-session shortcuts let you save elsewhere without ending the session.
+After a regular selection or area capture, press the same shortcut again while **choose note** is visible
+to pick a different note. Outside-session selection and area shortcuts open the note picker immediately
+and leave the current session running.
 
 For a shortcut to a specific folder, open **Folder Shortcuts…** in the Mac menu bar or
 **Settings → Folder Shortcuts** in the Windows tray. You can set up to 20 shortcuts for quick notes
